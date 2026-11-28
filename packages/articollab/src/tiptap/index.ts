@@ -50,8 +50,11 @@ export interface ArticollabTextOptions {
   path: string;
   /** This writer's undo manager, for the `undo` and `redo` commands and their keys. */
   history: UndoManager | undefined;
-  /** Which nodes and marks stand for the Text; `starterKitMapping` by default. */
-  mapping: TextMapping;
+  /**
+   * Which nodes and marks stand for the Text; `starterKitMapping` by default. A mapping you pass
+   * replaces it whole: Tiptap merges options, so the default is applied only when none is given.
+   */
+  mapping: TextMapping | undefined;
   /** Whether local edits may be written now; an edit is refused while it returns false. */
   canEdit: (() => boolean) | undefined;
   /** Called with an error that stopped the extension; local edits are refused from then on. */
@@ -89,7 +92,7 @@ export const ArticollabText = Extension.create<ArticollabTextOptions>({
 
   addOptions() {
     return {
-      document: null, path: "", history: undefined, mapping: starterKitMapping,
+      document: null, path: "", history: undefined, mapping: undefined,
       canEdit: undefined, onError: undefined, onUnsentComposition: undefined, remoteSelections: {},
     };
   },
@@ -111,7 +114,7 @@ export const ArticollabText = Extension.create<ArticollabTextOptions>({
     const doc = document as unknown as ClientDocument<SchemaShape>;
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- As above: a wide schema has no static Text paths.
     const sync = textSync(doc, path as TextPath<SchemaShape>, {
-      mapping,
+      mapping: mapping ?? starterKitMapping,
       ...(history === undefined ? {} : { history }),
       ...(canEdit === undefined ? {} : { canEdit }),
       ...(onError === undefined ? {} : { onError }),

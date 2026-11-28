@@ -162,6 +162,21 @@ describe("Tiptap", () => {
     assert.equal(shape.sameAttribute("code", true, "js"), true);
   });
 
+  it("uses a mapping it is given whole, rather than merged into StarterKit's", () => {
+    const doc = createClient(TiptapNote, { clientId: "a", onBatch() {} });
+    doc.state.body.insert(0, "x");
+    const { lineBreak: _lineBreak, ...withoutBreaks } = starterKitMapping;
+    const own = { ...withoutBreaks, marks: { bold: starterKitMapping.marks.bold! } };
+    const configured = ArticollabText.configure({ document: doc, path: "body", mapping: own });
+    assert.deepEqual(Object.keys(configured.options.mapping?.marks ?? {}), ["bold"]);
+    assert.equal(configured.options.mapping?.lineBreak, undefined);
+    const editor = new Editor({ extensions: [kit, configured] });
+    editors.push(editor);
+    editor.commands.selectAll();
+    editor.commands.toggleItalic(); // Not in the mapping: the Text keeps no italic mark.
+    assert.deepEqual(plain(doc.state.body.toDelta()), [{ insert: "x" }]);
+  });
+
   it("refuses StarterKit's undoRedo and trailingNode, a missing document, and a path that is not a Text", () => {
     const doc = createClient(TiptapNote, { clientId: "a", onBatch() {} });
     assert.throws(() => new Editor({ extensions: [StarterKit.configure({ trailingNode: false }), ArticollabText.configure({ document: doc, path: "body" })] }),

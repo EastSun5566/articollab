@@ -76,7 +76,7 @@ Leave out `content`: the editor shows the Text. Turn off two StarterKit extensio
 | --- | --- |
 | `document`, `path` | The writer's document and the path of its Text; required. |
 | `history` | This writer's [undo manager](transactions.md#undo-and-redo), for `undo`, `redo` and their keys. Text confirmed from an input method is its own step. |
-| `mapping` | Which nodes and marks stand for the Text; `starterKitMapping` by default. See [Map your own schema](prosemirror.md#map-your-own-schema). |
+| `mapping` | Which nodes and marks stand for the Text; `starterKitMapping` by default. A mapping you pass is used whole, not merged with it: spread `starterKitMapping` to change part of it. See [Map your own schema](prosemirror.md#map-your-own-schema). |
 | `canEdit` | While it returns `false`, local changes are refused and the editor stays as it was. |
 | `onError` | Called once with an error that stopped the extension, such as a value a payload schema refuses. Local changes are refused from then on. |
 | `onUnsentComposition` | Called with input method text that could not be written, for the user to copy. See [Input methods](prosemirror.md#input-methods). |
