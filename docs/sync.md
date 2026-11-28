@@ -4,7 +4,7 @@ Use `@articollab/sync` to submit edits and receive ordered commits over HTTP or 
 
 ## Install
 
-After the 0.12 beta is published, install the core and sync packages.
+Install the core and sync packages:
 
 ```sh
 pnpm add @articollab/core@beta @articollab/sync@beta

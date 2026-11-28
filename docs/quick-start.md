@@ -8,7 +8,7 @@ Use Node.js 24 or later and an ESM project (`"type": "module"`).
 
 ## Install and run
 
-The scoped packages are planned for Articollab 0.12. Install from npm once the beta is published:
+Install the core package from npm:
 
 ```sh
 pnpm add @articollab/core@beta
