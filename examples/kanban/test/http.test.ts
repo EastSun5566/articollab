@@ -27,6 +27,23 @@ async function documentIdOf(url: string): Promise<string> {
   return body.documentId;
 }
 
+async function proposalRequest(url: string, expected: number, body?: object, path = "/proposal") {
+  return readProposalResponse(await fetch(url + path, body === undefined ? undefined : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  }), expected);
+}
+
+async function readProposalResponse(response: Response, expected: number) {
+  assert.equal(response.status, expected);
+  assert.equal(response.headers.get("Cache-Control"), "no-store");
+  const reply: unknown = await response.json();
+  assert.ok(typeof reply === "object" && reply !== null && "proposal" in reply);
+  const proposal = reply.proposal;
+  if (proposal === null) return null;
+  assert.ok(typeof proposal === "object" && "id" in proposal && typeof proposal.id === "string" && "status" in proposal);
+  return { ...proposal, id: proposal.id };
+}
+
 async function fixture(t: TestContext) {
   const server = createBoardServer();
   const host = await startKanbanServer(server);
@@ -53,6 +70,134 @@ async function fixture(t: TestContext) {
 }
 
 describe("Kanban board over HTTP", { timeout: 30_000 }, () => {
+  it("proposes without editing and commits the latest move once across concurrent approvals", async (t) => {
+    const f = await fixture(t), a = await f.connect(), b = await f.connect();
+    const documentId = await documentIdOf(f.host.url);
+    const approve = (id: string) => proposalRequest(f.host.url, 200, { documentId, id }, "/proposal/approve");
+    const before = f.server.checkpoint();
+    const proposal = await proposalRequest(f.host.url, 201, {
+      documentId, cardId: "seed-sketch", fromColumn: "todo", toColumn: "doing",
+    });
+    assert.ok(proposal);
+    assert.deepEqual(proposal, {
+      id: proposal.id, status: "pending", cardId: "seed-sketch", title: "Sketch the release notes",
+      fromColumn: "todo", toColumn: "doing",
+    });
+    assert.deepEqual(await proposalRequest(f.host.url, 200), proposal);
+    assert.deepEqual(f.server.checkpoint(), before);
+
+    // Neither a rename nor a reorder within the source column invalidates a cross-column move.
+    a.sync.doc.transact(() => {
+      renameCard(a.sync.doc, "seed-sketch", "Renamed draft");
+      moveCard(a.sync.doc, "seed-sketch", "todo", 2);
+    });
+    await until(() => a.settled() && b.settled(), "rename and reorder");
+    const snapshot = f.server.snapshot();
+    const [first, concurrent] = await Promise.all([approve(proposal.id), approve(proposal.id)]);
+    assert.deepEqual(first, { ...proposal, status: "applied" });
+    assert.deepEqual(concurrent, first);
+    assert.deepEqual(await approve(proposal.id), first);
+    const commit = f.server.commitsSince(snapshot.serverSeq);
+    assert.equal(commit?.length, 1);
+    assert.deepEqual(commit?.[0]?.operations.map(({ type }) => type), ["list/move", "map/set"]);
+    assert.deepEqual(f.server.checkpoint().clients.map(({ clientId }) => clientId), before.clients.map(({ clientId }) => clientId));
+    await until(() => a.settled() && b.settled(), "approved move on both SSE readers");
+    for (const writer of [a, b]) {
+      assert.deepEqual(cardsIn(writer.sync.doc, "doing"), ["seed-drag", "seed-sketch"]);
+      assert.equal(findCard(writer.sync.doc, "seed-sketch")?.card.title, "Renamed draft");
+      assert.deepEqual(writer.board(), f.serverBoard());
+    }
+  });
+
+  it("keeps a full-column conflict and requires approval of the revision", async (t) => {
+    const f = await fixture(t), a = await f.connect(), b = await f.connect();
+    const documentId = await documentIdOf(f.host.url);
+    const move = { documentId, cardId: "seed-sketch", fromColumn: "todo", toColumn: "doing" };
+    const submit = (id: string, status: number) =>
+      proposalRequest(f.host.url, status, { documentId, id }, "/proposal/approve");
+    const proposal = await proposalRequest(f.host.url, 201, move);
+    assert.ok(proposal);
+    addCard(b.sync.doc, "doing", "Fills the second slot", "filler");
+    await until(() => a.settled() && b.settled(), "ordinary addition to Doing");
+    assert.deepEqual(cardsIn(a.sync.doc, "doing"), ["seed-drag", "filler"]);
+    const full = f.server.checkpoint();
+
+    const conflict = await submit(proposal.id, 409);
+    assert.deepEqual(conflict, { ...proposal, status: "conflict", currentColumn: "todo", reason: "Doing already has two or more cards." });
+    assert.deepEqual(await submit(proposal.id, 409), conflict);
+    assert.deepEqual(f.server.checkpoint(), full);
+
+    addCard(b.sync.doc, "doing", "Ordinary additions can exceed the review limit", "extra");
+    await until(() => a.settled() && b.settled(), "ordinary addition beyond the review limit");
+    assert.deepEqual(cardsIn(a.sync.doc, "doing"), ["seed-drag", "filler", "extra"]);
+    const beforeRevision = f.server.checkpoint();
+    assert.deepEqual(await proposalRequest(f.host.url, 409, move), conflict);
+    assert.deepEqual(await proposalRequest(f.host.url, 409, { ...move, replaces: proposal.id, fromColumn: "done" }), conflict);
+    const revised = await proposalRequest(f.host.url, 201, { ...move, replaces: proposal.id, toColumn: "done" });
+    assert.ok(revised);
+    assert.notEqual(revised.id, proposal.id);
+    assert.equal(revised.status, "pending");
+    assert.deepEqual(await submit(proposal.id, 409), revised);
+    assert.deepEqual(f.server.checkpoint(), beforeRevision);
+    assert.deepEqual(await submit(revised.id, 200), { ...revised, status: "applied" });
+    assert.equal(f.server.snapshot().serverSeq, beforeRevision.snapshot.serverSeq + 1);
+    await until(() => a.settled() && b.settled(), "revised move on both SSE readers");
+    for (const writer of [a, b]) {
+      assert.deepEqual(cardsIn(writer.sync.doc, "done"), ["seed-ship", "seed-sketch"]);
+      assert.deepEqual(writer.board(), f.serverBoard());
+    }
+  });
+
+  for (const change of ["move", "delete"] as const) {
+    it(`reports a card another writer chose to ${change} after the proposal`, async (t) => {
+      const f = await fixture(t), b = await f.connect();
+      const documentId = await documentIdOf(f.host.url);
+      const proposal = await proposalRequest(f.host.url, 201, {
+        documentId, cardId: "seed-sketch", fromColumn: "todo", toColumn: "doing",
+      });
+      assert.ok(proposal);
+      if (change === "move") moveCard(b.sync.doc, "seed-sketch", "done", 1);
+      else deleteCard(b.sync.doc, "seed-sketch");
+      await until(() => b.settled(), "B's edit settled");
+      const before = f.server.checkpoint();
+      assert.deepEqual(
+        await proposalRequest(f.host.url, 409, { documentId, id: proposal.id }, "/proposal/approve"),
+        { ...proposal, status: "conflict", currentColumn: change === "move" ? "done" : null,
+          reason: change === "move" ? "The card has moved to another column." : "The card is no longer on the board." },
+      );
+      assert.deepEqual(f.server.checkpoint(), before);
+    });
+  }
+
+  it("rejects malformed and stale proposal requests and starts empty on each host", async (t) => {
+    const f = await fixture(t);
+    const documentId = await documentIdOf(f.host.url);
+    const move = { documentId, cardId: "seed-sketch", fromColumn: "todo", toColumn: "doing" };
+    const before = f.server.checkpoint();
+    for (const input of [{ ...move, fromColumn: "doing" }, { ...move, toColumn: "other" },
+      { ...move, cardId: "" }, { ...move, title: "untrusted title" }, { ...move, replaces: 42 }]) {
+      assert.equal(await proposalRequest(f.host.url, 400, input), null);
+    }
+    for (const input of [{ ...move, documentId: "old" }, { ...move, fromColumn: "done" }, { ...move, cardId: "missing" }]) {
+      assert.equal(await proposalRequest(f.host.url, 409, input), null);
+    }
+    assert.equal(await proposalRequest(f.host.url, 400, { documentId, id: 1 }, "/proposal/approve"), null);
+    for (const [body, status] of [["{", 400], [JSON.stringify({ ...move, cardId: "x".repeat(17_000) }), 413]] as const) {
+      const response = await fetch(f.host.url + "/proposal", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body,
+      });
+      assert.equal(await readProposalResponse(response, status), null);
+    }
+    const proposal = await proposalRequest(f.host.url, 201, move);
+    assert.ok(proposal);
+    const second = await startKanbanServer();
+    t.after(() => second.close());
+    assert.equal(await proposalRequest(second.url, 200), null);
+    assert.equal(await proposalRequest(second.url, 409, { documentId, id: proposal.id }, "/proposal/approve"), null);
+    assert.deepEqual(await proposalRequest(f.host.url, 200), proposal);
+    assert.deepEqual(f.server.checkpoint(), before);
+  });
+
   it("starts from the seeded cards and converges both writers without explicit syncs", async (t) => {
     const f = await fixture(t), a = await f.connect(), b = await f.connect();
     assert.deepEqual(COLUMNS.flatMap((column) => cardsIn(a.sync.doc, column)), SEED_CARDS.map(({ id }) => id));
@@ -162,13 +307,13 @@ describe("Kanban board over HTTP", { timeout: 30_000 }, () => {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Parses this example's fixed import map, which is independently checked by fetching every target.
     const map = JSON.parse(match[1]!) as { imports: Record<string, string> };
     for (const route of [...Object.values(map.imports), "/dist/core/index.js", "/dist/sync/index.js", "/kanban/page.js",
-      "/kanban/board.js", "/shared/sync-ui.js", "/shared/writer-store.js"]) {
+      "/kanban/board.js", "/kanban/proposal-panel.js", "/shared/sync-ui.js", "/shared/writer-store.js"]) {
       const asset = await fetch(f.host.url + route);
       assert.equal(asset.status, 200, route);
       assert.equal(asset.headers.get("Content-Type"), "text/javascript; charset=utf-8");
       assert.ok((await asset.text()).length > 0);
     }
-    for (const route of ["/server.ts", "/kanban/view.js", "/kanban/policy.ts", "/kanban/server.ts", "/package.json", "/src/index.ts", "/sync/unknown"]) {
+    for (const route of ["/server.ts", "/kanban/view.js", "/kanban/policy.ts", "/kanban/server.ts", "/kanban/proposal.ts", "/package.json", "/src/index.ts", "/sync/unknown"]) {
       const asset = await fetch(f.host.url + route); assert.equal(asset.status, 404, route); await asset.text();
     }
     const commits = await fetch(f.host.url + "/sync/commits?since=0");
