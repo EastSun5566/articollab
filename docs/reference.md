@@ -4,7 +4,7 @@ Look up the public API and exact collaboration contracts here. For a runnable in
 
 ## Compatibility
 
-Articollab 0.12 adds Text range reads, the [ProseMirror plugin](#prosemirror) and the [Tiptap extension](#tiptap). Articollab 0.11 added the [React hooks](#react) and [server stores](#server-persistence). Articollab 0.10 added Text marks and paragraph attributes, undo and redo, `track()` and `settled()`, payload schemas, Counters, presence, store `slots` and the WebSocket transport. Articollab 0.9 added List moves and the `transform` event.
+Articollab 0.12 adds Text range reads, the [ProseMirror plugin](#prosemirror), the [Tiptap extension](#tiptap), the [sync host](#sync-host), `handler.close()` and Postgres stores on a `pool`. Articollab 0.11 added the [React hooks](#react) and [server stores](#server-persistence). Articollab 0.10 added Text marks and paragraph attributes, undo and redo, `track()` and `settled()`, payload schemas, Counters, presence, store `slots` and the WebSocket transport. Articollab 0.9 added List moves and the `transform` event.
 
 Upgrade every runtime that reads a document before it exchanges new operations or snapshot formats; see [Upgrading](upgrading.md).
 
@@ -668,11 +668,14 @@ Import from `"@articollab/sync"`. It uses Core's document and adapter interfaces
 | `createSyncHandler(schema, server, { authorize?, saveCheckpoint?, persist?, allowRejections?, maxBodySize?, heartbeatInterval?, maxEventStreams?, presence? })` | A `SyncHandler`: a Fetch API handler for `clients`, `batches`, `commits`, `events` and, when enabled, `rejections` and `presence`. |
 | `handler.accept(socket, request)` | Serves one WebSocket with the same server, queue and presence as the routes; returns a `SyncConnection`. |
 | `handler.notify()` | Pushes commits applied without the handler to open event streams and subscribed sockets. |
+| `handler.close()` | Ends event streams and sockets, answers later requests with 503 and resolves once accepted writes are saved. |
+| `createSyncHost(schema, { open, authorizeDocument?, authorize?, documentId?, idleTimeout?, maxDocuments?, onError?, … })` | A `SyncHost`: one handler for every document of a schema, each opened on first use and unloaded when idle; see [Sync host](#sync-host). It takes the handler's options except `saveCheckpoint` and `persist`. |
+| `host.accept(socket, request)`, `host.use(id, work)`, `host.documents`, `host.close()` | Serve a WebSocket for the document its URL names, run a server-side change, list the open documents, unload them all. |
 | `SyncRequestError` | A sync request answered with an unexpected status, with `status` and `retryable`. Its `code` is `"watermark_ahead"` when the server reports that the requested watermark is newer than its current sequence, and `undefined` otherwise. The sync client retries HTTP 408, 429 and 5xx, as well as network failures during a pass. |
 | `openServer(schema, store, options?)`, `persistServer(server, store, options?)` | Restore a server from a `ServerStore` and keep the store up to date, or keep it up to date for a server you created; see [Server persistence](#server-persistence). |
-| `openFileServerStore(directory, { locks? })`, `openPostgresServerStore({ client, document, table? })` | Open a `ServerStore` in a directory, or in Postgres, after taking its lock; a lock held elsewhere throws `CheckpointLockedError`. |
+| `openFileServerStore(directory, { locks? })`, `openPostgresServerStore({ client \| pool, document, table?, leaseTtl? })` | Open a `ServerStore` in a directory, or in Postgres, after taking its lock or lease; one held elsewhere throws `CheckpointLockedError`. |
 
-Types: `SyncClient`, `PresenceSyncClient`, `SyncStatus`, `SyncPushState`, `SyncTransport`, `SyncSubscription`, `ConnectSyncOptions`, `SyncRetryOptions`, `SyncPresence`, `SyncPresenceOptions`, `SyncHandlerPresenceOptions`, `HttpTransportOptions`, `WebSocketTransportOptions`, `WebSocketLike`, `SyncHandler`, `SyncHandlerOptions`, `SyncAction`, `SyncSocket`, `SyncConnection`, `CheckpointStore`, `IndexedDbCheckpointStore`, `IndexedDbStoreOptions`, `IdbFactoryLike`, `LockManagerLike`, `ServerStore`, `ServerPersistence`, `PersistedServer`, `PersistServerOptions`, `OpenServerOptions`; from `"@articollab/sync/node"` also `FileStoreOptions`, `FileStoreFileSystem` and `FileServerStoreOptions`; from `"@articollab/sync/postgres"`, `PostgresClient` and `PostgresServerStoreOptions`.
+Types: `SyncClient`, `PresenceSyncClient`, `SyncStatus`, `SyncPushState`, `SyncTransport`, `SyncSubscription`, `ConnectSyncOptions`, `SyncRetryOptions`, `SyncPresence`, `SyncPresenceOptions`, `SyncHandlerPresenceOptions`, `HttpTransportOptions`, `WebSocketTransportOptions`, `WebSocketLike`, `SyncHandler`, `SyncHandlerOptions`, `SyncAction`, `SyncSocket`, `SyncConnection`, `SyncHost`, `SyncHostOptions`, `HostedDocument`, `CheckpointStore`, `IndexedDbCheckpointStore`, `IndexedDbStoreOptions`, `IdbFactoryLike`, `LockManagerLike`, `ServerStore`, `ServerPersistence`, `PersistedServer`, `PersistServerOptions`, `OpenServerOptions`; from `"@articollab/sync/node"` also `FileStoreOptions`, `FileStoreFileSystem` and `FileServerStoreOptions`; from `"@articollab/sync/postgres"`, `PostgresClient` and `PostgresServerStoreOptions`.
 
 ### Client persistence
 
@@ -741,10 +744,45 @@ A `ServerStore` holds one server's latest checkpoint and the log entries after i
 
 #### `openPostgresServerStore`
 
-- `client` needs only `query(text, values?)` returning `{ rows }`. Use one dedicated connection, not a pool.
-- It creates `<table>_checkpoints (document, checkpoint)` and `<table>_entries (document, position, entry)` when missing, with `json` values kept as written. `table` matches `[a-z_][a-z0-9_]*`, at most 48 characters, default `"@articollab/core"`.
+- Pass exactly one of `client` or `pool`; both need only `query(text, values?)` returning `{ rows }`. Anything else throws `TypeError`, and so does `leaseTtl` without `pool`.
+- It creates `<table>_checkpoints (document, checkpoint)` and `<table>_entries (document, position, entry)` when missing, with `json` values kept as written. `table` matches `[a-z_][a-z0-9_]*`, at most 48 characters, default `"articollab"`.
+- A second store of the same document in this process throws `CheckpointLockedError` at once, unless the first is closing: then it waits for that close.
+
+With `client`, one dedicated connection:
 - An append is one insert. A compaction upserts the checkpoint and deletes the document's entries in one transaction.
-- It takes a session advisory lock keyed by 64 bits of a SHA-256 of the table prefix and document, so a second store on any connection throws `CheckpointLockedError`, and so does a second store on the same connection. Await `close()` before reopening on another connection. If unlocking fails, close and discard the dedicated connection. The store leaves connection shutdown to its caller.
+- It takes a session advisory lock keyed by 64 bits of a SHA-256 of the table prefix and document, so a second store on any connection throws `CheckpointLockedError`. Await `close()` before reopening on another connection. If unlocking fails, close and discard the dedicated connection. The store leaves connection shutdown to its caller.
+
+With `pool`, any connections:
+- It also creates `<table>_leases (document, epoch, owner, expires_at)`. Opening takes the document's lease in one statement when it is free or expired, incrementing `epoch`; otherwise it throws `CheckpointLockedError`. Times come from the database's `now()`.
+- `leaseTtl` is a positive integer of milliseconds, default 30000. The store renews the lease every third of it while open, and `close()` releases it.
+- An append and a compaction are each one statement that first locks the lease row and checks that this store's `owner` and `epoch` still hold an unexpired lease. When they do not, nothing is written and it throws `CheckpointLockedError`, which fails the server's persistence.
+- A failed renewal is not reported; the lease then expires, and the next write fails.
+- Do not open one document with both `client` and `pool`.
+
+### Sync host
+
+`createSyncHost(schema, options)` serves many documents of one schema. Each document has its own server, handler, queue and presence, created with the handler options it was given.
+
+#### Routing and authorization
+
+- The document ID comes from `documentId(request)`; by default it is the URL path segment before the last one, percent-decoded, when it matches `^[A-Za-z0-9._~-]{1,200}$`. No ID answers 404 `{ error: "Unknown document" }`.
+- `authorizeDocument(request, id)` runs before the document is opened or used; `false` answers 403. Then the request goes to the document's handler, whose `authorize` receives `{ document, action, clientId? }`.
+- `open(id)` returning `undefined` answers 404. A rejected `open` answers 503 with `Retry-After: 1`, goes to `onError`, and the next request tries again.
+
+#### Lifecycle
+
+- A document is opening, open or closing. Requests that arrive while it opens wait for that one `open`. A request for a closing document waits for it to close, then opens it again.
+- A document is busy while a request reaches its handler, an event stream or socket is open on it, or `use()` runs. After `idleTimeout` milliseconds idle (default 60000, `0` for at once) it is unloaded: `handler.close()`, then the document's `close()`. A failed close goes to `onError`.
+- At most `maxDocuments` documents (default 1000) are opening, open or closing at once. At the limit, opening another waits for a closing one to finish, or unloads the least recently used idle one and waits for that. When every one is opening or busy, the host answers 503 `{ error: "Too many open documents" }` with `Retry-After: 1`.
+- When a document's handler reports a failed save, the host reports it to `onError` and unloads the document at once.
+- Timers do not keep a Node.js process alive.
+
+#### Sockets, changes and closing
+
+- `accept(socket, request)` returns a connection at once. Messages received before the document is open wait, up to 64; more close the socket with 1013. An unknown or refused document closes it with 1008, a failed open with 1011, and a full host with 1013.
+- `use(id, work)` holds the document open, runs `work(server)` in its write queue, then calls `notify()`, which saves and pushes. It rejects for an unknown document, a full host or a closing host.
+- `documents` lists the IDs of open documents, as a frozen array.
+- `close()` unloads every document; later requests answer 503 and sockets close with 1001. Repeated calls share the same result.
 
 ### Submission and recovery
 
@@ -799,6 +837,7 @@ A `ServerStore` holds one server's latest checkpoint and the log entries after i
 - Catch-up and subscription requests with malformed watermarks return 400. A valid watermark ahead of the server returns 409 with `{ error, code: "watermark_ahead" }` over HTTP and WebSocket. The client enters `"failed"` and keeps pending work. See [how to diagnose this](sync.md#status-and-failures).
 - `authorize` receives the request and `{ action, clientId? }`; `false` answers 403.
 - `notify()` pushes commits made outside the handler; call it after saving them.
+- `close()` ends event streams, closes sockets with 1001, drops presence states and answers later requests and socket messages with 503 or a 1001 close. It resolves once the writes and saves already queued have finished, and does not close `persist`. Repeated calls share the same result.
 - Responses use `Cache-Control: no-store`, and error messages are fixed.
 
 #### Event streams

@@ -25,6 +25,8 @@ The 0.12 release uses scoped packages. Install the packages you import.
 
 0.12 adds a [ProseMirror plugin](prosemirror.md) at `"@articollab/prosemirror"`, a [Tiptap extension](tiptap.md) at `"@articollab/tiptap"`, and `index` and `count` arguments to Text `toDelta()` and `blocks()`. Operation, snapshot and checkpoint formats stay the same, so writers on 0.11 and 0.12 can share a document.
 
+0.12 also adds [`createSyncHost`](sync.md#serve-many-documents), which serves many documents from one handler, and Postgres stores on a `pool`. A pool store keeps a lease in a new `<table>_leases` table instead of an advisory lock. The two do not see each other, so stop every server that opens a document with `client` before you open it with `pool`. The checkpoint and entry tables stay the same.
+
 If you built your own ProseMirror binding from the rich text example, replace it with `textSync`. It stores marks and paragraph attributes with the same keys, so existing Texts show unchanged. A Text that Tiptap writes can also hold `strike` and `underline` marks and a language as the value of `code`; editors using `basicMapping` show such a code block and keep its language.
 
 ## Upgrading from 0.10 to 0.11
