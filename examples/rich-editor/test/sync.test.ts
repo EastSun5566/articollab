@@ -59,7 +59,7 @@ describe("Rich text example host", () => {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- This example's fixed import map; every target is fetched below.
     const map = JSON.parse(match[1]!) as { imports: Record<string, string> };
     for (const route of [...Object.values(map.imports), "/dist/sync/index.js", "/dist/prosemirror/sync.js", "/rich-editor/page.js",
-      "/rich-editor/editor.js", "/rich-editor/schema.js", "/shared/sync-ui.js", "/shared/presence.js", "/shared/writer-store.js"]) {
+      "/rich-editor/editor.js", "/rich-editor/schema.js", "/rich-editor/proposal-panel.js", "/shared/sync-ui.js", "/shared/presence.js", "/shared/writer-store.js"]) {
       const asset = await fetch(url + route);
       assert.equal(asset.status, 200, route);
       assert.equal(asset.headers.get("Content-Type"), "text/javascript; charset=utf-8");
@@ -99,7 +99,7 @@ describe("Rich text example host", () => {
   });
 
   it("imports without DOM, fetch or listening side effects", async () => {
-    const modules = ["server.ts", "page.js", "editor.js", "schema.js"];
+    const modules = ["server.ts", "page.js", "editor.js", "schema.js", "proposal.ts", "proposal-panel.js"];
     const script = `
       const { Server } = await import("node:http");
       Server.prototype.listen = () => { throw new Error("Unexpected listen"); };

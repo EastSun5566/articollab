@@ -8,6 +8,7 @@ import { WebSocketServer } from "ws";
 import { createServer, type ServerDocument } from "@articollab/core";
 import { createSyncHandler } from "@articollab/sync";
 import { keepSafeLinks, Note } from "./schema.js";
+import { createProposalHandler } from "./proposal.ts";
 import { createBrowserAssetHandler } from "../shared/assets.ts";
 import { toNodeListener } from "../shared/fetch-bridge.ts";
 import { selectionSchema } from "../shared/presence.js";
@@ -42,7 +43,7 @@ export async function startRichEditorServer(
     ["/shared/sync-ui.js", { file: join(directory, "../shared/sync-ui.js"), type: javascript }],
     ["/shared/presence.js", { file: join(directory, "../shared/presence.js"), type: javascript }],
   ]);
-  for (const name of ["page", "editor", "schema"]) {
+  for (const name of ["page", "editor", "schema", "proposal-panel"]) {
     entries.set(`/rich-editor/${name}.js`, { file: join(directory, `${name}.js`), type: javascript });
   }
   for (const [name, file] of prosemirrorModules()) entries.set(`/prosemirror/${name}.js`, { file, type: javascript });
@@ -52,11 +53,13 @@ export async function startRichEditorServer(
     allowRejections: true, presence: { schema: selectionSchema, ttl: presenceTtl },
   });
   const sync = toNodeListener(handle);
+  const proposals = toNodeListener(createProposalHandler(server, documentId, () => handle.notify()));
   const sockets = new WebSocketServer({ noServer: true });
 
   const http = createHttpServer((request, response) => {
     const path = (request.url ?? "/").split("?", 1)[0]!;
     if (path.startsWith("/sync/")) { sync(request, response); return; }
+    if (path === "/proposal" || path === "/proposal/approve") { proposals(request, response); return; }
     if (path === "/document" && request.method === "GET") {
       request.resume();
       response.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
