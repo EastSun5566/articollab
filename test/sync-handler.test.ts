@@ -12,6 +12,7 @@ import {
 import { runSyncAdapterDemo, serveFetch } from "../examples/sync-adapter.ts";
 import { toNodeListener } from "../examples/shared/fetch-bridge.ts";
 import { readServerSentEvents, type ServerSentEvent } from "../packages/sync/dist/sse.js";
+import { handlerInternals } from "../packages/sync/dist/http-handler.js";
 
 const Board = defineDocument({ items: list<string>(), count: value(0) });
 type Shape = typeof Board.definition;
@@ -496,6 +497,77 @@ async function until(condition: () => boolean, what: string, timeout = 5000): Pr
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
+
+describe("createSyncHandler close() and activity", () => {
+  it("ends streams and sockets, refuses later requests, and waits for accepted writes to save", async () => {
+    let release!: () => void;
+    const saves: number[] = [];
+    const { server, handle, post, get } = setup({
+      saveCheckpoint: (checkpoint) => new Promise<void>((resolve) => {
+        saves.push(checkpoint.snapshot.serverSeq);
+        release = resolve;
+      }),
+    });
+    const clientId = server.openClient();
+    const stream = await get("events?since=0");
+    assert.equal(stream.status, 200);
+    const sent: string[] = [];
+    let closed: { code: number | undefined; reason: string | undefined } | undefined;
+    const connection = handle.accept({ send(message) { sent.push(message); }, close(code, reason) { closed = { code, reason }; } },
+      new Request(base + "socket"));
+    const writing = post("batches", batch(clientId, 1));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(saves, [1], "the write is saving");
+    const closing = handle.close();
+    assert.equal(handle.close(), closing, "repeated calls share the outcome");
+    assert.deepEqual(closed, { code: 1001, reason: "Server closing" });
+    connection.message(JSON.stringify({ id: 1, type: "commits", since: 0 }));
+    assert.deepEqual(sent, [], "a closed socket answers nothing");
+    const reader = stream.body!.getReader();
+    while (!(await reader.read()).done) { /* The stream ends. */ }
+    const later = await get("commits?since=0");
+    assert.equal(later.status, 503);
+    assert.deepEqual(await later.json(), { error: "This document is closing; try again" });
+    let done = false;
+    void closing.then(() => { done = true; });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(done, false, "close waits for the accepted write");
+    release();
+    await closing;
+    assert.equal((await writing).status, 204);
+  });
+
+  it("reports requests, event streams and sockets in progress, and storage failure", async () => {
+    let fail = false;
+    const { handle, get } = setup({ saveCheckpoint: () => { if (fail) throw new Error("disk full"); } });
+    const internals = handlerInternals(handle);
+    const seen: number[] = [];
+    let failures = 0;
+    internals.watch({ activity: (busy) => { seen.push(busy); }, failure: () => { failures++; } });
+    const controller = new AbortController();
+    const stream = await handle(new Request(base + "events?since=0", { signal: controller.signal }));
+    assert.equal(stream.status, 200);
+    assert.equal(internals.busy(), 1, "the open stream");
+    const connection = handle.accept({ send() {}, close() {} }, new Request(base + "socket"));
+    assert.equal(internals.busy(), 2);
+    connection.close();
+    controller.abort();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(internals.busy(), 0);
+    assert.deepEqual(seen, [1, 2, 1, 2, 1, 0], "the request and its stream, the request ending, a socket, then each closing");
+    assert.equal((await get("commits?since=0")).status, 200);
+    assert.equal(internals.busy(), 0);
+    fail = true;
+    const register = await handle(new Request(base + "clients", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }));
+    assert.equal(register.status, 500);
+    assert.equal(failures, 1);
+    assert.equal(await internals.serialize(() => 7), 7, "the queue still runs work");
+    const imitation = Object.assign(async () => new Response(), {
+      accept: () => ({ message() {}, close() {} }), notify: async () => {}, close: async () => {},
+    });
+    assert.throws(() => handlerInternals(imitation), /Not a sync handler/);
+  });
+});
 
 describe("push over real HTTP", () => {
   it("catches up over HTTP after an oversized initial push and resumes live delivery", async (t) => {

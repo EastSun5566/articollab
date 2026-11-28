@@ -55,7 +55,8 @@ export interface SyncCore {
   readonly maxBufferedBytes: number;
   readonly rejections: boolean;
   readonly presence: boolean;
-  readonly failed: boolean;
+  /** Why sockets are refused now: checkpoint storage failed, or the handler closed. */
+  readonly unavailable: { readonly code: number; readonly reason: string } | undefined;
   /** Binds `authorize` to a request. */
   allow(request: Request): Allow;
   register(allow: Allow): Promise<Reply>;
@@ -68,8 +69,8 @@ export interface SyncCore {
   drop(subscriber: Subscriber): void;
   /** Clears the presence states `owner` sent that no one has sent since. */
   release(owner: object): void;
-  /** Tracks an open socket, failed when checkpoint storage fails; returns the untrack function. */
-  track(socket: { fail(): void }): () => void;
+  /** Tracks an open socket, ended when storage fails or the handler closes; returns the untrack function. */
+  track(socket: { end(code: number, reason: string): void }): () => void;
 }
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -105,8 +106,8 @@ export function acceptSocket(core: SyncCore, socket: SyncSocket, request: Reques
     try { socket.send(JSON.stringify(value)); return true; }
     catch { shut(1011, "Send failed"); return false; }
   }
-  const untrack = core.track({ fail: () => { shut(1011, "Checkpoint storage failed"); } });
-  if (core.failed) shut(1011, "Checkpoint storage failed");
+  const untrack = core.track({ end: shut });
+  if (core.unavailable !== undefined) shut(core.unavailable.code, core.unavailable.reason);
 
   function subscription(watermark: number, live: boolean): Subscriber {
     let active = live;
@@ -181,7 +182,7 @@ export function acceptSocket(core: SyncCore, socket: SyncSocket, request: Reques
   return {
     message(data) {
       if (!open) return;
-      if (core.failed) { shut(1011, "Checkpoint storage failed"); return; }
+      if (core.unavailable !== undefined) { shut(core.unavailable.code, core.unavailable.reason); return; }
       const limit = core.maxMessageSize;
       let text: string;
       if (typeof data === "string") {

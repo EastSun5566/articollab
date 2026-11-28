@@ -1,0 +1,319 @@
+import { createServer, type DocumentSchema, type SchemaShape, type ServerDocument } from "@articollab/core";
+import { integerOption } from "@articollab/core/adapter";
+
+import { createSyncHandler, handlerInternals, type SyncAction, type SyncHandler, type SyncHandlerOptions } from "./http-handler.ts";
+import type { SyncConnection, SyncSocket } from "./socket-handler.ts";
+
+/** A document a host serves: its server and the persistence that saves it, as `openServer()` returns. */
+export interface HostedDocument<S extends SchemaShape> {
+  readonly server: ServerDocument<S>;
+  /** Saves the server's changes; the handler calls it before answering and pushing. */
+  flush(): Promise<void>;
+  /** Saves what is left and releases the store, so the document can be opened again. */
+  close(): Promise<void>;
+}
+
+export interface SyncHostOptions<S extends SchemaShape>
+  extends Omit<SyncHandlerOptions<S>, "saveCheckpoint" | "persist" | "authorize"> {
+  /**
+   * Opens a document's server, such as with `openServer()`, the first time a request needs it and
+   * again after it was unloaded. Return `undefined` for a document that does not exist: the request
+   * is answered with 404. It is never called twice at once for one ID.
+   */
+  readonly open: (id: string) => Promise<HostedDocument<S> | undefined>;
+  /** Decides whether the request may use the document at all, before it is opened. */
+  readonly authorizeDocument?: (request: Request, id: string) => boolean | Promise<boolean>;
+  /** Decides whether the request may perform `action` on the document, as the handler's `authorize` does. */
+  readonly authorize?: (
+    request: Request,
+    context: { readonly document: string; readonly action: SyncAction; readonly clientId?: string }
+  ) => boolean | Promise<boolean>;
+  /**
+   * The document a request is for, or `undefined` for none (404). By default, the path segment before
+   * the route, as in `/sync/<id>/batches` or `/sync/<id>/socket`, when it matches `^[A-Za-z0-9._~-]{1,200}$`.
+   */
+  readonly documentId?: (request: Request) => string | undefined;
+  /** Milliseconds a document stays open with no request, event stream or socket. Default 60000. */
+  readonly idleTimeout?: number;
+  /** Documents open at once; past it, the least recently used idle one is unloaded. Default 1000. */
+  readonly maxDocuments?: number;
+  /** Called when a document fails to open or to close, or its storage fails. Default: nothing. */
+  readonly onError?: (error: unknown, id: string) => void;
+}
+
+/** A Fetch API handler and WebSocket acceptor for many documents, each opened when first used. */
+export interface SyncHost<S extends SchemaShape> {
+  (request: Request): Promise<Response>;
+  /**
+   * Serves one WebSocket for the document its upgrade request names. Messages that arrive while the
+   * document opens wait for it. Pass each message to the connection's `message()`, and call `close()`
+   * when the socket closes.
+   */
+  accept(socket: SyncSocket, request: Request): SyncConnection;
+  /**
+   * Runs `work` on a document's server in its write queue, then saves and pushes its changes, as the
+   * handler's `notify()` does. The document stays open meanwhile. Rejects for a document `open` does
+   * not know.
+   */
+  use<T>(id: string, work: (server: ServerDocument<S>) => T | Promise<T>): Promise<T>;
+  /** The IDs of the documents open now. */
+  readonly documents: readonly string[];
+  /** Unloads every document and answers later requests with 503. Repeated calls share the outcome. */
+  close(): Promise<void>;
+}
+
+const DOCUMENT_ID = /^[A-Za-z0-9._~-]{1,200}$/;
+const MAX_WAITING_MESSAGES = 64;
+
+/** The path segment before the route: `<id>` in `/sync/<id>/batches`. */
+function defaultDocumentId(request: Request): string | undefined {
+  const segments = new URL(request.url).pathname.split("/");
+  const segment = segments.at(-2);
+  if (segment === undefined) return undefined;
+  let id: string;
+  try { id = decodeURIComponent(segment); } catch { return undefined; }
+  return DOCUMENT_ID.test(id) ? id : undefined;
+}
+
+function reply(status: number, message: string, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify({ error: message }), {
+    status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...headers },
+  });
+}
+
+interface Loaded<S extends SchemaShape> {
+  readonly document: HostedDocument<S>;
+  readonly handler: SyncHandler;
+}
+
+/** One document's place in the host: opening, open, or closing. */
+interface Entry<S extends SchemaShape> {
+  readonly id: string;
+  state: "opening" | "open" | "closing";
+  /** Resolves to the open document, or undefined when `open` does not know it. */
+  readonly ready: Promise<Loaded<S> | undefined>;
+  loaded: Loaded<S> | undefined;
+  /** Requests, sockets and `use()` calls holding the document while they reach its handler. */
+  holds: number;
+  /** The handler's own requests, event streams and sockets. */
+  busy: number;
+  lastUsed: number;
+  timer: ReturnType<typeof setTimeout> | undefined;
+  closed: Promise<void> | undefined;
+}
+
+/** Why a document could not be held. */
+type Refusal = "unknown" | "full";
+
+/**
+ * Serves many documents of one schema: each request goes to the document its URL names, opened with
+ * `open` on first use and unloaded once idle. Writers connect to `/sync/<id>/` as to a single
+ * handler. A document whose storage fails is unloaded at once, so the next request opens it again
+ * from its store.
+ */
+export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>, options: SyncHostOptions<S>): SyncHost<S> {
+  const {
+    open, authorizeDocument, authorize, documentId = defaultDocumentId, onError,
+    idleTimeout: idleOption = 60_000, maxDocuments: maxOption = 1000, ...handlerOptions
+  } = options;
+  if (typeof open !== "function") throw new TypeError("open must be a function");
+  const idleTimeout = integerOption(idleOption, "idleTimeout", 0);
+  const maxDocuments = integerOption(maxOption, "maxDocuments", 1);
+  // Check the handler's own options now rather than at the first request.
+  void createSyncHandler(schema, createServer(schema), handlerOptions).close();
+
+  const entries = new Map<string, Entry<S>>();
+  let closing: Promise<void> | undefined;
+  const report = (error: unknown, id: string) => { try { onError?.(error, id); } catch { /* Reporting must not break serving. */ } };
+
+  /** Documents counted against `maxDocuments`: those not already closing. */
+  const counted = () => { let count = 0; for (const entry of entries.values()) if (entry.state !== "closing") count++; return count; };
+  const idle = (entry: Entry<S>) => entry.state === "open" && entry.holds === 0 && entry.busy === 0;
+
+  function unload(entry: Entry<S>): Promise<void> {
+    if (entry.closed !== undefined) return entry.closed;
+    entry.state = "closing";
+    clearTimeout(entry.timer);
+    entry.closed = (async () => {
+      const loaded = entry.loaded ?? await entry.ready.catch(() => undefined);
+      if (loaded !== undefined) {
+        await loaded.handler.close();
+        try { await loaded.document.close(); } catch (error) { report(error, entry.id); }
+      }
+    })().finally(() => { if (entries.get(entry.id) === entry) entries.delete(entry.id); });
+    return entry.closed;
+  }
+
+  /** Unloads the document once it has been idle for `idleTimeout`. */
+  function settle(entry: Entry<S>): void {
+    clearTimeout(entry.timer);
+    entry.timer = undefined;
+    entry.lastUsed = Date.now();
+    if (!idle(entry)) return;
+    if (closing !== undefined) { void unload(entry); return; }
+    entry.timer = setTimeout(() => { if (idle(entry)) void unload(entry); }, idleTimeout);
+    if (typeof entry.timer === "object" && "unref" in entry.timer) entry.timer.unref();
+  }
+
+  /** Makes room for one more document, unloading the least recently used idle one; false when all are busy. */
+  function makeRoom(): boolean {
+    if (counted() < maxDocuments) return true;
+    let oldest: Entry<S> | undefined;
+    for (const entry of entries.values()) if (idle(entry) && (oldest === undefined || entry.lastUsed < oldest.lastUsed)) oldest = entry;
+    if (oldest === undefined) return false;
+    void unload(oldest);
+    return true;
+  }
+
+  function start(id: string): Entry<S> {
+    const entry: Entry<S> = {
+      id, state: "opening", loaded: undefined, holds: 0, busy: 0, lastUsed: Date.now(), timer: undefined, closed: undefined,
+      ready: (async () => {
+        const document = await open(id);
+        if (document === undefined) return undefined;
+        const handler = createSyncHandler(schema, document.server, {
+          ...handlerOptions,
+          persist: document,
+          ...(authorize === undefined ? {} : {
+            authorize: (request: Request, context: { readonly action: SyncAction; readonly clientId?: string }) =>
+              authorize(request, { ...context, document: id }),
+          }),
+        });
+        return { document, handler };
+      })(),
+    };
+    entry.ready.then((loaded) => {
+      if (loaded === undefined) { entries.delete(id); return; }
+      entry.loaded = loaded;
+      const internals = handlerInternals(loaded.handler);
+      internals.watch({
+        activity: (busy) => { entry.busy = busy; settle(entry); },
+        // Its handler now refuses everything; the next request opens the document again from its store.
+        failure: () => { report(new Error(`Checkpoint storage failed: ${id}`), id); void unload(entry); },
+      });
+      if (entry.state === "opening") entry.state = "open";
+      if (closing !== undefined) void unload(entry);
+    }, (error: unknown) => {
+      report(error, id);
+      entries.delete(id);
+    });
+    entries.set(id, entry);
+    return entry;
+  }
+
+  /** Holds a document open until `release()`; opens it when needed. */
+  async function hold(id: string): Promise<{ loaded: Loaded<S>; release(): void } | Refusal> {
+    for (;;) {
+      let entry = entries.get(id);
+      if (entry?.state === "closing") { await entry.closed; continue; }
+      if (entry === undefined) {
+        if (!makeRoom()) return "full";
+        entry = start(id);
+      }
+      entry.holds++;
+      clearTimeout(entry.timer);
+      let loaded: Loaded<S> | undefined;
+      try { loaded = await entry.ready; } catch (error) { entry.holds--; throw error; }
+      if (loaded === undefined) { entry.holds--; return "unknown"; }
+      // It may have started closing, for a storage failure, while this request waited.
+      if (entry.state === "closing") { entry.holds--; continue; }
+      const held = entry;
+      let released = false;
+      return {
+        loaded,
+        release() {
+          if (released) return;
+          released = true;
+          held.holds--;
+          settle(held);
+        },
+      };
+    }
+  }
+
+  async function handle(request: Request): Promise<Response> {
+    if (closing !== undefined) return reply(503, "The host is closing");
+    const id = documentId(request);
+    if (id === undefined) return reply(404, "Unknown document");
+    if (authorizeDocument !== undefined && !(await authorizeDocument(request, id))) return reply(403, "Forbidden");
+    let held: Awaited<ReturnType<typeof hold>>;
+    try { held = await hold(id); } catch { return reply(503, "The document could not be opened", { "Retry-After": "1" }); }
+    if (held === "unknown") return reply(404, "Unknown document");
+    if (held === "full") return reply(503, "Too many open documents", { "Retry-After": "1" });
+    try { return await held.loaded.handler(request); }
+    finally { held.release(); }
+  }
+
+  const host = async (request: Request): Promise<Response> => {
+    try { return await handle(request); }
+    catch { return reply(500, "Internal server error"); }
+  };
+
+  const made = Object.assign(host, {
+    accept(socket: SyncSocket, request: Request): SyncConnection {
+      let target: SyncConnection | undefined;
+      let ended = false;
+      const waiting: (string | ArrayBuffer | ArrayBufferView)[] = [];
+      const shut = (code: number, reason: string) => {
+        ended = true;
+        waiting.length = 0;
+        try { socket.close(code, reason); } catch { /* Already closing. */ }
+      };
+      void (async () => {
+        if (closing !== undefined) { shut(1001, "The host is closing"); return; }
+        const id = documentId(request);
+        if (id === undefined) { shut(1008, "Unknown document"); return; }
+        try {
+          if (authorizeDocument !== undefined && !(await authorizeDocument(request, id))) { shut(1008, "Forbidden"); return; }
+          const held = await hold(id);
+          if (held === "unknown") { shut(1008, "Unknown document"); return; }
+          if (held === "full") { shut(1013, "Too many open documents"); return; }
+          try {
+            if (ended) return;
+            // The handler counts the socket from here, so the document stays open while it is.
+            target = held.loaded.handler.accept(socket, request);
+            for (const message of waiting.splice(0)) target.message(message);
+          } finally { held.release(); }
+        } catch { shut(1011, "The document could not be opened"); }
+      })();
+      return {
+        message(data) {
+          if (target !== undefined) { target.message(data); return; }
+          if (ended) return;
+          if (waiting.length >= MAX_WAITING_MESSAGES) { shut(1013, "Too many messages while opening"); return; }
+          waiting.push(data);
+        },
+        close() {
+          ended = true;
+          waiting.length = 0;
+          target?.close();
+        },
+      };
+    },
+    async use<T>(id: string, work: (server: ServerDocument<S>) => T | Promise<T>): Promise<T> {
+      if (closing !== undefined) throw new Error("The host is closing");
+      const held = await hold(id);
+      if (held === "unknown") throw new Error(`Unknown document: ${id}`);
+      if (held === "full") throw new Error("Too many open documents");
+      try {
+        const { document, handler } = held.loaded;
+        const result = await handlerInternals(handler).serialize(() => work(document.server));
+        await handler.notify();
+        return result;
+      } finally { held.release(); }
+    },
+    close(): Promise<void> {
+      closing ??= (async () => {
+        await Promise.all([...entries.values()].map((entry) => unload(entry)));
+      })();
+      return closing;
+    },
+  });
+  // A getter: Object.assign would copy its value once.
+  const withDocuments = Object.defineProperty(made, "documents", {
+    get: (): readonly string[] => Object.freeze([...entries.values()].filter((entry) => entry.state === "open").map((entry) => entry.id)),
+    enumerable: true,
+  });
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- `documents` is defined just above.
+  return withDocuments as SyncHost<S>;
+}

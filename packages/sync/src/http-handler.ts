@@ -88,6 +88,34 @@ export interface SyncHandler {
    * otherwise call it after they are saved.
    */
   notify(): Promise<void>;
+  /**
+   * Stops serving: ends event streams, closes sockets with 1001, drops presence states, and answers
+   * later requests with 503. Resolves once the writes and saves already accepted have finished. It
+   * does not close the server's persistence. Repeated calls share the same outcome.
+   */
+  close(): Promise<void>;
+}
+
+/** What a host learns from a handler; internal to this package. */
+interface HandlerHooks {
+  /** Called with the number of requests in progress, event streams and sockets, when it changes. */
+  activity?: (busy: number) => void;
+  /** Called once when checkpoint storage fails. */
+  failure?: () => void;
+}
+
+/** Internal access for `createSyncHost`: its hooks, the current activity and the write queue. */
+const internals = new WeakMap<SyncHandler, {
+  watch(hooks: HandlerHooks): void;
+  busy(): number;
+  serialize<T>(work: () => Promise<T> | T): Promise<T>;
+}>();
+
+/** Internal: the hooks and queue of a handler made by `createSyncHandler`. */
+export function handlerInternals(handler: SyncHandler) {
+  const found = internals.get(handler);
+  if (found === undefined) throw new TypeError("Not a sync handler");
+  return found;
 }
 
 function routeMethod(route: string): "GET" | "POST" | undefined {
@@ -131,6 +159,7 @@ async function readBody(request: Request, limit: number): Promise<string | null>
 const WATERMARK = /^(0|[1-9]\d*)$/;
 const MAX_EVENT_STREAM_BUFFER_BYTES = 4 * 1024 * 1024;
 const STORAGE_FAILED = "Checkpoint storage failed; restart this host";
+const CLOSED = "This document is closing; try again";
 
 /** Formats a push event as one server-sent event. */
 function eventFrame(event: PushEvent): string {
@@ -168,8 +197,21 @@ export function createSyncHandler<S extends SchemaShape>(
   const encoder = new TextEncoder();
   /** Open event streams and subscribed sockets. */
   const subscribers = new Set<Subscriber>();
-  const sockets = new Set<{ fail(): void }>();
+  const sockets = new Set<{ end(code: number, reason: string): void }>();
   let failed = false;
+  let closing: Promise<void> | undefined;
+  let hooks: HandlerHooks = {};
+  /** HTTP requests being handled; event streams count as subscribers once open. */
+  let requests = 0;
+  const busy = () => requests + subscribers.size + sockets.size;
+  let reported = 0;
+  /** Tells the host when the activity count changes. */
+  function activity(): void {
+    const now = busy();
+    if (now === reported) return;
+    reported = now;
+    hooks.activity?.(now);
+  }
   // Writes, their saves and every read of commits run one at a time, so no unsaved commit is served.
   let queue: Promise<unknown> = Promise.resolve();
 
@@ -187,7 +229,8 @@ export function createSyncHandler<S extends SchemaShape>(
     catch {
       failed = true;
       for (const subscriber of [...subscribers]) subscriber.close();
-      for (const socket of [...sockets]) socket.fail();
+      for (const socket of [...sockets]) socket.end(1011, "Checkpoint storage failed");
+      hooks.failure?.();
       return false;
     }
   }
@@ -251,7 +294,10 @@ export function createSyncHandler<S extends SchemaShape>(
     maxBufferedBytes: MAX_EVENT_STREAM_BUFFER_BYTES,
     rejections: options.allowRejections === true,
     presence: options.presence !== undefined,
-    get failed() { return failed; },
+    get unavailable() {
+      if (failed) return { code: 1011, reason: "Checkpoint storage failed" };
+      return closing === undefined ? undefined : { code: 1001, reason: "Server closing" };
+    },
     allow(request) {
       const { authorize } = options;
       return async (action, clientId) => authorize === undefined ||
@@ -310,6 +356,7 @@ export function createSyncHandler<S extends SchemaShape>(
       if (!(await allowed("catchUp"))) return failure(403, "Forbidden");
       return serialize(() => {
         if (failed) return failure(503, STORAGE_FAILED);
+        if (closing !== undefined) return failure(503, CLOSED);
         // Admission and creation share this queue, so concurrent subscribes cannot exceed the limit.
         if (subscribers.size >= maxEventStreams) return failure(503, "Too many event streams");
         const refused = checkWatermark(watermark);
@@ -317,6 +364,7 @@ export function createSyncHandler<S extends SchemaShape>(
         const subscriber = create();
         if (subscriber.closed) return undefined;
         subscribers.add(subscriber);
+        activity();
         // Commits already saved past the watermark go first; an uncovered watermark ends the subscription.
         deliver(subscriber);
         // Then everyone's current presence, which the client rebuilds from on every new subscription.
@@ -327,13 +375,14 @@ export function createSyncHandler<S extends SchemaShape>(
         return undefined;
       });
     },
-    drop(subscriber) { subscribers.delete(subscriber); },
+    drop(subscriber) { subscribers.delete(subscriber); activity(); },
     release(owner) {
       for (const [clientId, entry] of [...presence]) if (entry.owner === owner) setPresence(clientId, null);
     },
     track(socket) {
       sockets.add(socket);
-      return () => { sockets.delete(socket); };
+      activity();
+      return () => { sockets.delete(socket); activity(); };
     },
   };
 
@@ -370,6 +419,7 @@ export function createSyncHandler<S extends SchemaShape>(
           if (!open) return;
           open = false;
           subscribers.delete(stream);
+          activity();
           if (heartbeat !== undefined) clearInterval(heartbeat);
           request.signal.removeEventListener("abort", onAbort);
           try { controller?.close(); } catch { /* The reader already went away. */ }
@@ -390,6 +440,7 @@ export function createSyncHandler<S extends SchemaShape>(
 
   async function handle(request: Request): Promise<Response> {
     if (failed) return error(503, STORAGE_FAILED);
+    if (closing !== undefined) return error(503, CLOSED);
     const url = new URL(request.url);
     const route = url.pathname.slice(url.pathname.lastIndexOf("/") + 1);
     const method = routeMethod(route);
@@ -435,10 +486,13 @@ export function createSyncHandler<S extends SchemaShape>(
   }
 
   const handler = async (request: Request): Promise<Response> => {
+    requests++;
+    activity();
     try { return await handle(request); }
     catch { return error(500, "Internal server error"); }
+    finally { requests--; activity(); }
   };
-  return Object.assign(handler, {
+  const made: SyncHandler = Object.assign(handler, {
     accept: (socket: SyncSocket, request: Request) => acceptSocket(core, socket, request),
     notify: () => serialize(async () => {
       // Changes made outside the handler are saved before anyone sees them.
@@ -446,5 +500,17 @@ export function createSyncHandler<S extends SchemaShape>(
       if (!failed) { broadcast(); return; }
       for (const subscriber of [...subscribers]) subscriber.close();
     }),
+    close() {
+      if (closing !== undefined) return closing;
+      // Refuse new work at once; let the writes already in the queue finish and save.
+      closing = serialize(() => undefined);
+      for (const subscriber of [...subscribers]) subscriber.close();
+      for (const socket of [...sockets]) socket.end(1001, "Server closing");
+      presence.clear();
+      if (sweeper !== undefined) { clearInterval(sweeper); sweeper = undefined; }
+      return closing;
+    },
   });
+  internals.set(made, { watch(next) { hooks = next; }, busy, serialize });
+  return made;
 }

@@ -1,0 +1,238 @@
+import assert from "node:assert/strict";
+import { describe, it, type TestContext } from "node:test";
+
+import { defineDocument, list } from "@articollab/core";
+import {
+  connectSync, createHttpTransport, createSyncHost, openServer,
+  type ServerStore, type SyncHostOptions, type SyncSocket,
+} from "@articollab/sync";
+
+const Board = defineDocument({ items: list<string>() });
+type Shape = typeof Board.definition;
+const base = "http://sync.test/sync/";
+
+/** In-memory stores by document, which refuse a second open of the same document, as real stores do. */
+function storage() {
+  const saved = new Map<string, { checkpoint: unknown; entries: unknown[] }>();
+  const locked = new Set<string>();
+  const opened: string[] = [];
+  let failAppends = 0;
+  function store(id: string): ServerStore {
+    if (locked.has(id)) throw new Error(`Opened twice: ${id}`);
+    locked.add(id);
+    opened.push(id);
+    let closed = false;
+    return {
+      load: async () => {
+        const data = saved.get(id);
+        return data === undefined ? undefined : { checkpoint: structuredClone(data.checkpoint), entries: structuredClone(data.entries) };
+      },
+      append: async (entries) => {
+        if (failAppends > 0) { failAppends--; throw new Error("disk full"); }
+        saved.get(id)!.entries.push(...structuredClone(entries));
+      },
+      compact: async (checkpoint) => { saved.set(id, { checkpoint: structuredClone(checkpoint), entries: [] }); },
+      close: async () => { if (!closed) { closed = true; locked.delete(id); } },
+    };
+  }
+  return {
+    saved, locked, opened, store,
+    failNextAppend() { failAppends = 1; },
+  };
+}
+
+/** A host over in-memory stores; `known` lists the documents `open` knows, or every ID when absent. */
+function setup(t: TestContext, options: Partial<SyncHostOptions<Shape>> & { known?: readonly string[]; delay?: number } = {}) {
+  const stores = storage();
+  const { known, delay = 0, ...rest } = options;
+  const host = createSyncHost(Board, {
+    open: async (id) => {
+      if (known !== undefined && !known.includes(id)) return undefined;
+      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+      return openServer(Board, stores.store(id));
+    },
+    ...rest,
+  });
+  t.after(() => host.close());
+  const post = (path: string, body: unknown) =>
+    host(new Request(base + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
+  const get = (path: string, signal?: AbortSignal) => host(new Request(base + path, signal === undefined ? {} : { signal }));
+  /** Opens a writer session in a document and inserts one item. */
+  async function write(id: string, item: string) {
+    const registered = await post(`${id}/clients`, {});
+    assert.equal(registered.status, 201, `register in ${id}`);
+    const { clientId } = await registered.json() as { clientId: string }; // oxlint-disable-line typescript/no-unsafe-type-assertion -- The handler's registration reply.
+    const batch = { clientId, seq: 1, operations: [{ type: "list/insert", path: "items", before: null,
+      id: { bunchId: JSON.stringify([clientId, "items", 1]), counter: 0 }, value: item }] };
+    assert.equal((await post(`${id}/batches`, batch)).status, 204);
+  }
+  async function items(id: string): Promise<readonly unknown[]> {
+    return host.use(id, (server) => server.snapshot().data.items.values);
+  }
+  return { host, stores, post, get, write, items };
+}
+const until = async (condition: () => boolean, what: string) => {
+  const deadline = Date.now() + 5000;
+  while (!condition()) {
+    if (Date.now() > deadline) assert.fail(`Timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+};
+
+describe("createSyncHost", () => {
+  it("routes each request to the document its path names, and keeps documents apart", async (t) => {
+    const { host, get, write, items } = setup(t);
+    await write("board-1", "plan");
+    await write("board-2", "ship");
+    assert.deepEqual(await items("board-1"), ["plan"]);
+    assert.deepEqual(await items("board-2"), ["ship"]);
+    assert.deepEqual([...host.documents].sort(), ["board-1", "board-2"]);
+    const commits = await get("board-1/commits?since=0");
+    assert.equal(commits.status, 200);
+    assert.equal((await commits.json() as unknown[]).length, 1, "board-1's one batch"); // oxlint-disable-line typescript/no-unsafe-type-assertion -- Commits as JSON.
+    assert.equal((await host(new Request("http://sync.test/commits?since=0"))).status, 404, "no segment before the route");
+    for (const path of ["bad%20id/commits?since=0", "%E0%A4%A/commits?since=0", `${"x".repeat(201)}/commits?since=0`]) {
+      const response = await get(path);
+      assert.equal(response.status, 404, path);
+      assert.deepEqual(await response.json(), { error: "Unknown document" });
+    }
+    assert.equal((await get("board-1/nothing")).status, 404, "an unknown route still reaches the handler");
+  });
+
+  it("asks authorizeDocument before opening, passes the document to authorize, and answers 404 for unknown documents", async (t) => {
+    const asked: string[] = [];
+    const { stores, get, post } = setup(t, {
+      known: ["public", "private"],
+      authorizeDocument: (request, id) => { asked.push(id); return id !== "private"; },
+      authorize: (request, { document, action }) => { asked.push(`${document}:${action}`); return action !== "register"; },
+    });
+    assert.equal((await get("private/commits?since=0")).status, 403);
+    assert.deepEqual(stores.opened, [], "a refused request opens nothing");
+    assert.equal((await get("missing/commits?since=0")).status, 404);
+    assert.equal((await get("public/commits?since=0")).status, 200);
+    assert.equal((await post("public/clients", {})).status, 403);
+    assert.deepEqual(asked, ["private", "missing", "public", "public:catchUp", "public", "public:register"]);
+    assert.deepEqual(stores.opened, ["public"]);
+  });
+
+  it("opens a document once for requests that arrive together", async (t) => {
+    let opens = 0;
+    const stores = storage();
+    const host = createSyncHost(Board, {
+      open: async (id) => { opens++; await new Promise((resolve) => setTimeout(resolve, 20)); return openServer(Board, stores.store(id)); },
+    });
+    t.after(() => host.close());
+    const responses = await Promise.all(Array.from({ length: 20 }, () => host(new Request(base + "doc/commits?since=0"))));
+    assert.deepEqual(responses.map(({ status }) => status), Array.from({ length: 20 }, () => 200));
+    assert.equal(opens, 1);
+  });
+
+  it("unloads an idle document after idleTimeout, never while a stream or socket is open, and reopens it from its store", async (t) => {
+    const { host, stores, get, write, items } = setup(t, { idleTimeout: 30 });
+    await write("doc", "kept");
+    await until(() => stores.locked.size === 0, "the idle document to unload and close its store");
+    assert.deepEqual(host.documents, []);
+    // An event stream keeps it open.
+    const controller = new AbortController();
+    const stream = await get("doc/events?since=0", controller.signal);
+    assert.equal(stream.status, 200);
+    const socket = host.accept({ send() {}, close() {} }, new Request(base + "doc/socket"));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.deepEqual(host.documents, ["doc"]);
+    controller.abort();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.deepEqual(host.documents, ["doc"], "the socket still holds it");
+    socket.close();
+    await until(() => stores.locked.size === 0, "the document to unload after its socket closes");
+    assert.deepEqual(await items("doc"), ["kept"], "nothing was lost");
+    assert.deepEqual(stores.opened, ["doc", "doc", "doc"]);
+  });
+
+  it("unloads the least recently used idle document past maxDocuments, and answers 503 when all are busy", async (t) => {
+    const { host, stores, get } = setup(t, { maxDocuments: 2 });
+    assert.equal((await get("a/commits?since=0")).status, 200);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal((await get("b/commits?since=0")).status, 200);
+    assert.equal((await get("c/commits?since=0")).status, 200);
+    await until(() => !stores.locked.has("a"), "a to unload");
+    assert.deepEqual([...host.documents].sort(), ["b", "c"]);
+    const streams = [new AbortController(), new AbortController()];
+    assert.equal((await get("b/events?since=0", streams[0]!.signal)).status, 200);
+    assert.equal((await get("c/events?since=0", streams[1]!.signal)).status, 200);
+    const full = await get("d/commits?since=0");
+    assert.equal(full.status, 503);
+    assert.equal(full.headers.get("Retry-After"), "1");
+    assert.deepEqual(await full.json(), { error: "Too many open documents" });
+    for (const each of streams) each.abort();
+  });
+
+  it("unloads a document whose storage failed, and serves it again from its store", async (t) => {
+    const errors: string[] = [];
+    const { host, stores } = setup(t, { onError: (error, id) => { errors.push(`${id}: ${String(error)}`); } });
+    const fetch: typeof globalThis.fetch = async (input, init) => host(new Request(input, init));
+    const writer = await connectSync(Board, { transport: createHttpTransport({ url: base + "doc/", fetch }), pollInterval: 0, push: false });
+    t.after(() => { writer.close(); });
+    writer.doc.state.items.push("first");
+    assert.equal(await writer.sync(), true);
+    stores.failNextAppend();
+    writer.doc.state.items.push("second");
+    await writer.sync().catch(() => false);
+    await until(() => !stores.locked.has("doc"), "the failed document to unload");
+    assert.ok(errors.some((error) => error.startsWith("doc: Error: Checkpoint storage failed")), errors.join("\n"));
+    // The writer resubmits its unsaved batch to the reopened document.
+    await until(() => writer.status !== "syncing", "the failed sync to settle");
+    assert.equal(await writer.sync(), true);
+    assert.deepEqual(await host.use("doc", (server) => server.snapshot().data.items.values), ["first", "second"]);
+  });
+
+  it("holds socket messages until the document opens, and refuses sockets it cannot serve", async (t) => {
+    const { host } = setup(t, { delay: 30, known: ["doc"] });
+    const sent: { id?: number; status?: number }[] = [];
+    const socket: SyncSocket = { send(message) { sent.push(JSON.parse(message) as { id?: number; status?: number }); }, close() {} }; // oxlint-disable-line typescript/no-unsafe-type-assertion -- The handler sends objects.
+    const connection = host.accept(socket, new Request(base + "doc/socket"));
+    connection.message(JSON.stringify({ id: 1, type: "register" }));
+    connection.message(JSON.stringify({ id: 2, type: "commits", since: 0 }));
+    await until(() => sent.length === 2, "both replies");
+    assert.deepEqual(sent.map(({ id, status }) => [id, status]), [[1, 201], [2, 200]]);
+    connection.close();
+    for (const [path, code] of [["missing/socket", 1008], ["socket", 1008]] as const) {
+      let closed: number | undefined;
+      host.accept({ send() {}, close(reason) { closed = reason; } }, new Request(base + path));
+      await until(() => closed !== undefined, path);
+      assert.equal(closed, code, path);
+    }
+  });
+
+  it("runs use() in the document's queue, then saves and pushes; and close() unloads everything", async (t) => {
+    const { host, stores, get } = setup(t, { known: ["doc"] });
+    const stream = await get("doc/events?since=0");
+    const reader = stream.body!.getReader();
+    // A server-side edit, as a webhook might make: a session and its batch.
+    await host.use("doc", (server) => {
+      const clientId = server.openClient();
+      server.receive({ clientId, seq: 1, operations: [{ type: "list/insert", path: "items", before: null,
+        id: { bunchId: JSON.stringify([clientId, "items", 1]), counter: 0 }, value: "from the server" }] });
+    });
+    const decoder = new TextDecoder();
+    let text = "";
+    while (!text.includes("from the server")) text += decoder.decode((await reader.read()).value);
+    assert.ok(stores.saved.get("doc")!.entries.length > 0, "saved before it was pushed");
+    await assert.rejects(host.use("missing", () => 1), /Unknown document: missing/);
+    await reader.cancel();
+    await host.close();
+    assert.deepEqual(host.documents, []);
+    assert.equal(stores.locked.size, 0);
+    assert.equal((await get("doc/commits?since=0")).status, 503);
+    await assert.rejects(host.use("doc", () => 1), /closing/);
+    assert.equal(host.close(), host.close());
+  });
+
+  it("checks its options when created", () => {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A missing option on purpose.
+    assert.throws(() => createSyncHost(Board, {} as SyncHostOptions<Shape>), /open must be a function/);
+    const open = async () => undefined;
+    assert.throws(() => createSyncHost(Board, { open, idleTimeout: -1 }), RangeError);
+    assert.throws(() => createSyncHost(Board, { open, maxDocuments: 0 }), RangeError);
+    assert.throws(() => createSyncHost(Board, { open, maxBodySize: 1.5 }), RangeError, "the handler's own options too");
+  });
+});
