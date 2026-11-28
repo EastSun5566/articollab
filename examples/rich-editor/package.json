@@ -11,7 +11,7 @@
     "lint": "oxlint --deny-warnings --report-unused-disable-directives",
     "test": "node --unhandled-rejections=strict --test --test-concurrency=2 test/*.test.ts",
     "install:browser": "playwright install --only-shell chromium",
-    "test:browser": "node --unhandled-rejections=strict --test test/browser/ime.test.ts"
+    "test:browser": "node --unhandled-rejections=strict --test test/browser/*.test.ts"
   },
   "dependencies": {
     "@articollab/core": "workspace:*",

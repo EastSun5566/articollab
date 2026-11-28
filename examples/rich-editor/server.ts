@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { createServer as createHttpServer } from "node:http";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -33,9 +34,11 @@ export async function startRichEditorServer(
   server: ServerDocument<typeof Note.definition> = createServer(Note, { resolve: keepSafeLinks }), presenceTtl = 30_000
 ) {
   const directory = import.meta.dirname;
+  const documentId = randomUUID();
   const javascript = "text/javascript; charset=utf-8";
   const entries = new Map([
     ["/", { file: join(directory, "index.html"), type: "text/html; charset=utf-8" }],
+    ["/shared/writer-store.js", { file: join(directory, "../shared/writer-store.js"), type: javascript }],
     ["/shared/sync-ui.js", { file: join(directory, "../shared/sync-ui.js"), type: javascript }],
     ["/shared/presence.js", { file: join(directory, "../shared/presence.js"), type: javascript }],
   ]);
@@ -54,6 +57,12 @@ export async function startRichEditorServer(
   const http = createHttpServer((request, response) => {
     const path = (request.url ?? "/").split("?", 1)[0]!;
     if (path.startsWith("/sync/")) { sync(request, response); return; }
+    if (path === "/document" && request.method === "GET") {
+      request.resume();
+      response.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      response.end(JSON.stringify({ documentId }));
+      return;
+    }
     if (assets(request, response)) return;
     request.resume();
     response.writeHead(404, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });

@@ -93,7 +93,7 @@ pnpm --dir examples/rich-editor start
 Two ProseMirror editors share one Text. Bold, italic, code and links are [marks](../docs/collections.md#format-text); headings, lists, quotes and code blocks are [paragraph attributes](../docs/collections.md#format-paragraphs). Try:
 
 - Make a list, press <kbd>Tab</kbd> to nest an item and <kbd>Enter</kbd> to add one, while the other writer types in it.
-- Turn one writer **Offline**, quote a paragraph there and edit it in the other writer, then go back online.
+- Turn writer A **Offline**, edit a paragraph, then reload this tab while the host is still running. A reopens with the same writer ID and its saved edits. Turn **Offline** off to send them to writer B. Reload can recover edits once their IndexedDB write has finished. Within a browser profile, each writer can be open in one tab at a time. Restarting the host starts a fresh document in this example.
 - Add a link to `javascript:alert(1)`: the server drops it, and the writer sees it go.
 - Type with an input method such as Zhuyin while the other writer types: candidates stay in your editor, and only the confirmed text is sent, as its own undo step. <kbd>Esc</kbd> cancels without sending anything.
 
