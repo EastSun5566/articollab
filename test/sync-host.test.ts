@@ -3,9 +3,11 @@ import { describe, it, type TestContext } from "node:test";
 
 import { defineDocument, list } from "@articollab/core";
 import {
-  connectSync, createHttpTransport, createSyncHost, openServer,
+  CheckpointLockedError, connectSync, createHttpTransport, createSyncHost, openServer,
   type ServerStore, type SyncHostOptions, type SyncSocket,
 } from "@articollab/sync";
+import { openPostgresServerStore } from "@articollab/sync/postgres";
+import { PGlite } from "@electric-sql/pglite";
 
 const Board = defineDocument({ items: list<string>() });
 type Shape = typeof Board.definition;
@@ -225,6 +227,33 @@ describe("createSyncHost", () => {
     assert.equal((await get("doc/commits?since=0")).status, 503);
     await assert.rejects(host.use("doc", () => 1), /closing/);
     assert.equal(host.close(), host.close());
+  });
+
+  it("serves documents from one Postgres pool, and stops writing a document another host took over", async (t) => {
+    const database = new PGlite();
+    t.after(() => database.close());
+    const errors: unknown[] = [];
+    const hostFor = (pool: { query: PGlite["query"] }) => createSyncHost(Board, {
+      open: async (id) => openServer(Board, await openPostgresServerStore({ pool, document: id })),
+      onError: (error) => { errors.push(error); },
+    });
+    const first = hostFor({ query: database.query.bind(database) });
+    const second = hostFor({ query: database.query.bind(database) });
+    t.after(() => Promise.all([first.close(), second.close()]));
+    const register = (host: typeof first, id: string) =>
+      host(new Request(`${base}${id}/clients`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }));
+    const statuses = await Promise.all(["a", "b", "c", "a", "b", "c"].map(async (id) => (await register(first, id)).status));
+    assert.deepEqual(statuses, [201, 201, 201, 201, 201, 201]);
+    assert.deepEqual([...first.documents].sort(), ["a", "b", "c"]);
+    assert.equal((await register(second, "a")).status, 503, "the first host holds a");
+    assert.ok(errors.some((error) => error instanceof CheckpointLockedError));
+    // The first host stalls past its lease; the second takes the document over.
+    await database.query("UPDATE articollab_leases SET expires_at = now() - interval '1 second' WHERE document = 'a'");
+    assert.equal((await register(second, "a")).status, 201);
+    assert.equal((await register(first, "a")).status, 500, "a write the lease no longer covers fails");
+    await until(() => !first.documents.includes("a"), "the first host to unload a");
+    assert.equal((await register(first, "a")).status, 503, "and it cannot open a again while the second host holds it");
+    assert.equal((await register(first, "b")).status, 201, "other documents carry on");
   });
 
   it("checks its options when created", () => {
