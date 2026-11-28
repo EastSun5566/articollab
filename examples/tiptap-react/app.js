@@ -2,19 +2,19 @@
 import { createElement as h, useEffect, useState } from "react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { StarterKit } from "@tiptap/starter-kit";
-import { usePeers, useSyncStatus, useUndoState } from "articollab/react";
-import { ArticollabText, isComposing, selectionCursors, setRemoteSelections, starterKitMapping } from "articollab/tiptap";
+import { usePeers, useSyncStatus, useUndoState } from "@articollab/react";
+import { ArticollabText, isComposing, selectionCursors, setRemoteSelections, starterKitMapping } from "@articollab/tiptap";
 import { selectionOf } from "../shared/presence.js";
 import { describeSync } from "../shared/sync-ui.js";
 
 /** @typedef {import("./schema.js").Shape} Shape */
-/** @typedef {import("articollab/sync").PresenceSyncClient<Shape, import("../shared/presence.js").SelectionPresence>} Sync */
+/** @typedef {import("@articollab/sync").PresenceSyncClient<Shape, import("../shared/presence.js").SelectionPresence>} Sync */
 /** @typedef {import("@tiptap/core").Editor} Editor */
 /** @typedef {import("@tiptap/core").ChainedCommands} Chain */
 
 /**
  * One writer: a sync client with presence, its undo manager, and a network switch to go offline.
- * @typedef {{ readonly label: string, readonly sync: Sync, readonly history: import("articollab").UndoManager,
+ * @typedef {{ readonly label: string, readonly sync: Sync, readonly history: import("@articollab/core").UndoManager,
  *   readonly network: { readonly offline: boolean, set(offline: boolean): void } }} Writer
  */
 

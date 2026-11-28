@@ -12,7 +12,8 @@
     "test": "node --unhandled-rejections=strict --test --test-concurrency=2 test/*.test.ts"
   },
   "dependencies": {
-    "articollab": "workspace:*"
+    "@articollab/core": "workspace:*",
+    "@articollab/sync": "workspace:*"
   },
   "devDependencies": {
     "fake-indexeddb": "^6.2.7"

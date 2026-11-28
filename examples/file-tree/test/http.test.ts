@@ -4,8 +4,8 @@ import { readFileSync } from "node:fs";
 import { describe, it, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import { IDBFactory } from "fake-indexeddb";
-import { createClient } from "articollab";
-import { connectSync, createHttpTransport, openIndexedDbStore } from "articollab/sync";
+import { createClient } from "@articollab/core";
+import { connectSync, createHttpTransport, openIndexedDbStore } from "@articollab/sync";
 import { createOfflineSwitch } from "../../shared/sync-ui.js";
 import { selectionSchema } from "../presence.js";
 import { createTreeServer, SEED, startTreeServer } from "../server.ts";
@@ -93,7 +93,7 @@ describe("Folder tree over HTTP", { timeout: 30_000 }, () => {
     assert.equal(response.status, 200);
     const html = await response.text();
     assert.equal(html, readFileSync(new URL("../index.html", import.meta.url), "utf8"));
-    for (const route of ["/vendor/articulated/index.js", "/dist/index.js", "/dist/sync/index.js", "/file-tree/page.js",
+    for (const route of ["/vendor/articulated/index.js", "/dist/core/index.js", "/dist/sync/index.js", "/file-tree/page.js",
       "/file-tree/tree.js", "/file-tree/presence.js", "/shared/sync-ui.js", "/shared/writer-store.js"]) {
       const asset = await fetch(f.host.url + route);
       assert.equal(asset.status, 200, route);

@@ -4,13 +4,13 @@ Edit a formatted [Text](collections.md#format-text) in a [ProseMirror](https://p
 
 ## Install
 
-Use Articollab 0.12 or later:
+The scoped packages start with Articollab 0.12.
 
 ```sh
-pnpm add articollab prosemirror-model prosemirror-state prosemirror-view
+pnpm add @articollab/core@beta @articollab/sync@beta @articollab/prosemirror@beta prosemirror-model prosemirror-state prosemirror-view
 ```
 
-Import it from `"articollab/prosemirror"`. Use `prosemirror-schema-basic` and `prosemirror-schema-list` for the editor's schema, or [map your own](#map-your-own-schema). For Tiptap, use the [Tiptap extension](tiptap.md).
+Import it from `"@articollab/prosemirror"`. Use `prosemirror-schema-basic` and `prosemirror-schema-list` for the editor's schema, or [map your own](#map-your-own-schema). For Tiptap, use the [Tiptap extension](tiptap.md).
 
 ## Define the Text
 
@@ -29,7 +29,7 @@ Import it from `"articollab/prosemirror"`. Use `prosemirror-schema-basic` and `p
 So the Text lists those keys:
 
 ```ts
-import { defineDocument, text } from "articollab";
+import { defineDocument, text } from "@articollab/core";
 
 export const Note = defineDocument({
   body: text({
@@ -44,9 +44,9 @@ Give the keys [payload schemas](collections.md#validate-payloads) to limit their
 ## Create the editor
 
 ```ts
-import { createUndoManager } from "articollab";
-import { connectSync, createWebSocketTransport } from "articollab/sync";
-import { basicMapping, redo, textSync, textToDoc, undo } from "articollab/prosemirror";
+import { createUndoManager } from "@articollab/core";
+import { connectSync, createWebSocketTransport } from "@articollab/sync";
+import { basicMapping, redo, textSync, textToDoc, undo } from "@articollab/prosemirror";
 import { baseKeymap } from "prosemirror-commands";
 import { keymap } from "prosemirror-keymap";
 import { Schema } from "prosemirror-model";
@@ -100,7 +100,7 @@ While an input method such as Zhuyin or Pinyin is composing, its candidates stay
 Share this writer's selection through [presence](sync.md#share-presence), and draw the others' with `remoteSelections()`:
 
 ```ts
-import { remoteSelections, selectionCursors, setRemoteSelections } from "articollab/prosemirror";
+import { remoteSelections, selectionCursors, setRemoteSelections } from "@articollab/prosemirror";
 
 // Add remoteSelections() to the plugins, after textSync.
 function share() {
@@ -129,7 +129,7 @@ sync.presence.on("change", () => {
 For other node and mark names, pass a `TextMapping`:
 
 ```ts
-import type { TextMapping } from "articollab/prosemirror";
+import type { TextMapping } from "@articollab/prosemirror";
 
 const mapping: TextMapping = {
   doc: "root",

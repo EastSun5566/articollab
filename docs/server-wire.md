@@ -19,7 +19,7 @@ Fresh writers need an ID from `server.openClient()`. Persist that session before
 
 ## Accept, transform or reject
 
-Import `createServer` from `"articollab"` and use the `Score` schema from the quick start. Create this server instead of the accept-only server:
+Import `createServer` from `"@articollab/core"` and use the `Score` schema from the quick start. Create this server instead of the accept-only server:
 
 ```ts
 const server = createServer(Score, {
@@ -77,7 +77,7 @@ The writer sees the dropped link disappear when its batch is acknowledged, and i
 
 ## Decode at the transport boundary
 
-Import `decodeClientBatch` and `decodeServerCommit` from `"articollab"`. With the `Score` server and client and a JSON message containing its original batch:
+Import `decodeClientBatch` and `decodeServerCommit` from `"@articollab/core"`. With the `Score` server and client and a JSON message containing its original batch:
 
 ```ts
 const batch = decodeClientBatch(Score, JSON.parse(batchMessage));
@@ -99,7 +99,7 @@ New `server.receive()` batches must use the canonical writer/collection insertio
 For a Board schema from [Collections](collections.md), verify the authenticated writer binding before submission:
 
 ```ts
-import { assertClientBatchNamespace, decodeClientBatch } from "articollab";
+import { assertClientBatchNamespace, decodeClientBatch } from "@articollab/core";
 
 // These values come from your transport and verified session binding.
 const batch = decodeClientBatch(Board, JSON.parse(batchMessage));
@@ -126,7 +126,7 @@ A guard failure or runtime throw is not an acknowledgement. See the [exact names
 Each `server.openClient()` holds a session, and a writer that disappears without being closed keeps holding it, which can exhaust `maxClients`. `server.listClients()` shows which sessions have written recently, measured in server sequence:
 
 ```ts
-import { createServer, defineDocument, value } from "articollab";
+import { createServer, defineDocument, value } from "@articollab/core";
 
 const Score = defineDocument({ points: value(0) });
 const server = createServer(Score, { maxClients: 100 });

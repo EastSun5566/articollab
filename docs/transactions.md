@@ -59,7 +59,7 @@ Server changes are emitted only when visible state or the replay-conflict descri
 `Text.observe()` reports edits to the visible text, including changes caused by pending replay. It is separate from document `change` events and does not run until you subscribe. This complete example maintains an element-array mirror:
 
 ```ts
-import { createClient, createServer, defineDocument, text } from "articollab";
+import { createClient, createServer, defineDocument, text } from "@articollab/core";
 
 const Note = defineDocument({ body: text() });
 const server = createServer(Note);
@@ -102,7 +102,7 @@ This example uses List moves, which require [Articollab 0.9 or later](reference.
 `List.observe()` works like `Text.observe()`, but a change is a splice, an in-place set or a move. Handle `set` and `move` separately so a row keeps its own key when only its value or position changes:
 
 ```ts
-import { createClient, createServer, defineDocument, list } from "articollab";
+import { createClient, createServer, defineDocument, list } from "@articollab/core";
 
 type Card = { title: string; done: boolean };
 const Board = defineDocument({ cards: list<Card>() });
@@ -144,7 +144,7 @@ A set means the same element changed value, and a move means the same element ch
 `Map.observe()` follows the same delivery rules. Each event lists the changed keys in key order; a change is a `set`, with the new `value`, or a `delete`. Both carry `previous`, the value before the event, which is `undefined` when a `set` adds the key:
 
 ```ts
-import { createClient, createServer, defineDocument, map } from "articollab";
+import { createClient, createServer, defineDocument, map } from "@articollab/core";
 
 const Settings = defineDocument({ settings: map<string>() });
 const server = createServer(Settings);
@@ -177,7 +177,7 @@ Undo requires [Articollab 0.10 or later](reference.md#compatibility).
 `createUndoManager(doc)` records this writer's own changes as steps and reverts them on request. Undo and redo are ordinary local edits: they are sent, resolved and acknowledged like any other batch.
 
 ```ts
-import { createClient, createServer, createUndoManager, defineDocument, list } from "articollab";
+import { createClient, createServer, createUndoManager, defineDocument, list } from "@articollab/core";
 
 const Todos = defineDocument({ items: list<string>() });
 const server = createServer(Todos);

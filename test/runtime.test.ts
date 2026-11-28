@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { IdList } from "articulated";
 
-import { ListState } from "../packages/articollab/src/list.ts";
-import { TextState } from "../packages/articollab/src/text.ts";
+import { ListState } from "../packages/core/dist/list.js";
+import { TextState } from "../packages/core/dist/text.js";
 
 import {
   createClient,
@@ -24,7 +24,7 @@ import {
   type ServerDocument,
   type ServerCommit,
   type ServerResolveContext,
-} from "../packages/articollab/src/index.ts";
+} from "@articollab/core";
 
 const Counter = defineDocument({
   count: valueSchema(0),

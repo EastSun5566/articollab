@@ -5,10 +5,10 @@ import { keymap } from "prosemirror-keymap";
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirror-schema-list";
 import { EditorState } from "prosemirror-state";
 
-import { createClient, createUndoManager } from "../packages/articollab/src/index.ts";
+import { createClient, createUndoManager } from "@articollab/core";
 import {
   basicMapping, isComposing, redo, resolveSelection, selectionCursors, setRemoteSelections, textSync, textToDoc, undo,
-} from "../packages/articollab/src/prosemirror/index.ts";
+} from "@articollab/prosemirror";
 import { editorSchema, end, json, network, Note } from "./prosemirror-helpers.ts";
 
 const nodes = editorSchema.nodes, marks = editorSchema.marks;

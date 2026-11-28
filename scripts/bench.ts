@@ -13,7 +13,7 @@ import { brotliCompressSync, brotliDecompressSync, constants, gunzipSync, gzipSy
 import type {
   ClientBatch, ClientDocument, DocumentOperation, DocumentSnapshot, ServerCommit,
   ListChangeEvent, ListSchema, TextSchema, ValueSchema,
-} from "../packages/articollab/src/index.ts";
+} from "@articollab/core";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const filename = fileURLToPath(import.meta.url);
@@ -38,7 +38,7 @@ type Scenario = typeof scenarios[number] | typeof objectScenarios[number] | Reco
 type Shape = { count: ValueSchema<number>; items: ListSchema<string>; body: TextSchema };
 type Doc = ClientDocument<Shape>;
 type Batch = ClientBatch<DocumentOperation<Shape>>;
-type Api = typeof import("../packages/articollab/src/index.ts");
+type Api = typeof import("@articollab/core");
 
 interface Result {
   kind: Kind;
@@ -624,7 +624,7 @@ function checkpointStorageTrial(api: Api, document: ReturnType<typeof fragmented
 }
 
 async function checkpointStorageWorker(size: number, maxHistory: number, smoke: boolean) {
-  const loaded: unknown = await import(import.meta.resolve("articollab"));
+  const loaded: unknown = await import(import.meta.resolve("@articollab/core"));
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Built self-package has the API checked against source types.
   const api = loaded as Api;
   const config = checkpointStorageSettings(smoke), document = fragmentedDocument(api, size, maxHistory, config.batchSize);
@@ -860,7 +860,7 @@ async function profileDirectory(directory: string): Promise<string> {
 }
 
 async function profiledWorker(size: number, smoke: boolean, directory: string) {
-  const loaded: unknown = await import(import.meta.resolve("articollab"));
+  const loaded: unknown = await import(import.meta.resolve("@articollab/core"));
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Built self-package matches the source API, as for the existing benchmark workers.
   const api = loaded as Api;
   const config = extendedSettings(smoke), fragment = fragmentedFixture(api, size);
@@ -942,7 +942,7 @@ async function profileRemoteReplace(parent: string, smoke: boolean, json: boolea
 
 async function extendedWorker(kind: "text" | "history", size: number,
   scenario: ExtendedResult["scenario"], smoke: boolean): Promise<ExtendedResult> {
-  const loaded: unknown = await import(import.meta.resolve("articollab"));
+  const loaded: unknown = await import(import.meta.resolve("@articollab/core"));
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Built self-package has the API checked against source types.
   const api = loaded as Api;
   const config = extendedSettings(smoke);
@@ -970,7 +970,7 @@ async function extendedWorker(kind: "text" | "history", size: number,
 
 async function worker(kind: Kind, size: number, scenario: Scenario, smoke: boolean): Promise<Result> {
   // Type-only source references allow check-before-build; runtime always resolves production ESM.
-  const loaded: unknown = await import(import.meta.resolve("articollab"));
+  const loaded: unknown = await import(import.meta.resolve("@articollab/core"));
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Self-package resolution points to the built public entrypoint generated from the same source API.
   const api = loaded as Api;
   const config = settings(smoke);
@@ -1008,7 +1008,7 @@ async function worker(kind: Kind, size: number, scenario: Scenario, smoke: boole
 }
 
 async function metadata() {
-  const manifest: unknown = JSON.parse(await readFile(join(root, "packages/articollab/package.json"), "utf8"));
+  const manifest: unknown = JSON.parse(await readFile(join(root, "packages/core/package.json"), "utf8"));
   const dependency: unknown = JSON.parse(await readFile(join(root, "node_modules/articulated/package.json"), "utf8"));
   assert.ok(typeof manifest === "object" && manifest !== null && "version" in manifest && typeof manifest.version === "string");
   assert.ok(typeof dependency === "object" && dependency !== null && "version" in dependency && typeof dependency.version === "string");

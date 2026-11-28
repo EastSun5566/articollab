@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import {
   createClient, createServer, decodeClientCheckpoint, decodeServerCommit, defineDocument, list, value,
   type BatchOutcome, type ClientBatch, type DocumentOperation, type ServerCommit,
-} from "../packages/articollab/src/index.ts";
+} from "@articollab/core";
 
 const Board = defineDocument({ items: list<string>(), count: value(0) });
 type Shape = typeof Board.definition;

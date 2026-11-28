@@ -3,11 +3,11 @@ import { describe, it, type TestContext } from "node:test";
 
 import {
   createServer, decodeClientBatch, defineDocument, list, value, type ClientBatch, type CreateServerOptions,
-} from "../packages/articollab/src/index.ts";
+} from "@articollab/core";
 import {
   connectSync, createHttpTransport, SyncRequestError,
   type SyncClient, type SyncPushState, type SyncSubscription, type SyncTransport,
-} from "../packages/articollab/src/sync/index.ts";
+} from "@articollab/sync";
 
 const Board = defineDocument({ items: list<string>(), count: value(0) });
 type Shape = typeof Board.definition;

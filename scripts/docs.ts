@@ -31,7 +31,9 @@ function headingId(heading: string): string {
 
 /** Check published links and assets, then typecheck and execute the exact quick start example. */
 export async function checkDocs(): Promise<void> {
-  for (const name of ["README.md", "packages/articollab/README.md", "CONTRIBUTING.md", "examples/README.md"]) {
+  for (const name of ["README.md", "CONTRIBUTING.md", "examples/README.md",
+    "packages/core/README.md", "packages/sync/README.md", "packages/react/README.md",
+    "packages/prosemirror/README.md", "packages/tiptap/README.md"]) {
     const filename = join(root, name);
     const markdown = await readFile(filename, "utf8");
     for (const match of withoutCode(markdown).matchAll(/\[[^\]]*\]\(([^)]+)\)/g)) {

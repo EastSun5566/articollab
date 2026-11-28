@@ -1,4 +1,4 @@
-import { decodeSnapshot } from "../packages/articollab/src/index.ts";
+import { decodeSnapshot } from "@articollab/core";
 import { Board } from "./fixtures/resume.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -105,7 +105,7 @@ describe("browser HTTP smoke example", { timeout: 30_000 }, () => {
       ["/", join(root, "test/fixtures/browser-http-smoke/index.html"), "text/html"],
       ["/browser-http-smoke/smoke.js", join(root, "test/fixtures/browser-http-smoke/smoke.js"), "text/javascript"],
       ["/http-sync-controller.js", join(root, "test/fixtures/http-sync-controller.js"), "text/javascript"],
-      ["/dist/index.js", join(root, "packages/articollab/dist/index.js"), "text/javascript"],
+      ["/dist/core/index.js", join(root, "packages/core/dist/index.js"), "text/javascript"],
       ["/vendor/articulated/id_list", join(dirname(articulated), "build/esm/id_list.js"), "text/javascript"],
     ] as const;
     for (const [route, file, mime] of cases) {
@@ -120,10 +120,10 @@ describe("browser HTTP smoke example", { timeout: 30_000 }, () => {
     const map = html.match(/<script type="importmap">\s*([\s\S]*?)\s*<\/script>/);
     assert.ok(map);
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Known JSON fixture is made mutable to verify ownership or inject corruption; production decoders are tested separately.
-    assert.deepEqual((JSON.parse(map[1]!) as { imports: unknown }).imports, { articollab: "/dist/index.js",
+    assert.deepEqual((JSON.parse(map[1]!) as { imports: unknown }).imports, { "@articollab/core": "/dist/core/index.js",
       articulated: "/vendor/articulated/index.js", "sparse-array-rled": "/vendor/sparse-array-rled/index.js" });
     assert.ok(html.indexOf('type="importmap"') < html.indexOf('type="module"'));
-    for (const path of ["/src/index.ts", "/package.json", "/dist/index.d.ts", "/dist/index.js.map",
+    for (const path of ["/src/index.ts", "/package.json", "/dist/core/index.d.ts", "/dist/core/index.js.map",
       "/http-sync-controller.d.ts", "/vendor/articulated/package.json", "/unknown"]) {
       const response = await fetch(url + path);
       assert.equal(response.status, 404, path);

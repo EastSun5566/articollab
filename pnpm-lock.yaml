@@ -166,6 +166,21 @@ importers:
 
   .:
     devDependencies:
+      '@articollab/core':
+        specifier: workspace:*
+        version: link:packages/core
+      '@articollab/prosemirror':
+        specifier: workspace:*
+        version: link:packages/prosemirror
+      '@articollab/react':
+        specifier: workspace:*
+        version: link:packages/react
+      '@articollab/sync':
+        specifier: workspace:*
+        version: link:packages/sync
+      '@articollab/tiptap':
+        specifier: workspace:*
+        version: link:packages/tiptap
       '@electric-sql/pglite':
         specifier: ^0.6.0
         version: 0.6.0
@@ -193,9 +208,6 @@ importers:
       '@types/ws':
         specifier: ^8.18.2
         version: 8.18.2
-      articollab:
-        specifier: workspace:*
-        version: link:packages/articollab
       articulated:
         specifier: ^1.4.0
         version: 1.4.0
@@ -256,9 +268,12 @@ importers:
 
   examples/file-tree:
     dependencies:
-      articollab:
+      '@articollab/core':
         specifier: workspace:*
-        version: link:../../packages/articollab
+        version: link:../../packages/core
+      '@articollab/sync':
+        specifier: workspace:*
+        version: link:../../packages/sync
     devDependencies:
       fake-indexeddb:
         specifier: ^6.2.7
@@ -266,9 +281,12 @@ importers:
 
   examples/kanban:
     dependencies:
-      articollab:
+      '@articollab/core':
         specifier: workspace:*
-        version: link:../../packages/articollab
+        version: link:../../packages/core
+      '@articollab/sync':
+        specifier: workspace:*
+        version: link:../../packages/sync
     devDependencies:
       fake-indexeddb:
         specifier: ^6.2.7
@@ -276,9 +294,15 @@ importers:
 
   examples/react-todo:
     dependencies:
-      articollab:
+      '@articollab/core':
         specifier: workspace:*
-        version: link:../../packages/articollab
+        version: link:../../packages/core
+      '@articollab/react':
+        specifier: workspace:*
+        version: link:../../packages/react
+      '@articollab/sync':
+        specifier: workspace:*
+        version: link:../../packages/sync
       react:
         specifier: ^19.3.1
         version: 19.3.1
@@ -298,9 +322,15 @@ importers:
 
   examples/rich-editor:
     dependencies:
-      articollab:
+      '@articollab/core':
         specifier: workspace:*
-        version: link:../../packages/articollab
+        version: link:../../packages/core
+      '@articollab/prosemirror':
+        specifier: workspace:*
+        version: link:../../packages/prosemirror
+      '@articollab/sync':
+        specifier: workspace:*
+        version: link:../../packages/sync
       prosemirror-commands:
         specifier: ^1.7.2
         version: 1.7.2
@@ -338,15 +368,18 @@ importers:
 
   examples/text-editor:
     dependencies:
+      '@articollab/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@articollab/sync':
+        specifier: workspace:*
+        version: link:../../packages/sync
       '@codemirror/state':
         specifier: ^6.7.6
         version: 6.7.6
       '@codemirror/view':
         specifier: ^6.43.15
         version: 6.43.15
-      articollab:
-        specifier: workspace:*
-        version: link:../../packages/articollab
       ws:
         specifier: ^8.23.0
         version: 8.23.0
@@ -357,6 +390,18 @@ importers:
 
   examples/tiptap-react:
     dependencies:
+      '@articollab/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@articollab/react':
+        specifier: workspace:*
+        version: link:../../packages/react
+      '@articollab/sync':
+        specifier: workspace:*
+        version: link:../../packages/sync
+      '@articollab/tiptap':
+        specifier: workspace:*
+        version: link:../../packages/tiptap
       '@tiptap/core':
         specifier: ^3.35.1
         version: 3.35.1(@tiptap/pm@3.35.1)
@@ -369,9 +414,6 @@ importers:
       '@tiptap/starter-kit':
         specifier: ^3.35.1
         version: 3.35.1
-      articollab:
-        specifier: workspace:*
-        version: link:../../packages/articollab
       react:
         specifier: ^19.3.1
         version: 19.3.1
@@ -395,24 +437,18 @@ importers:
         specifier: ^21.0.4
         version: 21.0.4
 
-  packages/articollab:
+  packages/core:
     dependencies:
       articulated:
         specifier: ^1.4.0
         version: 1.4.0
+
+  packages/prosemirror:
+    dependencies:
+      '@articollab/core':
+        specifier: workspace:*
+        version: link:../core
     devDependencies:
-      '@tiptap/core':
-        specifier: ^3.35.1
-        version: 3.35.1(@tiptap/pm@3.35.1)
-      '@tiptap/pm':
-        specifier: ^3.35.1
-        version: 3.35.1
-      '@types/node':
-        specifier: ^24.0.0
-        version: 24.13.3
-      '@types/react':
-        specifier: ^19.3.3
-        version: 19.3.3
       prosemirror-model:
         specifier: ^1.25.13
         version: 1.25.13
@@ -422,12 +458,44 @@ importers:
       prosemirror-view:
         specifier: ^1.44.0
         version: 1.44.0
+
+  packages/react:
+    dependencies:
+      '@articollab/core':
+        specifier: workspace:*
+        version: link:../core
+      '@articollab/sync':
+        specifier: workspace:*
+        version: link:../sync
+    devDependencies:
+      '@types/react':
+        specifier: ^19.3.3
+        version: 19.3.3
       react:
         specifier: ^19.3.1
         version: 19.3.1
-      typescript:
-        specifier: ^7.0.2
-        version: 7.0.2
+
+  packages/sync:
+    dependencies:
+      '@articollab/core':
+        specifier: workspace:*
+        version: link:../core
+
+  packages/tiptap:
+    dependencies:
+      '@articollab/core':
+        specifier: workspace:*
+        version: link:../core
+      '@articollab/prosemirror':
+        specifier: workspace:*
+        version: link:../prosemirror
+    devDependencies:
+      '@tiptap/core':
+        specifier: ^3.35.1
+        version: 3.35.1(@tiptap/pm@3.35.1)
+      prosemirror-model:
+        specifier: ^1.25.13
+        version: 1.25.13
 
 packages:
 

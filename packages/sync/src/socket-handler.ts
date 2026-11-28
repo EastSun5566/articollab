@@ -1,6 +1,8 @@
-import type { ServerCommit } from "../index.ts";
-import { isJsonObject } from "../json.ts";
-import type { JsonValue } from "../schema.ts";
+import {
+  type ServerCommit,
+  type JsonValue,
+} from "@articollab/core";
+import { isJsonObject } from "@articollab/core/adapter";
 import type { SyncAction } from "./http-handler.ts";
 
 /** The part of a server-side WebSocket that `SyncHandler.accept` uses; `ws` and Deno sockets fit as they are. */

@@ -14,7 +14,7 @@ import {
   type DocumentOperation,
   type ServerCheckpoint,
   type ServerDocument,
-} from "../../packages/articollab/src/index.ts";
+} from "@articollab/core";
 import { Board } from "./resume.ts";
 
 type Shape = typeof Board.definition;

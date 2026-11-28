@@ -1,6 +1,6 @@
 // @ts-check
-import { createUndoManager } from "articollab";
-import { connectSync, createWebSocketTransport } from "articollab/sync";
+import { createUndoManager } from "@articollab/core";
+import { connectSync, createWebSocketTransport } from "@articollab/sync";
 import { selectionSchema } from "../shared/presence.js";
 import { createOfflineSwitch } from "../shared/sync-ui.js";
 import { Note } from "./schema.js";

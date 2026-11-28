@@ -11,7 +11,7 @@ import {
   type ClientCheckpoint,
   type ClientDocument,
   type DocumentOperation,
-} from "../packages/articollab/src/index.ts";
+} from "@articollab/core";
 
 type Shape = typeof Board.definition;
 type Batch = ClientBatch<DocumentOperation<Shape>>;

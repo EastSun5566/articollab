@@ -4,13 +4,13 @@ Edit a formatted [Text](collections.md#format-text) in a [Tiptap](https://tiptap
 
 ## Install
 
-Use Articollab 0.12 or later and Tiptap 3:
+Use Tiptap 3. The scoped packages start with Articollab 0.12.
 
 ```sh
-pnpm add articollab @tiptap/core @tiptap/pm @tiptap/starter-kit
+pnpm add @articollab/core@beta @articollab/sync@beta @articollab/tiptap@beta @tiptap/core @tiptap/pm @tiptap/starter-kit
 ```
 
-Import the extension from `"articollab/tiptap"`.
+Import the extension from `"@articollab/tiptap"`.
 
 The extension uses the same `prosemirror-model`, `prosemirror-state` and `prosemirror-view` as Tiptap, through `@tiptap/pm`. npm, Yarn and pnpm install one copy of each when their versions agree. If the editor loads a second copy, creating it throws `TypeError`; then add the three packages to your own dependencies at the versions `@tiptap/pm` uses.
 
@@ -31,7 +31,7 @@ The extension uses the same `prosemirror-model`, `prosemirror-state` and `prosem
 So the Text lists those keys:
 
 ```ts
-import { defineDocument, text } from "articollab";
+import { defineDocument, text } from "@articollab/core";
 
 export const Note = defineDocument({
   body: text({
@@ -51,9 +51,9 @@ A Text written by the [ProseMirror plugin](prosemirror.md) with `basicMapping` u
 ```ts
 import { Editor } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
-import { createUndoManager } from "articollab";
-import { connectSync, createWebSocketTransport } from "articollab/sync";
-import { ArticollabText } from "articollab/tiptap";
+import { createUndoManager } from "@articollab/core";
+import { connectSync, createWebSocketTransport } from "@articollab/sync";
+import { ArticollabText } from "@articollab/tiptap";
 
 const sync = await connectSync(Note, { transport: createWebSocketTransport({ url: "wss://example.com/sync/socket" }) });
 const history = createUndoManager(sync.doc);
@@ -88,7 +88,7 @@ Create the sync client and undo manager outside React, as for the [hooks](react.
 
 ```tsx
 import { EditorContent, useEditor } from "@tiptap/react";
-import { useUndoState } from "articollab/react";
+import { useUndoState } from "@articollab/react";
 
 function NoteEditor({ sync, history }) {
   const editor = useEditor({
@@ -120,7 +120,7 @@ The change reaches the editor as a transaction of its own, so other commands in 
 Share the selection through [presence](sync.md#share-presence) after each transaction, and draw the others' with `setRemoteSelections`:
 
 ```ts
-import { isComposing, selectionCursors, setRemoteSelections } from "articollab/tiptap";
+import { isComposing, selectionCursors, setRemoteSelections } from "@articollab/tiptap";
 
 editor.on("transaction", () => {
   if (!isComposing(editor.view)) sync.presence.set({ selection: selectionCursors(editor.state) ?? null });

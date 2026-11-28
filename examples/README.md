@@ -11,7 +11,7 @@ New to Articollab? Read the [quick start](../docs/quick-start.md) first. The exa
 
 | Example | Shows |
 | --- | --- |
-| [Sync adapter](#sync-adapter) | `articollab/sync` in about 80 lines of Node: two writers, a lost response, push |
+| [Sync adapter](#sync-adapter) | `@articollab/sync` in about 80 lines of Node: two writers, a lost response, push |
 | [Server store](#server-store) | A server that saves each change to files and restarts without losing a writer's edits |
 | [React todo list](#react-todo-list) | The [React hooks](../docs/react.md): collections, a derived count, sync status, presence and undo |
 | [Kanban board](#kanban-board) | List moves, Maps, Counters, undo, IndexedDB checkpoints and several tabs |
@@ -97,7 +97,7 @@ Two ProseMirror editors share one Text. Bold, italic, code and links are [marks]
 - Add a link to `javascript:alert(1)`: the server drops it, and the writer sees it go.
 - Type with an input method such as Zhuyin while the other writer types: candidates stay in your editor, and only the confirmed text is sent, as its own undo step. <kbd>Esc</kbd> cancels without sending anything.
 
-[`editor.js`](rich-editor/editor.js) adds the [`textSync`](../docs/prosemirror.md) plugin from `articollab/prosemirror`, which keeps the editor in one standard shape and writes each transaction's change to the Text. It compares only the top-level nodes a change touched, so a keystroke costs about the same in a long document as in a short one. During a composition, edits from elsewhere wait, so the input method's text is left alone; the confirmed text is then written into the Text as it is by then.
+[`editor.js`](rich-editor/editor.js) adds the [`textSync`](../docs/prosemirror.md) plugin from `@articollab/prosemirror`, which keeps the editor in one standard shape and writes each transaction's change to the Text. It compares only the top-level nodes a change touched, so a keystroke costs about the same in a long document as in a short one. During a composition, edits from elsewhere wait, so the input method's text is left alone; the confirmed text is then written into the Text as it is by then.
 
 ## Tiptap in React
 
@@ -114,7 +114,7 @@ Two writers share one Text, each a React tree with a [Tiptap](https://tiptap.dev
 - Turn one writer **Offline**, quote a paragraph there and edit it in the other writer, then go back online.
 - Press **Undo** or <kbd>Ctrl</kbd>+<kbd>Z</kbd>: only your own edits come back.
 
-[`app.js`](tiptap-react/app.js) adds the [`ArticollabText`](../docs/tiptap.md) extension from `articollab/tiptap` and draws the other writers' carets; [`page.js`](tiptap-react/page.js) creates the sync clients outside React.
+[`app.js`](tiptap-react/app.js) adds the [`ArticollabText`](../docs/tiptap.md) extension from `@articollab/tiptap` and draws the other writers' carets; [`page.js`](tiptap-react/page.js) creates the sync clients outside React.
 
 ## Folder tree
 

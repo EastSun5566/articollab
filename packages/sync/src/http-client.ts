@@ -1,5 +1,5 @@
-import type { ClientBatch, JsonValue } from "../index.ts";
-import { isJsonObject } from "../json.ts";
+import type { ClientBatch, JsonValue } from "@articollab/core";
+import { isJsonObject } from "@articollab/core/adapter";
 import type { SyncSubscription, SyncTransport } from "./client.ts";
 import { syncRequestError, SyncResponseError } from "./errors.ts";
 import { readServerSentEvents } from "./sse.ts";

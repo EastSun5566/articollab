@@ -2,19 +2,19 @@
 import {
   createClient, decodeClientCheckpoint, decodeServerCommit, decodeSnapshot,
   defineDocument, list, text, value,
-} from "articollab";
+} from "@articollab/core";
 import { createHttpSyncController, readHttpResponse, readClientRegistration } from "../http-sync-controller.js";
 
 export const Board = defineDocument({
   count: value(0),
   // oxlint-disable-next-line typescript/no-unnecessary-type-assertion -- Pins string elements for independent tsc --checkJs; lint inference is not the contract.
-  items: /** @type {import("articollab").ListSchema<string>} */ (list()),
+  items: /** @type {import("@articollab/core").ListSchema<string>} */ (list()),
   body: text(),
 });
 /** @typedef {typeof Board.definition} Shape */
-/** @typedef {import("articollab").ClientDocument<Shape>} Client */
-/** @typedef {import("articollab").ClientCheckpoint<Shape>} Checkpoint */
-/** @typedef {import("articollab").DocumentSnapshot<Shape>} Snapshot */
+/** @typedef {import("@articollab/core").ClientDocument<Shape>} Client */
+/** @typedef {import("@articollab/core").ClientCheckpoint<Shape>} Checkpoint */
+/** @typedef {import("@articollab/core").DocumentSnapshot<Shape>} Snapshot */
 
 /** @param {unknown} condition @param {string} message @returns {asserts condition} */
 function check(condition, message) { if (!condition) throw new Error(message); }

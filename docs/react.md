@@ -4,21 +4,21 @@ Read a document, its sync client, presence and undo manager from React component
 
 ## Install
 
-Use Articollab 0.11 or later and React 18 or later.
+Use React 18 or later. The scoped packages start with Articollab 0.12.
 
 ```sh
-pnpm add articollab react
+pnpm add @articollab/core@beta @articollab/sync@beta @articollab/react@beta react
 ```
 
-Import them from `"articollab/react"`.
+Import them from `"@articollab/react"`.
 
 ## Create the writer outside React
 
 Connect each writer once, outside your components, and pass it down as a prop or through your own context:
 
 ```ts
-import { createUndoManager, defineDocument, list, value } from "articollab";
-import { connectSync, createHttpTransport } from "articollab/sync";
+import { createUndoManager, defineDocument, list, value } from "@articollab/core";
+import { connectSync, createHttpTransport } from "@articollab/sync";
 
 type Todo = { id: string; title: string; done: boolean };
 export const Todos = defineDocument({ title: value("Groceries"), items: list<Todo>() });
@@ -45,7 +45,7 @@ Do not call `connectSync` in an effect. Each call registers a writer session. In
 | Counter | its total |
 
 ```tsx
-import { useCollection } from "articollab/react";
+import { useCollection } from "@articollab/react";
 
 function TodoList() {
   const title = useCollection(sync.doc, "title"); // string
@@ -70,7 +70,7 @@ An acknowledgement decoded from the wire can replace a local object with a new r
 `useDocument(doc, selector)` runs `selector` on the document's state after each change. The component re-renders only when the result changes:
 
 ```tsx
-import { useDocument } from "articollab/react";
+import { useDocument } from "@articollab/react";
 
 function Remaining() {
   const left = useDocument(sync.doc, (state) => state.items.toArray().filter((item) => !item.done).length);
@@ -92,7 +92,7 @@ For a Text with [marks or paragraph attributes](collections.md#format-text):
 ## Show sync status, presence and undo
 
 ```tsx
-import { usePeers, useSyncStatus, useUndoState } from "articollab/react";
+import { usePeers, useSyncStatus, useUndoState } from "@articollab/react";
 
 function Toolbar() {
   const { status, push } = useSyncStatus(sync);

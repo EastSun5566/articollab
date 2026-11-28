@@ -6,8 +6,8 @@ import { EditorState, TextSelection, type Command } from "prosemirror-state";
 
 import {
   createClient, createServer, defineDocument, text, type ClientBatch, type ClientDocument, type DocumentOperation, type PayloadSchema,
-} from "../packages/articollab/src/index.ts";
-import { remoteSelections, textSync, type TextSyncOptions } from "../packages/articollab/src/prosemirror/index.ts";
+} from "@articollab/core";
+import { remoteSelections, textSync, type TextSyncOptions } from "@articollab/prosemirror";
 
 // A DOM for prosemirror-view, which reads it when it is first imported.
 const window = new Window();

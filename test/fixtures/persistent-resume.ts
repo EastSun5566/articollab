@@ -10,7 +10,7 @@ import {
   decodeServerCheckpoint,
   type ClientCheckpoint,
   type ServerCheckpoint,
-} from "../../packages/articollab/src/index.ts";
+} from "@articollab/core";
 import { createAsyncExampleNetwork } from "./async-resume.ts";
 import { Board } from "./resume.ts";
 

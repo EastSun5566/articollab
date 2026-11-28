@@ -5,13 +5,13 @@ import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirr
 import type { Schema } from "prosemirror-model";
 import { Selection, TextSelection, type Command } from "prosemirror-state";
 
-import { basicMapping, selectionCursors, textToDoc, type TextMapping } from "../packages/articollab/src/prosemirror/index.ts";
+import { basicMapping, selectionCursors, textToDoc, type TextMapping } from "@articollab/prosemirror";
 import { editorSchema, json, network } from "./prosemirror-helpers.ts";
 
 // Loaded after the helpers set up a DOM.
 const { getSchema } = await import("@tiptap/core");
 const { StarterKit } = await import("@tiptap/starter-kit");
-const { starterKitMapping } = await import("../packages/articollab/src/tiptap/index.ts");
+const { starterKitMapping } = await import("@articollab/tiptap");
 
 /** An editor schema with its mapping, and the commands a writer runs at random. */
 interface Variant { readonly schema: Schema; readonly mapping: TextMapping; readonly commands: readonly (readonly [string, Command])[] }

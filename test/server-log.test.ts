@@ -17,7 +17,7 @@ import {
   type ClientDocument,
   type DocumentOperation,
   type ServerLogEntry,
-} from "../packages/articollab/src/index.ts";
+} from "@articollab/core";
 
 const Board = defineDocument({
   count: value(0),

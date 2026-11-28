@@ -6,13 +6,13 @@ import { describe, it, type TestContext } from "node:test";
 
 import {
   createClient, createServer, decodeServerLogEntry, decodeSnapshot, defineDocument, list, value, type ClientBatch, type DocumentOperation,
-} from "../packages/articollab/src/index.ts";
+} from "@articollab/core";
 import {
   CheckpointLockedError, connectSync, createHttpTransport, createSyncHandler, openServer, persistServer,
   type ServerStore, type SyncClient,
-} from "../packages/articollab/src/sync/index.ts";
-import { openFileServerStore } from "../packages/articollab/src/sync/node.ts";
-import { openPostgresServerStore, type PostgresClient } from "../packages/articollab/src/sync/postgres.ts";
+} from "@articollab/sync";
+import { openFileServerStore } from "@articollab/sync/node";
+import { openPostgresServerStore, type PostgresClient } from "@articollab/sync/postgres";
 import { PGlite } from "@electric-sql/pglite";
 import pg from "pg";
 import { runServerStoreDemo } from "../examples/server-store.ts";

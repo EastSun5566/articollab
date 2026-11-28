@@ -33,14 +33,14 @@ export async function readClientRegistration(url, fetch) {
 
 /**
  * Example-only manual synchronization, independent of document class identity.
- * @template {import("articollab").Operation} O
+ * @template {import("@articollab/core").Operation} O
  * @param {{
  *   url: string,
  *   fetch: typeof globalThis.fetch,
  *   checkpoint: () => {snapshot: {serverSeq: number}, lastLocalSeq: number,
- *     pendingBatches: readonly import("articollab").ClientBatch<O>[]},
- *   receive: (commit: import("articollab").ServerCommit<O>) => void,
- *   decodeCommit: (input: unknown) => import("articollab").ServerCommit<O>,
+ *     pendingBatches: readonly import("@articollab/core").ClientBatch<O>[]},
+ *   receive: (commit: import("@articollab/core").ServerCommit<O>) => void,
+ *   decodeCommit: (input: unknown) => import("@articollab/core").ServerCommit<O>,
  *   isBlocked: () => boolean,
  *   saveClient: () => void
  * }} options

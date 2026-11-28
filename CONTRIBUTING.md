@@ -4,14 +4,14 @@ This guide is for working on the repository: checking changes, writing docs and 
 
 ## Set up
 
-Use Node.js 26 (see `.nvmrc`) and pnpm 12.15.0 (see `packageManager`). The published package supports Node.js 24 and later, and CI also runs the main checks on Node.js 24.
+Use Node.js 26 (see `.nvmrc`) and pnpm 12.15.0 (see `packageManager`). The published packages support Node.js 24 and later, and CI also runs the main checks on Node.js 24.
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm build
 ```
 
-Run the install once at the root. The library and all five example projects share the root lockfile. Build before running examples, browser tests or the docs check. The build writes to `packages/articollab/dist`. The published package has its own README and inherits the root LICENSE when pnpm packs it.
+Run the install once at the root. The packages and all six examples share the root lockfile. Build before running examples, browser tests or the docs check. The build writes a `dist/` directory in each package. Each package has its own README and inherits the root LICENSE when pnpm packs it.
 
 ## Check your changes
 
@@ -27,7 +27,7 @@ git diff --check
 ```
 
 - `pnpm test` builds once, then runs the suites. When you run one file with `node --test`, build first yourself: it does not rebuild `dist`.
-- `pnpm test:package` packs the library, installs it into a temporary project and checks its runtime and types there. It publishes nothing.
+- `pnpm test:package` packs all five packages and checks their dependency graphs, runtime and types in temporary projects. It publishes nothing.
 - Lint warnings, unused lint exceptions and Knip findings all fail. Keep any lint exception next to the line it covers, with a reason.
 - Knip also checks exports. Public entrypoint exports are API even if nothing in the repository calls them.
 
@@ -73,7 +73,7 @@ pnpm docs:check
 pnpm docs:serve
 ```
 
-Open `http://127.0.0.1:5566/articollab/`, or run `pnpm docs:serve 0` for any free port. Restart the preview after editing. `docs:check` checks links and anchors, and it type-checks and runs the quick start example against the built package.
+Open `http://127.0.0.1:5566/articollab/`, or run `pnpm docs:serve 0` for any free port. Restart the preview after editing. `docs:check` checks links and anchors, and it type-checks and runs the quick start example against the built packages.
 
 GitHub Pages serves the static files in `docs/` after CI checks them. When writing user pages:
 
@@ -83,11 +83,11 @@ GitHub Pages serves the static files in `docs/` after CI checks them. When writi
 - Put a limit next to the action it limits.
 - Leave out progress reports, test counts and release status.
 
-In install instructions, use `pnpm add articollab`. Mention a version only in upgrade guidance.
+Install instructions list the scoped packages the example imports. Use the `beta` tag while these packages are in beta.
 
 ## Benchmarks
 
-The benchmark builds the package and runs each workload in its own worker process. Save JSON results outside the repository, and compare two runs on the same machine before drawing conclusions. There is no latency target in CI.
+The benchmark builds the packages and runs each workload in its own worker process. Save JSON results outside the repository, and compare two runs on the same machine before drawing conclusions. There is no latency target in CI.
 
 | Command | Measures |
 | --- | --- |
@@ -102,9 +102,9 @@ Add `--smoke` for a quick run with tiny fixtures, or `--json` (with `pnpm --sile
 
 ## Maintain the vendored map and reconciliation shortcuts
 
-[`hamt.ts`](packages/articollab/src/vendor/hamt.ts) is a typed subset of [hamt_plus](https://github.com/mattbierner/hamt_plus) at `b8845c7343fdde3966f875d732248fec597cf538`. Keep its source revision, adaptations and MIT notice. When you update it, run `hamt.test.ts` and compare benchmarks, including heap.
+[`hamt.ts`](packages/core/src/vendor/hamt.ts) is a typed subset of [hamt_plus](https://github.com/mattbierner/hamt_plus) at `b8845c7343fdde3966f875d732248fec597cf538`. Keep its source revision, adaptations and MIT notice. When you update it, run `hamt.test.ts` and compare benchmarks, including heap.
 
-`receive()` skips full comparisons in a few safe cases; each is commented in [`runtime.ts`](packages/articollab/src/runtime.ts). They rely on these facts:
+`receive()` skips full comparisons in a few safe cases; each is commented in [`runtime.ts`](packages/core/src/runtime.ts). They rely on these facts:
 
 - Replay records fixed IDs, deletes keep tombstones, and nothing undeletes or replays an intent.
 - With no replay conflict on either side, only the commit's target IDs can change what is visible.
@@ -120,11 +120,23 @@ Adding undelete, same-ID Text replacement or intent-based replay breaks these fa
 | [CI](.github/workflows/verify.yml) | Pushes to `main`, pull requests and manual runs |
 | [Validation](.github/workflows/checks.yml) | Called by CI and Release: all checks above, plus Node.js 24 |
 | [Deploy documentation](.github/workflows/docs.yml) | Called by CI on `main` when `PAGES_ENABLED=true` |
-| [Release](.github/workflows/ci.yml) | Pushed `v*` tags. Keep this file name: npm trusts `ci.yml`. |
+| [Release](.github/workflows/release.yml) | Pushed `v*` tags |
 
 Approve workflow runs from forks only after reviewing them. For the docs site, set Pages to deploy from GitHub Actions and set `PAGES_ENABLED=true`.
 
 ## Release
+
+For the first scoped release, establish the `@articollab` organization on npmjs.com or obtain publishing access to it. Use an authenticated first publish for each new package before configuring trusted publishing. Coordinate that first release separately from the automatic tag workflow.
+
+After the packages exist, configure trusted publishing for each one. For example, using npm 11.15.0 or later:
+
+```sh
+npm trust github @articollab/core --repo EastSun5566/articollab --file release.yml --allow-publish
+```
+
+Use the same repository and filename for Sync, React, ProseMirror and Tiptap. See [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
+
+### Publish with a tag
 
 1. **Prepare.** Start from a clean `main` that matches `origin/main`, with tags fetched. Run all checks above and check [Upgrading](docs/upgrading.md) covers every change to saved formats or APIs.
 2. **Preview.** `pnpm release --release-as <version> --dry-run` shows the version, CHANGELOG and tag. It changes nothing.
@@ -134,7 +146,7 @@ Approve workflow runs from forks only after reviewing them. For the docs site, s
    pnpm release --release-as <version> --skip.commit --skip.tag
    ```
 
-   The version lives in `packages/articollab/package.json`. The tool writes that manifest and the root CHANGELOG. The generated CHANGELOG lists only commits marked as breaking (`!` or `BREAKING CHANGE:`) under BREAKING CHANGES. Add any other breaking change by hand, and fix entries whose wording is out of date. Drop fixes to features that are new in this release: users of the previous release never had those bugs.
+   The tool reads the version from `packages/core/package.json` and updates all five package manifests and the root CHANGELOG. The generated CHANGELOG lists only commits marked as breaking (`!` or `BREAKING CHANGE:`) under BREAKING CHANGES. Add any other breaking change by hand, and fix entries whose wording is out of date. Drop fixes to features that are new in this release: users of the previous release never had those bugs.
 4. **Commit and tag, signed.**
 
    ```sh
@@ -149,6 +161,6 @@ Approve workflow runs from forks only after reviewing them. For the docs site, s
    git push origin v<version>
    ```
 
-Pushing the tag starts the Release workflow. It publishes to npm through trusted publishing (OIDC): `vX.Y.Z` goes to `latest` and `vX.Y.Z-beta.N` to `beta`. The tag must match the `package.json` version and point into `main`.
+Pushing the tag starts the Release workflow. It publishes to npm through trusted publishing (OIDC): `vX.Y.Z` goes to `latest` and `vX.Y.Z-beta.N` to `beta`. The tag must match all five versions and point into `main`. CI builds, packs and dry-runs every package before publishing in dependency order.
 
-If publishing fails or its verification times out, check the registry before doing anything. The upload may have succeeded. Never rerun the publish job, overwrite a published version or move its tag.
+If publishing fails or verification times out, check all five package versions and dist-tags in the registry before doing anything. The upload may have succeeded. Never rerun the publish job, overwrite a published version or move its tag.

@@ -1,14 +1,22 @@
 # Sync adapter
 
-Use `articollab/sync` to submit edits and receive ordered commits over HTTP or a WebSocket. The client catches up before resubmitting and waits for each batch's acknowledgement before sending the next.
+Use `@articollab/sync` to submit edits and receive ordered commits over HTTP or a WebSocket. The client catches up before resubmitting and waits for each batch's acknowledgement before sending the next.
+
+## Install
+
+After the 0.12 beta is published, install the core and sync packages.
+
+```sh
+pnpm add @articollab/core@beta @articollab/sync@beta
+```
 
 ## Serve the routes
 
 Mount `createSyncHandler` under a path such as `/sync/` in your HTTP host. Supply your application's `authorizeWriter` and `saveServerCheckpoint` functions.
 
 ```ts
-import { createServer, defineDocument, list } from "articollab";
-import { createSyncHandler } from "articollab/sync";
+import { createServer, defineDocument, list } from "@articollab/core";
+import { createSyncHandler } from "@articollab/sync";
 
 const Board = defineDocument({ items: list<string>() });
 const server = createServer(Board);
@@ -39,9 +47,9 @@ The server store examples require Articollab 0.11 or later. If you are switching
 A server store appends each change, a few hundred bytes, and writes a full checkpoint only every `compactEvery` changes (1,000 by default). With a file store:
 
 ```ts
-import { defineDocument, list } from "articollab";
-import { createSyncHandler, openServer } from "articollab/sync";
-import { openFileServerStore } from "articollab/sync/node";
+import { defineDocument, list } from "@articollab/core";
+import { createSyncHandler, openServer } from "@articollab/sync";
+import { openFileServerStore } from "@articollab/sync/node";
 
 const Board = defineDocument({ items: list<string>() });
 const persisted = await openServer(Board, await openFileServerStore("data/board"));
@@ -58,7 +66,7 @@ For Postgres, pass a dedicated connection:
 
 ```ts
 import pg from "pg";
-import { openPostgresServerStore } from "articollab/sync/postgres";
+import { openPostgresServerStore } from "@articollab/sync/postgres";
 
 const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
 await client.connect();
@@ -86,7 +94,7 @@ To keep the log somewhere else, implement a [`ServerStore`](reference.md#server-
 ## Connect a client
 
 ```ts
-import { createHttpTransport, connectSync } from "articollab/sync";
+import { createHttpTransport, connectSync } from "@articollab/sync";
 
 const transport = createHttpTransport({
   url: "https://example.com/sync/",
@@ -105,7 +113,7 @@ sync.on("status", (status) => console.log(status));
 To keep unsent edits across reloads, pass a `store` when you call `connectSync`. Built-in stores require Articollab 0.8 or later. Use the same `Board` and `transport` as above.
 
 ```ts
-import { connectSync, openIndexedDbStore } from "articollab/sync";
+import { connectSync, openIndexedDbStore } from "@articollab/sync";
 
 const store = await openIndexedDbStore({ database: "my-app", key: `${documentId}:writer` });
 const sync = await connectSync(Board, { transport, store });
@@ -137,7 +145,7 @@ Include the document's identity in the storage key, and verify that it matches t
 For a Node.js client, open a file store.
 
 ```ts
-import { openFileStore } from "articollab/sync/node";
+import { openFileStore } from "@articollab/sync/node";
 
 const sync = await connectSync(Board, { transport, store: await openFileStore("writer.checkpoint.json") });
 ```
@@ -200,7 +208,7 @@ Deno.serve((request) => {
 On the client, swap the transport:
 
 ```ts
-import { connectSync, createWebSocketTransport } from "articollab/sync";
+import { connectSync, createWebSocketTransport } from "@articollab/sync";
 
 const transport = createWebSocketTransport({ url: () => `wss://example.com/sync/socket?token=${token}` });
 const sync = await connectSync(Board, { transport });

@@ -1,8 +1,8 @@
-import type { ClientBatch, JsonValue } from "../index.ts";
+import type { ClientBatch, JsonValue } from "@articollab/core";
 import type { SyncSubscription, SyncTransport } from "./client.ts";
 import { syncRequestError, SyncResponseError } from "./errors.ts";
 import { readRegistration } from "./http-client.ts";
-import { isJsonObject } from "../json.ts";
+import { isJsonObject } from "@articollab/core/adapter";
 
 /** The part of the standard `WebSocket` the transport uses. */
 export interface WebSocketLike {

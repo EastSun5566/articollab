@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { createClient, defineDocument, text, type TextAttributes } from "../packages/articollab/src/index.ts";
+import { createClient, defineDocument, text, type TextAttributes } from "@articollab/core";
 
 const Doc = defineDocument({
   body: text({ marks: { bold: { expand: "after" }, link: { expand: "none" } }, blocks: { heading: {}, list: {} } }),

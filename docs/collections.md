@@ -10,7 +10,7 @@ const Board = defineDocument({
 });
 ```
 
-Import `defineDocument`, `value`, `list` and `text` from `"articollab"`. List and Text start empty. The following snippets assume `doc` was created from this schema, with `count = 0` and empty collections; use the [quick start](quick-start.md) for client/server construction.
+Import `defineDocument`, `value`, `list` and `text` from `"@articollab/core"`. List and Text start empty. The following snippets assume `doc` was created from this schema, with `count = 0` and empty collections; use the [quick start](quick-start.md) for client/server construction.
 
 ## Value: replace the whole payload
 
@@ -95,7 +95,7 @@ Map requires Articollab 0.8 or later. When adding Map to a shared document, [upg
 A Map holds JSON values under string keys at one schema path. It starts empty:
 
 ```ts
-import { defineDocument, map } from "articollab";
+import { defineDocument, map } from "@articollab/core";
 
 const Settings = defineDocument({ settings: map<string | number>() });
 ```
@@ -128,7 +128,7 @@ Counters require Articollab 0.10 or later. When adding one to a shared document,
 A Value records the number a writer set, so two writers who each turn 1 into 2 leave 2: one increment is lost. A Counter records what each writer added, and the server adds every addition in order, so pending additions replay on top of everyone else's. `counter(initialValue = 0)` holds one integer; `counterMap()` holds one integer per string key, such as votes per card:
 
 ```ts
-import { counter, counterMap, defineDocument } from "articollab";
+import { counter, counterMap, defineDocument } from "@articollab/core";
 
 const Shop = defineDocument({ stock: counter(5), likes: counterMap() });
 ```
@@ -312,8 +312,8 @@ try {
 An index is only valid for the view it was read from: a remote insertion or deletion earlier in the Text or List moves everything after it. To keep a caret or selection, or to show another writer's position, store a cursor instead. A cursor is a frozen JSON object that names the element on one side of a gap, so it follows that element through later edits:
 
 ```ts
-import { createClient, createServer, decodeCursor, decodeServerCommit, defineDocument, text } from "articollab";
-import type { ClientBatch, ClientDocument, Cursor, DocumentOperation } from "articollab";
+import { createClient, createServer, decodeCursor, decodeServerCommit, defineDocument, text } from "@articollab/core";
+import type { ClientBatch, ClientDocument, Cursor, DocumentOperation } from "@articollab/core";
 
 const Note = defineDocument({ body: text() });
 type Shape = typeof Note.definition;

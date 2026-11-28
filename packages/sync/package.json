@@ -1,0 +1,63 @@
+{
+  "name": "@articollab/sync",
+  "version": "0.11.0",
+  "private": false,
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public",
+    "tag": "beta"
+  },
+  "description": "HTTP and WebSocket sync and persistence for Articollab documents.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/EastSun5566/articollab.git",
+    "directory": "packages/sync"
+  },
+  "homepage": "https://eastsun5566.github.io/articollab/",
+  "bugs": {
+    "url": "https://github.com/EastSun5566/articollab/issues"
+  },
+  "keywords": [
+    "collaboration",
+    "realtime",
+    "sync",
+    "local-first",
+    "server-reconciliation"
+  ],
+  "author": {
+    "name": "EastSun5566",
+    "email": "hi@eastsun.me",
+    "url": "https://github.com/EastSun5566"
+  },
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "import": "./dist/node.js"
+    },
+    "./postgres": {
+      "types": "./dist/postgres.d.ts",
+      "import": "./dist/postgres.js"
+    }
+  },
+  "dependencies": {
+    "@articollab/core": "workspace:*"
+  }
+}

@@ -1,4 +1,4 @@
-import type { ServerResolveContext } from "articollab";
+import type { ServerResolveContext } from "@articollab/core";
 import { isWithin, ROOT, uniqueName, type Shape, type TreeOperation } from "./tree.js";
 
 /**

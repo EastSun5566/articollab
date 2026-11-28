@@ -1,8 +1,8 @@
 // @ts-check
-import { decodeClientCheckpoint } from "articollab";
+import { decodeClientCheckpoint } from "@articollab/core";
 import { Board, connectBrowserHttpClient } from "../browser-http-smoke/smoke.js";
 
-/** @typedef {import("articollab").ClientCheckpoint<typeof Board.definition>} Checkpoint */
+/** @typedef {import("@articollab/core").ClientCheckpoint<typeof Board.definition>} Checkpoint */
 /** @typedef {{readonly documentId: string, readonly checkpoint: Checkpoint}} RecoveryCheckpoint */
 /** @typedef {Pick<Storage, "getItem" | "setItem">} CheckpointStorage */
 const key = "articollab:browser-reload-recovery:checkpoint";

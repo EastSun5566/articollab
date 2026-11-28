@@ -11,9 +11,11 @@ import {
   type JsonValue,
   type SchemaShape,
   type ServerCommit,
-} from "../index.ts";
-import { readClientProgress } from "../runtime.ts";
-import { integerOption } from "../options.ts";
+} from "@articollab/core";
+import {
+  readClientProgress,
+  integerOption,
+} from "@articollab/core/adapter";
 import { createPresence, type PresenceController, type SyncPresenceOptions, type SyncPresence } from "./presence.ts";
 import type { CheckpointStore } from "./store.ts";
 

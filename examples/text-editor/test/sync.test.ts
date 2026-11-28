@@ -4,8 +4,8 @@ import { readFileSync } from "node:fs";
 import { describe, it, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import { EditorSelection, type EditorState, type TransactionSpec } from "@codemirror/state";
-import { createServer, createUndoManager } from "articollab";
-import { connectSync, createHttpTransport, createWebSocketTransport } from "articollab/sync";
+import { createServer, createUndoManager } from "@articollab/core";
+import { connectSync, createHttpTransport, createWebSocketTransport } from "@articollab/sync";
 import { Note } from "../schema.js";
 import { createTextBinding, remoteRanges } from "../binding.js";
 import { createOfflineSwitch, describeSync } from "../../shared/sync-ui.js";
@@ -326,7 +326,7 @@ describe("Text editor on the sync adapter", { timeout: 30_000 }, () => {
       assert.ok((await asset.text()).length > 0);
     }
     for (const route of ["/src/index.ts", "/server.ts", "/presence-relay.ts", "/presence", "/sync-ui.js", "/browser-http-smoke/smoke.js", "/text-editor/actions.js", "/text-editor/presence.js", "/package.json",
-      "/pnpm-lock.yaml", "/node_modules/@codemirror/view/dist/index.js", "/dist/index.js.map", "/dist/index.d.ts", "/sync/unknown"]) {
+      "/pnpm-lock.yaml", "/node_modules/@codemirror/view/dist/index.js", "/dist/core/index.js.map", "/dist/core/index.d.ts", "/sync/unknown"]) {
       const asset = await fetch(f.host.url + route); assert.equal(asset.status, 404, route); await asset.text();
     }
     const commits = await fetch(f.host.url + "/sync/commits?since=0");

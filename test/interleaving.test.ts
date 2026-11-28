@@ -7,7 +7,7 @@ import {
   defineDocument, list, text, value,
   type ClientBatch, type ClientCheckpoint, type ClientDocument,
   type DocumentOperation, type DocumentSnapshot, type ServerCommit, type ServerResolver,
-} from "../packages/articollab/src/index.ts";
+} from "@articollab/core";
 
 const Board = defineDocument({
   count: value(0), items: list<string>(),

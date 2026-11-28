@@ -1,7 +1,7 @@
 // @ts-check
 import { createElement } from "react";
-import { createUndoManager } from "articollab";
-import { connectSync, createHttpTransport } from "articollab/sync";
+import { createUndoManager } from "@articollab/core";
+import { connectSync, createHttpTransport } from "@articollab/sync";
 import { createOfflineSwitch } from "../shared/sync-ui.js";
 import { App } from "./app.js";
 import { editingSchema, Todos } from "./schema.js";

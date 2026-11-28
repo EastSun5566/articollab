@@ -17,7 +17,7 @@ import {
   type DocumentOperation,
   type PayloadSchema,
   type TextChangeEvent,
-} from "../packages/articollab/src/index.ts";
+} from "@articollab/core";
 
 const Level: PayloadSchema<number> = {
   "~standard": {

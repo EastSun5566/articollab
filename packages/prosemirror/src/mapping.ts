@@ -1,6 +1,6 @@
 import { Mark, type Attrs, type Node, type NodeType, type Schema } from "prosemirror-model";
 
-import type { JsonValue } from "../schema.ts";
+import type { JsonValue } from "@articollab/core";
 
 /** One Text mark key's ProseMirror mark. */
 export interface MarkMapping {

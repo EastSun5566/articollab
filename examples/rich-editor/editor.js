@@ -6,8 +6,8 @@ import { EditorState, Plugin } from "prosemirror-state";
 import { editorSchema } from "./schema.js";
 
 /** @typedef {"bold" | "italic" | "code" | "link" | "heading1" | "heading2" | "heading3" | "bullets" | "numbers" | "quote" | "codeBlock" | "undo" | "redo"} Command */
-/** @typedef {import("articollab/prosemirror").RemoteSelection} RemoteSelection */
-/** @typedef {import("articollab/prosemirror").RemoteSelectionStatus} RemoteStatus */
+/** @typedef {import("@articollab/prosemirror").RemoteSelection} RemoteSelection */
+/** @typedef {import("@articollab/prosemirror").RemoteSelectionStatus} RemoteStatus */
 
 const { nodes, marks } = editorSchema;
 /** @param {string} name */
@@ -69,8 +69,8 @@ function caret(label) {
  * A ProseMirror editor on the Text at `body`, kept in step by `textSync`. Undo, redo and links go to
  * `onCommand`, which owns the undo manager and asks for the address.
  * @param {HTMLElement} parent
- * @param {import("articollab").ClientDocument<typeof import("./schema.js").Note.definition>} doc
- * @param {{ label: string, history: import("articollab").UndoManager, canEdit: () => boolean, onError: (error: unknown) => void,
+ * @param {import("@articollab/core").ClientDocument<typeof import("./schema.js").Note.definition>} doc
+ * @param {{ label: string, history: import("@articollab/core").UndoManager, canEdit: () => boolean, onError: (error: unknown) => void,
  *   onChange: (change: { doc: boolean }) => void, onCommand: (command: "link" | "undo" | "redo") => void,
  *   onUnsentComposition: (text: string) => void }} options
  */
@@ -78,9 +78,9 @@ export async function createRichEditor(parent, doc, options) {
   // Loaded here: prosemirror-view looks for the DOM as soon as it is imported.
   const { EditorView } = await import("prosemirror-view");
   const { basicMapping, isComposing, remoteSelections, selectionCursors, setRemoteSelections, textSync, textToDoc } =
-    await import("articollab/prosemirror");
+    await import("@articollab/prosemirror");
   // The Text takes headings 1 to 3 and indents up to 8: deeper ones come back within them.
-  /** @type {import("articollab/prosemirror").TextMapping} */
+  /** @type {import("@articollab/prosemirror").TextMapping} */
   const mapping = { ...basicMapping, heading: { node: "heading", levels: [1, 2, 3] },
     ...(basicMapping.lists === undefined ? {} : { lists: { ...basicMapping.lists, maxIndent: 8 } }) };
   /** @param {"link" | "undo" | "redo"} command */

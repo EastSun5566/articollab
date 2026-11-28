@@ -46,8 +46,8 @@ describe("browser core smoke example", { timeout: 30_000 }, () => {
     const cases = [
       ["/", join(root, "test/fixtures/browser-smoke/index.html"), "text/html"],
       ["/smoke.js", join(root, "test/fixtures/browser-smoke/smoke.js"), "text/javascript"],
-      ["/dist/index.js", join(root, "packages/articollab/dist/index.js"), "text/javascript"],
-      ["/dist/vendor/hamt.js", join(root, "packages/articollab/dist/vendor/hamt.js"), "text/javascript"],
+      ["/dist/core/index.js", join(root, "packages/core/dist/index.js"), "text/javascript"],
+      ["/dist/core/vendor/hamt.js", join(root, "packages/core/dist/vendor/hamt.js"), "text/javascript"],
       ["/vendor/articulated/index.js", join(dirname(articulated), "build/esm/index.js"), "text/javascript"],
       ["/vendor/articulated/id_list", join(dirname(articulated), "build/esm/id_list.js"), "text/javascript"],
       ["/vendor/articulated/id_list.js", join(dirname(articulated), "build/esm/id_list.js"), "text/javascript"],
@@ -66,15 +66,15 @@ describe("browser core smoke example", { timeout: 30_000 }, () => {
     const map = html.match(/<script type="importmap">\s*([\s\S]*?)\s*<\/script>/);
     assert.ok(map);
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Known JSON fixture is made mutable to verify ownership or inject corruption; production decoders are tested separately.
-    assert.deepEqual((JSON.parse(map[1]!) as { imports: unknown }).imports, { articollab: "/dist/index.js",
+    assert.deepEqual((JSON.parse(map[1]!) as { imports: unknown }).imports, { "@articollab/core": "/dist/core/index.js",
       articulated: "/vendor/articulated/index.js", "sparse-array-rled": "/vendor/sparse-array-rled/index.js" });
     assert.ok(html.indexOf('type="importmap"') < html.indexOf('type="module"'));
   });
 
   it("rejects unknown and private assets and wrong methods without stopping the host", async (t) => {
     const { url } = await host(t);
-    for (const path of ["/unknown", "/src/index.ts", "/package.json", "/dist/index.d.ts",
-      "/dist/index.js.map", "/vendor/articulated/package.json", "/vendor/articulated/%2e%2e%2fpackage.json"]) {
+    for (const path of ["/unknown", "/src/index.ts", "/package.json", "/dist/core/index.d.ts",
+      "/dist/core/index.js.map", "/vendor/articulated/package.json", "/vendor/articulated/%2e%2e%2fpackage.json"]) {
       const response = await fetch(url + path);
       assert.equal(response.status, 404, path);
       assert.equal(await response.text(), "Unknown asset");
@@ -89,7 +89,7 @@ describe("browser core smoke example", { timeout: 30_000 }, () => {
   });
 
   it("imports without sockets, smoke execution, DOM access or demo output", async () => {
-    const builtUrl = import.meta.resolve("articollab");
+    const builtUrl = import.meta.resolve("@articollab/core");
     const code = `
       const { ClientDocument } = await import(${JSON.stringify(builtUrl)});
       ClientDocument.prototype.transact = () => { throw new Error("Unexpected smoke execution"); };

@@ -4,8 +4,8 @@ import { Schema } from "prosemirror-model";
 import { schema as basic } from "prosemirror-schema-basic";
 import { addListNodes } from "prosemirror-schema-list";
 
-import { createClient, defineDocument, text } from "../packages/articollab/src/index.ts";
-import { basicMapping, TextShape, textLines, type Line, type TextMapping } from "../packages/articollab/src/prosemirror/mapping.ts";
+import { createClient, defineDocument, text } from "@articollab/core";
+import { basicMapping, TextShape, textLines, type Line, type TextMapping } from "../packages/prosemirror/dist/mapping.js";
 
 export const editorSchema = new Schema({ nodes: addListNodes(basic.spec.nodes, "paragraph block*", "block"), marks: basic.spec.marks });
 const shape = new TextShape(editorSchema, basicMapping);

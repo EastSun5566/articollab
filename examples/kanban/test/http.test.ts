@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { describe, it, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import { IDBFactory } from "fake-indexeddb";
-import { CheckpointLockedError, connectSync, createHttpTransport, openIndexedDbStore } from "articollab/sync";
+import { CheckpointLockedError, connectSync, createHttpTransport, openIndexedDbStore } from "@articollab/sync";
 import { createOfflineSwitch } from "../../shared/sync-ui.js";
 import { addCard, Board, cardsIn, COLUMNS, deleteCard, findCard, moveCard, onDroppedEdits, renameCard } from "../board.js";
 import { createBoardServer, SEED_CARDS, startKanbanServer } from "../server.ts";
@@ -161,7 +161,7 @@ describe("Kanban board over HTTP", { timeout: 30_000 }, () => {
     assert.ok(match);
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Parses this example's fixed import map, which is independently checked by fetching every target.
     const map = JSON.parse(match[1]!) as { imports: Record<string, string> };
-    for (const route of [...Object.values(map.imports), "/dist/index.js", "/dist/sync/index.js", "/kanban/page.js",
+    for (const route of [...Object.values(map.imports), "/dist/core/index.js", "/dist/sync/index.js", "/kanban/page.js",
       "/kanban/board.js", "/shared/sync-ui.js", "/shared/writer-store.js"]) {
       const asset = await fetch(f.host.url + route);
       assert.equal(asset.status, 200, route);

@@ -1,4 +1,4 @@
-import { decodeServerCommit } from "../packages/articollab/src/index.ts";
+import { decodeServerCommit } from "@articollab/core";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { describe, it } from "node:test";
@@ -8,7 +8,7 @@ import { Board } from "./fixtures/resume.ts";
 import {
   createServer, decodeClientCheckpoint, decodeServerCheckpoint, WireDecodeError,
   type ClientDocument, type ClientCheckpoint,
-} from "../packages/articollab/src/index.ts";
+} from "@articollab/core";
 
 type Shape = typeof Board.definition;
 

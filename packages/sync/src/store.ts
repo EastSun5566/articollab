@@ -1,4 +1,4 @@
-import { integerOption } from "../options.ts";
+import { integerOption } from "@articollab/core/adapter";
 
 /**
  * Durable storage for one writer's checkpoint. `connectSync({ store })` loads it once, saves through

@@ -12,11 +12,14 @@
     "test": "node --unhandled-rejections=strict --test --test-concurrency=2 test/*.test.ts"
   },
   "dependencies": {
+    "@articollab/core": "workspace:*",
+    "@articollab/react": "workspace:*",
+    "@articollab/sync": "workspace:*",
+    "@articollab/tiptap": "workspace:*",
     "@tiptap/core": "^3.35.1",
     "@tiptap/pm": "^3.35.1",
     "@tiptap/react": "^3.35.1",
     "@tiptap/starter-kit": "^3.35.1",
-    "articollab": "workspace:*",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "ws": "^8.23.0"

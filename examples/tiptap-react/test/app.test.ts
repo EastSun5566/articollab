@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { describe, it, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import { Window } from "happy-dom";
-import { createServer } from "articollab";
+import { createServer } from "@articollab/core";
 import { keepSafeLinks, Note } from "../schema.js";
 import { startTiptapServer } from "../server.ts";
 
