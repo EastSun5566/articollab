@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
-## [0.12.0-beta.0](https://github.com/EastSun5566/articollab/compare/v0.11.0...v0.12.0-beta.0) (2026-11-29)
+## [0.12.0-beta.0](https://github.com/EastSun5566/articollab/compare/v0.11.0...caa028e9e8340a1c9d28b5be3c37cb35cdba1ff6) (2026-11-29)
 
 ### ⚠ BREAKING CHANGES
 

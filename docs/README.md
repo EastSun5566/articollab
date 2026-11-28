@@ -2,7 +2,7 @@
 
 Build collaborative state in TypeScript. Each client shows its own edits at once, and the server decides the final order and result.
 
-The scoped packages in this guide are planned to start with 0.12.0-beta.0. For the published 0.11 API, see the [0.11 documentation](https://github.com/EastSun5566/articollab/tree/v0.11.0/docs).
+The scoped packages in this guide are available on npm under the `beta` tag. For Articollab 0.11 and its original import paths, see the [0.11 documentation](https://github.com/EastSun5566/articollab/tree/v0.11.0/docs).
 
 ## When to use it
 
