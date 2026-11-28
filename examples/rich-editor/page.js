@@ -3,6 +3,7 @@ import { createUndoManager } from "@articollab/core";
 import { connectSync, createWebSocketTransport } from "@articollab/sync";
 import { Note } from "./schema.js";
 import { createRichEditor } from "./editor.js";
+import { mountProposalPanel } from "./proposal-panel.js";
 import { selectionOf, selectionSchema } from "../shared/presence.js";
 import { createOfflineSwitch, describeSync } from "../shared/sync-ui.js";
 import { openWriterStore, readDocumentId } from "../shared/writer-store.js";
@@ -72,10 +73,12 @@ export async function mountRichEditors(root, url) {
   root.append(status, columns);
   /** @type {{sync: import("@articollab/sync").PresenceSyncClient<typeof Note.definition,
    *   import("../shared/presence.js").SelectionPresence>,
-   * label: string, editor: Awaited<ReturnType<typeof createRichEditor>>, details: HTMLPreElement, cleanup: () => void,
+   * label: string, network: ReturnType<typeof createOfflineSwitch>, editor: Awaited<ReturnType<typeof createRichEditor>>, details: HTMLPreElement, cleanup: () => void,
    * history: import("@articollab/core").UndoManager}[]} */
   const panes = [];
   let destroyed = false, failed = false;
+  /** @type {(() => void) | undefined} */
+  let destroyProposal;
   const socketUrl = new URL("/sync/socket", url);
   socketUrl.protocol = socketUrl.protocol === "https:" ? "wss:" : "ws:";
   /** @type {unknown} */
@@ -112,6 +115,7 @@ export async function mountRichEditors(root, url) {
   function destroy() {
     if (destroyed) return;
     destroyed = true;
+    destroyProposal?.();
     for (const pane of panes) { pane.sync.close(); pane.cleanup(); pane.history.destroy(); pane.editor.destroy(); }
   }
   try {
@@ -292,7 +296,7 @@ export async function mountRichEditors(root, url) {
       const onDiscard = () => { sync.rejectPending().catch(() => {}).finally(syncChanged); };
       const onShow = () => { const pane = panes[index]; if (pane !== undefined) inspect(pane); };
       offline.addEventListener("change", onOffline); discard.addEventListener("click", onDiscard); show.addEventListener("click", onShow);
-      panes.push({ label, sync, editor, details, history,
+      panes.push({ label, sync, network, editor, details, history,
         cleanup() {
           stopStatus(); stopPush(); stopPeers(); stopHistory();
           for (const removeClick of toolClicks) removeClick();
@@ -311,6 +315,10 @@ export async function mountRichEditors(root, url) {
         }
       }
       status.textContent = panes.length === 0 ? "Both writers are open in another tab." : "Ready.";
+      if (panes.length > 0) {
+        destroyProposal = mountProposalPanel(root, url, documentId, (label) =>
+          failed || destroyed ? undefined : panes.find((pane) => pane.label === label));
+      }
     }
   } catch (error) { stop(error); }
   return { destroy };
