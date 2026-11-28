@@ -780,7 +780,7 @@ With `pool`, any connections:
 #### Sockets, changes and closing
 
 - `accept(socket, request)` returns a connection at once. Messages received before the document is open wait, up to 64; more close the socket with 1013. An unknown or refused document closes it with 1008, a failed open with 1011, and a full host with 1013.
-- `use(id, work)` holds the document open, runs `work(server)` in its write queue, then calls `notify()`, which saves and pushes. It rejects for an unknown document, a full host or a closing host.
+- `use(id, work)` holds the document open and runs `work(server)` in its write queue, then saves and pushes in the same turn, so an unload waits for both. It rejects for an unknown document, a full host, a closing host or a failed save.
 - `documents` lists the IDs of open documents, as a frozen array.
 - `close()` unloads every document; later requests answer 503 and sockets close with 1001. Repeated calls share the same result.
 
@@ -837,7 +837,7 @@ With `pool`, any connections:
 - Catch-up and subscription requests with malformed watermarks return 400. A valid watermark ahead of the server returns 409 with `{ error, code: "watermark_ahead" }` over HTTP and WebSocket. The client enters `"failed"` and keeps pending work. See [how to diagnose this](sync.md#status-and-failures).
 - `authorize` receives the request and `{ action, clientId? }`; `false` answers 403.
 - `notify()` pushes commits made outside the handler; call it after saving them.
-- `close()` ends event streams, closes sockets with 1001, drops presence states and answers later requests and socket messages with 503 or a 1001 close. It resolves once the writes and saves already queued have finished, and does not close `persist`. Repeated calls share the same result.
+- `close()` ends event streams, closes sockets with 1001, drops presence states and answers later requests and socket messages with 503 or a 1001 close, including a request still waiting for `authorize` when it ran. It resolves once the writes and saves already queued have finished, and does not close `persist`; `notify()` does nothing afterwards. Repeated calls share the same result.
 - Responses use `Cache-Control: no-store`, and error messages are fixed.
 
 #### Event streams

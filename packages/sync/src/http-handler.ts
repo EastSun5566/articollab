@@ -91,7 +91,8 @@ export interface SyncHandler {
   /**
    * Stops serving: ends event streams, closes sockets with 1001, drops presence states, and answers
    * later requests with 503. Resolves once the writes and saves already accepted have finished. It
-   * does not close the server's persistence. Repeated calls share the same outcome.
+   * does not close the server's persistence, and `notify()` does nothing afterwards. Repeated calls
+   * share the same outcome.
    */
   close(): Promise<void>;
 }
@@ -108,7 +109,8 @@ interface HandlerHooks {
 const internals = new WeakMap<SyncHandler, {
   watch(hooks: HandlerHooks): void;
   busy(): number;
-  serialize<T>(work: () => Promise<T> | T): Promise<T>;
+  /** Runs `work` in the write queue, then saves and pushes its changes in the same turn, as `notify()` does. */
+  apply<T>(work: () => Promise<T> | T): Promise<T>;
 }>();
 
 /** Internal: the hooks and queue of a handler made by `createSyncHandler`. */
@@ -220,6 +222,13 @@ export function createSyncHandler<S extends SchemaShape>(
     queue = result.catch(() => {});
     return result;
   }
+  /**
+   * Queues a request's work, or refuses it once the handler is closing: a request that waited for
+   * `authorize` while `close()` ran must not write after the persistence it saves to has closed.
+   */
+  function admit(work: () => Promise<Reply> | Reply): Promise<Reply> {
+    return closing === undefined ? serialize(work) : Promise.resolve(failure(503, CLOSED));
+  }
   async function saved(): Promise<boolean> {
     try {
       if (options.persist !== undefined) await options.persist.flush();
@@ -305,7 +314,7 @@ export function createSyncHandler<S extends SchemaShape>(
     },
     async register(allowed) {
       if (!(await allowed("register"))) return failure(403, "Forbidden");
-      return serialize(async () => {
+      return admit(async () => {
         if (failed) return failure(503, STORAGE_FAILED);
         let clientId: string;
         try { clientId = server.openClient(); } catch { return failure(409, "Client session could not be opened"); }
@@ -317,7 +326,7 @@ export function createSyncHandler<S extends SchemaShape>(
       let batch: ClientBatch<DocumentOperation<S>>;
       try { batch = decodeClientBatch(schema, input); } catch { return failure(400, "Invalid batch"); }
       if (!(await allowed(kind, batch.clientId))) return failure(403, "Forbidden");
-      return serialize(async () => {
+      return admit(async () => {
         if (failed) return failure(503, STORAGE_FAILED);
         let replayed: boolean;
         try { ({ replayed } = kind === "reject" ? server.reject(batch) : server.receive(batch)); }
@@ -332,7 +341,7 @@ export function createSyncHandler<S extends SchemaShape>(
     },
     async catchUp(watermark, allowed) {
       if (!(await allowed("catchUp"))) return failure(403, "Forbidden");
-      return serialize(() => {
+      return admit(() => {
         if (failed) return failure(503, STORAGE_FAILED);
         // Read inside the queue: a write that is still saving cannot have its commit served.
         return checkWatermark(watermark) ?? { status: 200, body: server.commitsSince(watermark) };
@@ -495,6 +504,8 @@ export function createSyncHandler<S extends SchemaShape>(
   const made: SyncHandler = Object.assign(handler, {
     accept: (socket: SyncSocket, request: Request) => acceptSocket(core, socket, request),
     notify: () => serialize(async () => {
+      // A closed handler's persistence may be closed too; its host saves through a new handler.
+      if (closing !== undefined) return;
       // Changes made outside the handler are saved before anyone sees them.
       if (!failed && options.persist !== undefined) await saved();
       if (!failed) { broadcast(); return; }
@@ -511,6 +522,17 @@ export function createSyncHandler<S extends SchemaShape>(
       return closing;
     },
   });
-  internals.set(made, { watch(next) { hooks = next; }, busy, serialize });
+  internals.set(made, {
+    watch(next) { hooks = next; },
+    busy,
+    apply: (work) => serialize(async () => {
+      if (closing !== undefined) throw new Error(CLOSED);
+      if (failed) throw new Error(STORAGE_FAILED);
+      const result = await work();
+      if (options.persist !== undefined && !(await saved())) throw new Error("Checkpoint could not be saved");
+      broadcast();
+      return result;
+    }),
+  });
   return made;
 }

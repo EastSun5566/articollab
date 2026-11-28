@@ -537,6 +537,27 @@ describe("createSyncHandler close() and activity", () => {
     assert.equal((await writing).status, 204);
   });
 
+  it("refuses a request that was waiting for authorize when close() ran, and notifies nothing after it", async () => {
+    let allow!: () => void;
+    let saves = 0;
+    const { server, handle, post } = setup({
+      authorize: () => new Promise<boolean>((resolve) => { allow = () => { resolve(true); }; }),
+      persist: { flush: async () => { saves++; } },
+    });
+    const clientId = server.openClient();
+    const writing = post("batches", batch(clientId, 1));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await handle.close();
+    allow();
+    const response = await writing;
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { error: "This document is closing; try again" });
+    assert.equal(server.snapshot().serverSeq, 0, "the batch was not applied");
+    await handle.notify();
+    assert.equal(saves, 0, "nothing is saved through a closed handler");
+    await assert.rejects(handlerInternals(handle).apply(() => 1), /closing/);
+  });
+
   it("reports requests, event streams and sockets in progress, and storage failure", async () => {
     let fail = false;
     const { handle, get } = setup({ saveCheckpoint: () => { if (fail) throw new Error("disk full"); } });
@@ -561,7 +582,7 @@ describe("createSyncHandler close() and activity", () => {
     const register = await handle(new Request(base + "clients", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }));
     assert.equal(register.status, 500);
     assert.equal(failures, 1);
-    assert.equal(await internals.serialize(() => 7), 7, "the queue still runs work");
+    await assert.rejects(internals.apply(() => 7), /Checkpoint storage failed/, "a failed handler takes no more changes");
     const imitation = Object.assign(async () => new Response(), {
       accept: () => ({ message() {}, close() {} }), notify: async () => {}, close: async () => {},
     });

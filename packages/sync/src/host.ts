@@ -308,9 +308,8 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
       if (held === "full") throw new Error("Too many open documents");
       try {
         const { document, handler } = held.loaded;
-        const result = await handlerInternals(handler).serialize(() => work(document.server));
-        await handler.notify();
-        return result;
+        // The change and its save share one turn of the queue, so an unload waits for both.
+        return await handlerInternals(handler).apply(() => work(document.server));
       } finally { held.release(); }
     },
     close(): Promise<void> {
