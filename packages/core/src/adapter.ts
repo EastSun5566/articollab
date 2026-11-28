@@ -1,0 +1,5 @@
+// Shared contracts for sync adapters. Keep application APIs in index.ts.
+export { hasOpenClient, onClientClosed, readClientProgress, readServerSequence } from "./runtime.ts";
+export { isJsonObject, jsonEquals, validateJsonValue } from "./json.ts";
+export { integerOption } from "./options.ts";
+export { checkPayload } from "./payload.ts";

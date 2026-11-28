@@ -2,7 +2,7 @@
 
 Use a snapshot for a new writer and a checkpoint to resume an existing one. Before resubmitting work, catch up so already-accepted batches are acknowledged first. The [sync adapter](sync.md) follows these rules for you; this page explains them for custom transports.
 
-The snippets use `Board` from [Collections](collections.md) and import factories/decoders from `"articollab"`. `sendLater` is your application's outbound buffer, not a package helper. These are synchronous, in-memory steps; your transport must coordinate catch-up with live delivery.
+The snippets use `Board` from [Collections](collections.md) and import factories/decoders from `"@articollab/core"`. `sendLater` is your application's outbound buffer, not a package helper. These are synchronous, in-memory steps; your transport must coordinate catch-up with live delivery.
 
 ## Late join: a snapshot
 

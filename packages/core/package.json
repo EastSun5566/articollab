@@ -1,0 +1,59 @@
+{
+  "name": "@articollab/core",
+  "version": "0.11.0",
+  "private": false,
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public",
+    "tag": "beta"
+  },
+  "description": "Server-authoritative collaborative collections powered by articulated.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/EastSun5566/articollab.git",
+    "directory": "packages/core"
+  },
+  "homepage": "https://eastsun5566.github.io/articollab/",
+  "bugs": {
+    "url": "https://github.com/EastSun5566/articollab/issues"
+  },
+  "keywords": [
+    "collaboration",
+    "realtime",
+    "sync",
+    "local-first",
+    "server-reconciliation"
+  ],
+  "author": {
+    "name": "EastSun5566",
+    "email": "hi@eastsun.me",
+    "url": "https://github.com/EastSun5566"
+  },
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./adapter": {
+      "types": "./dist/adapter.d.ts",
+      "import": "./dist/adapter.js"
+    }
+  },
+  "dependencies": {
+    "articulated": "^1.4.0"
+  }
+}

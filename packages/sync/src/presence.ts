@@ -1,7 +1,5 @@
-import { validateJsonValue } from "../json.ts";
-import { integerOption } from "../options.ts";
-import { checkPayload, type PayloadSchema } from "../payload.ts";
-import type { JsonValue } from "../schema.ts";
+import type { JsonValue, PayloadSchema } from "@articollab/core";
+import { checkPayload, integerOption, validateJsonValue } from "@articollab/core/adapter";
 
 export interface SyncPresenceOptions<P extends JsonValue = JsonValue> {
   /** Validates this writer's state before it is sent, and peers' states as they arrive. */

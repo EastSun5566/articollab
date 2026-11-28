@@ -14,7 +14,7 @@ Private implementation details, exact runtime error wording, performance figures
 
 ## Public API
 
-Import from `"articollab"`; internal modules and example helpers are not package entrypoints. The factories are the recommended starting point. `ClientDocument` and `ServerDocument` constructors take the same schema/options as their factories; `DocumentSchema` is the exported schema container.
+Import from `"@articollab/core"`; internal modules and example helpers are not package entrypoints. The factories are the recommended starting point. `ClientDocument` and `ServerDocument` constructors take the same schema/options as their factories; `DocumentSchema` is the exported schema container.
 
 | API | Purpose |
 | --- | --- |
@@ -654,7 +654,7 @@ An operation that is well formed but cannot apply to the current state is a coll
 
 ## Sync adapter
 
-Import from `"articollab/sync"`. It depends only on the core entrypoint and on `fetch`, `Request` and `Response`; the WebSocket transport also uses `WebSocket`, and the IndexedDB store `indexedDB` and `navigator.locks`. The file stores are in `"articollab/sync/node"`, which uses `node:fs`, and the Postgres server store is in `"articollab/sync/postgres"`, which has no dependencies. See the [guide](sync.md).
+Import from `"@articollab/sync"`. It uses Core's document and adapter interfaces and relies on `fetch`, `Request` and `Response`; the WebSocket transport also uses `WebSocket`, and the IndexedDB store `indexedDB` and `navigator.locks`. The file stores are in `"@articollab/sync/node"`, which uses `node:fs`, and the Postgres server store is in `"@articollab/sync/postgres"`, which accepts a caller-provided connection. See the [guide](sync.md).
 
 | API | Purpose |
 | --- | --- |
@@ -672,7 +672,7 @@ Import from `"articollab/sync"`. It depends only on the core entrypoint and on `
 | `openServer(schema, store, options?)`, `persistServer(server, store, options?)` | Restore a server from a `ServerStore` and keep the store up to date, or keep it up to date for a server you created; see [Server persistence](#server-persistence). |
 | `openFileServerStore(directory, { locks? })`, `openPostgresServerStore({ client, document, table? })` | Open a `ServerStore` in a directory, or in Postgres, after taking its lock; a lock held elsewhere throws `CheckpointLockedError`. |
 
-Types: `SyncClient`, `PresenceSyncClient`, `SyncStatus`, `SyncPushState`, `SyncTransport`, `SyncSubscription`, `ConnectSyncOptions`, `SyncRetryOptions`, `SyncPresence`, `SyncPresenceOptions`, `SyncHandlerPresenceOptions`, `HttpTransportOptions`, `WebSocketTransportOptions`, `WebSocketLike`, `SyncHandler`, `SyncHandlerOptions`, `SyncAction`, `SyncSocket`, `SyncConnection`, `CheckpointStore`, `IndexedDbCheckpointStore`, `IndexedDbStoreOptions`, `IdbFactoryLike`, `LockManagerLike`, `ServerStore`, `ServerPersistence`, `PersistedServer`, `PersistServerOptions`, `OpenServerOptions`; from `"articollab/sync/node"` also `FileStoreOptions`, `FileStoreFileSystem` and `FileServerStoreOptions`; from `"articollab/sync/postgres"`, `PostgresClient` and `PostgresServerStoreOptions`.
+Types: `SyncClient`, `PresenceSyncClient`, `SyncStatus`, `SyncPushState`, `SyncTransport`, `SyncSubscription`, `ConnectSyncOptions`, `SyncRetryOptions`, `SyncPresence`, `SyncPresenceOptions`, `SyncHandlerPresenceOptions`, `HttpTransportOptions`, `WebSocketTransportOptions`, `WebSocketLike`, `SyncHandler`, `SyncHandlerOptions`, `SyncAction`, `SyncSocket`, `SyncConnection`, `CheckpointStore`, `IndexedDbCheckpointStore`, `IndexedDbStoreOptions`, `IdbFactoryLike`, `LockManagerLike`, `ServerStore`, `ServerPersistence`, `PersistedServer`, `PersistServerOptions`, `OpenServerOptions`; from `"@articollab/sync/node"` also `FileStoreOptions`, `FileStoreFileSystem` and `FileServerStoreOptions`; from `"@articollab/sync/postgres"`, `PostgresClient` and `PostgresServerStoreOptions`.
 
 ### Client persistence
 
@@ -742,7 +742,7 @@ A `ServerStore` holds one server's latest checkpoint and the log entries after i
 #### `openPostgresServerStore`
 
 - `client` needs only `query(text, values?)` returning `{ rows }`. Use one dedicated connection, not a pool.
-- It creates `<table>_checkpoints (document, checkpoint)` and `<table>_entries (document, position, entry)` when missing, with `json` values kept as written. `table` matches `[a-z_][a-z0-9_]*`, at most 48 characters, default `"articollab"`.
+- It creates `<table>_checkpoints (document, checkpoint)` and `<table>_entries (document, position, entry)` when missing, with `json` values kept as written. `table` matches `[a-z_][a-z0-9_]*`, at most 48 characters, default `"@articollab/core"`.
 - An append is one insert. A compaction upserts the checkpoint and deletes the document's entries in one transaction.
 - It takes a session advisory lock keyed by 64 bits of a SHA-256 of the table prefix and document, so a second store on any connection throws `CheckpointLockedError`, and so does a second store on the same connection. Await `close()` before reopening on another connection. If unlocking fails, close and discard the dedicated connection. The store leaves connection shutdown to its caller.
 
@@ -895,7 +895,7 @@ Messages are JSON objects. Each request has a non-negative integer `id`. Its rep
 
 ## React
 
-Import from `"articollab/react"`; it needs React 18 or later as a peer dependency. Every hook reads through `useSyncExternalStore`, so it also renders on the server.
+Import from `"@articollab/react"`; it needs React 18 or later as a peer dependency. Every hook reads through `useSyncExternalStore`, so it also renders on the server.
 
 | Hook | Returns | Re-renders when |
 | --- | --- | --- |
@@ -925,7 +925,7 @@ Import from `"articollab/react"`; it needs React 18 or later as a peer dependenc
 
 ## ProseMirror
 
-Import from `"articollab/prosemirror"`; it needs `prosemirror-model`, `prosemirror-state` and `prosemirror-view` as peer dependencies.
+Import from `"@articollab/prosemirror"`; it needs `prosemirror-model`, `prosemirror-state` and `prosemirror-view` as peer dependencies.
 
 | API | Purpose |
 | --- | --- |
@@ -972,7 +972,7 @@ Import from `"articollab/prosemirror"`; it needs `prosemirror-model`, `prosemirr
 
 ## Tiptap
 
-Import from `"articollab/tiptap"`; it needs `@tiptap/core` 3 as a peer dependency, with the ProseMirror packages above.
+Import from `"@articollab/tiptap"`; it needs `@tiptap/core` 3 as a peer dependency, with the ProseMirror packages above.
 
 | API | Purpose |
 | --- | --- |

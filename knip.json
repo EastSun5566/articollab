@@ -12,20 +12,6 @@
         "examples/shared/*.{ts,js}"
       ]
     },
-    "packages/articollab": {
-      "entry": [
-        "src/index.ts",
-        "src/react.ts",
-        "src/sync/index.ts",
-        "src/sync/node.ts",
-        "src/sync/postgres.ts",
-        "src/prosemirror/index.ts",
-        "src/tiptap/index.ts"
-      ],
-      "project": [
-        "src/**/*.ts"
-      ]
-    },
     "examples/file-tree": {
       "entry": [
         "page.js",
@@ -67,6 +53,59 @@
       ]
     },
     "examples/text-editor": {
+      "entry": [
+        "page.js",
+        "test/**/*.test.ts"
+      ],
+      "project": [
+        "*.{ts,js}",
+        "test/**/*.ts"
+      ]
+    },
+    "packages/core": {
+      "entry": [
+        "src/index.ts",
+        "src/adapter.ts"
+      ],
+      "project": [
+        "src/**/*.ts"
+      ]
+    },
+    "packages/sync": {
+      "entry": [
+        "src/index.ts",
+        "src/node.ts",
+        "src/postgres.ts"
+      ],
+      "project": [
+        "src/**/*.ts"
+      ]
+    },
+    "packages/react": {
+      "entry": [
+        "src/index.ts"
+      ],
+      "project": [
+        "src/**/*.ts"
+      ]
+    },
+    "packages/prosemirror": {
+      "entry": [
+        "src/index.ts"
+      ],
+      "project": [
+        "src/**/*.ts"
+      ]
+    },
+    "packages/tiptap": {
+      "entry": [
+        "src/index.ts"
+      ],
+      "project": [
+        "src/**/*.ts"
+      ]
+    },
+    "examples/tiptap-react": {
       "entry": [
         "page.js",
         "test/**/*.test.ts"

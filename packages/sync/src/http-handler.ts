@@ -6,12 +6,19 @@ import {
   type SchemaShape,
   type ServerCheckpoint,
   type ServerDocument,
-} from "../index.ts";
-import { isJsonObject, jsonEquals, validateJsonValue } from "../json.ts";
-import { integerOption } from "../options.ts";
-import { hasOpenClient, onClientClosed, readServerSequence } from "../runtime.ts";
-import { checkPayload, type PayloadSchema } from "../payload.ts";
-import type { JsonValue } from "../schema.ts";
+  type PayloadSchema,
+  type JsonValue,
+} from "@articollab/core";
+import {
+  isJsonObject,
+  jsonEquals,
+  validateJsonValue,
+  integerOption,
+  hasOpenClient,
+  onClientClosed,
+  readServerSequence,
+  checkPayload,
+} from "@articollab/core/adapter";
 import { WATERMARK_AHEAD, WATERMARK_AHEAD_MESSAGE } from "./errors.ts";
 import {
   acceptSocket,

@@ -5,7 +5,7 @@ import { describe, it, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import { Window } from "happy-dom";
 import { act } from "react";
-import { createServer } from "articollab";
+import { createServer } from "@articollab/core";
 import { mountTodos } from "../page.js";
 import { Todos } from "../schema.js";
 import { startTodoServer } from "../server.ts";
@@ -74,7 +74,7 @@ describe("React todo example", { timeout: 30_000 }, () => {
     t.after(() => host.close());
     const html = await (await fetch(host.url)).text();
     assert.equal(html, readFileSync(new URL("../index.html", import.meta.url), "utf8"));
-    for (const route of ["/react-todo/page.js", "/react-todo/app.js", "/react-todo/schema.js", "/shared/sync-ui.js", "/dist/react.js",
+    for (const route of ["/react-todo/page.js", "/react-todo/app.js", "/react-todo/schema.js", "/shared/sync-ui.js", "/dist/react/index.js",
       "/dist/sync/index.js", "/vendor/articulated/index.js"]) {
       const asset = await fetch(host.url + route);
       assert.equal(asset.status, 200, route);

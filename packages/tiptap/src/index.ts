@@ -1,18 +1,27 @@
 import { Extension, type CommandProps } from "@tiptap/core";
 import type { Mark } from "prosemirror-model";
 
-import type { ClientDocument, JsonValue, SchemaShape, UndoManager } from "../index.ts";
-import { remoteSelections, type RemoteSelectionsOptions } from "../prosemirror/cursors.ts";
-import type { TextMapping } from "../prosemirror/mapping.ts";
-import { redo, textSync, undo, type TextPath } from "../prosemirror/sync.ts";
+import type { ClientDocument, JsonValue, SchemaShape, UndoManager } from "@articollab/core";
+import {
+  redo, remoteSelections, textSync, undo, type RemoteSelectionsOptions, type TextMapping, type TextPath,
+} from "@articollab/prosemirror";
 
 export {
-  remoteSelections, setRemoteSelections, type RemoteSelection, type RemoteSelectionsOptions, type RemoteSelectionStatus,
-} from "../prosemirror/cursors.ts";
-export { basicMapping, type MarkMapping, type TextMapping } from "../prosemirror/mapping.ts";
-export {
-  isComposing, resolveSelection, selectionCursors, textToDoc, type CursorSelection, type TextPath,
-} from "../prosemirror/sync.ts";
+  basicMapping,
+  isComposing,
+  remoteSelections,
+  resolveSelection,
+  selectionCursors,
+  setRemoteSelections,
+  textToDoc,
+  type CursorSelection,
+  type MarkMapping,
+  type RemoteSelection,
+  type RemoteSelectionsOptions,
+  type RemoteSelectionStatus,
+  type TextMapping,
+  type TextPath,
+} from "@articollab/prosemirror";
 
 /** The nodes and marks of Tiptap's StarterKit. */
 export const starterKitMapping: TextMapping = Object.freeze({

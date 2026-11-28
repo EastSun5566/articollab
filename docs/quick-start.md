@@ -8,10 +8,10 @@ Use Node.js 24 or later and an ESM project (`"type": "module"`).
 
 ## Install and run
 
-Install from npm:
+The scoped packages are planned for Articollab 0.12. Install from npm once the beta is published:
 
 ```sh
-pnpm add articollab
+pnpm add @articollab/core@beta
 ```
 
 Save this example as `score.ts` and run `node score.ts`.
@@ -21,7 +21,7 @@ Save this example as `score.ts` and run `node score.ts`.
 import {
   createClient, createServer, defineDocument, value,
   type ClientBatch, type DocumentOperation,
-} from "articollab";
+} from "@articollab/core";
 
 const Score = defineDocument({ points: value(0) });
 type Batch = ClientBatch<DocumentOperation<typeof Score.definition>>;

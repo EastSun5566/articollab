@@ -1,12 +1,14 @@
 import { useRef, useSyncExternalStore } from "react";
 
 import type {
+  BlockShape,
   ClientDocument,
   CounterMapSchema,
   CounterSchema,
   DocumentState,
   JsonValue,
   ListSchema,
+  MarkShape,
   MapSchema,
   SchemaShape,
   TextBlock,
@@ -14,9 +16,8 @@ import type {
   TextSchema,
   UndoManager,
   ValueSchema,
-} from "./index.ts";
-import type { BlockShape, MarkShape } from "./schema.ts";
-import type { PresenceSyncClient, SyncClient, SyncPushState, SyncStatus } from "./sync/index.ts";
+} from "@articollab/core";
+import type { PresenceSyncClient, SyncClient, SyncPushState, SyncStatus } from "@articollab/sync";
 
 /** What `useCollection()` returns for a collection schema. */
 export type CollectionSnapshot<D> =
@@ -114,8 +115,7 @@ function shared<V extends Source<unknown>>(owner: object, key: string, create: (
 
 /** A document of any schema, read only through paths its own schema has. */
 function wide<S extends SchemaShape>(doc: ClientDocument<S>): ClientDocument<SchemaShape> {
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Paths and values are checked against the document's own state.
-  return doc as unknown as ClientDocument<SchemaShape>;
+  return doc;
 }
 
 function useSource<T>(source: Source<T>): T {

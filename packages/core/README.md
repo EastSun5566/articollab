@@ -1,13 +1,13 @@
-# articollab
+# @articollab/core
 
 Articollab is a TypeScript library for collaborative state. Clients show edits immediately. The server orders commits and decides their effect.
 
 ## Install
 
-Use Node.js 24 or later and an ESM project (`"type": "module"`).
+The scoped packages start with Articollab 0.12. Use Node.js 24 or later and an ESM project (`"type": "module"`).
 
 ```sh
-pnpm add articollab
+pnpm add @articollab/core@beta
 ```
 
 ## Quick start
@@ -15,7 +15,7 @@ pnpm add articollab
 Save this example as `score.ts` and run `node score.ts`.
 
 ```ts
-import { createClient, createServer, defineDocument, value } from "articollab";
+import { createClient, createServer, defineDocument, value } from "@articollab/core";
 
 const Score = defineDocument({ points: value(0) });
 const server = createServer(Score);

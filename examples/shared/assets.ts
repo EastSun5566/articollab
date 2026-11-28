@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 /** Serves fixed routes plus the built package and its dependencies; never a path from the request. */
 export function createBrowserAssetHandler(entries: ReadonlyMap<string, { file: string; type: string }>) {
-  const entrypoint = import.meta.resolve("articollab");
+  const entrypoint = import.meta.resolve("@articollab/core");
   const require = createRequire(entrypoint);
   const articulatedPackage = require.resolve("articulated/package.json");
   const sparsePackage = createRequire(articulatedPackage).resolve("sparse-array-rled/package.json");
@@ -27,10 +27,13 @@ export function createBrowserAssetHandler(entries: ReadonlyMap<string, { file: s
   }
 
   try {
-    addModules(dirname(fileURLToPath(entrypoint)), "/dist");
+    for (const name of ["core", "sync", "react", "prosemirror", "tiptap"]) {
+      const entry = import.meta.resolve(`@articollab/${name}`);
+      addModules(dirname(fileURLToPath(entry)), `/dist/${name}`);
+    }
     addModules(join(dirname(articulatedPackage), "build/esm"), "/vendor/articulated", true);
     addModules(join(dirname(sparsePackage), "build/esm"), "/vendor/sparse-array-rled", true);
-    for (const route of [...entries.keys(), "/dist/index.js", "/vendor/articulated/index.js", "/vendor/sparse-array-rled/index.js"]) {
+    for (const route of [...entries.keys(), "/dist/core/index.js", "/vendor/articulated/index.js", "/vendor/sparse-array-rled/index.js"]) {
       const asset = assets.get(route);
       if (asset === undefined) throw new Error("Missing entrypoint: " + route);
       readFileSync(asset.file);

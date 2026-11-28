@@ -2,18 +2,18 @@ import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
 import { Window } from "happy-dom";
 
-import { createClient, createServer, createUndoManager, type ClientBatch, type DocumentOperation, type UndoManager } from "../packages/articollab/src/index.ts";
+import { createClient, createServer, createUndoManager, type ClientBatch, type DocumentOperation, type UndoManager } from "@articollab/core";
 
 // A DOM for Tiptap's editor view, which reads it when it is first imported.
 const window = new Window();
 Object.assign(globalThis, { window, document: window.document, KeyboardEvent: window.KeyboardEvent });
 const { Editor } = await import("@tiptap/core");
 const { StarterKit } = await import("@tiptap/starter-kit");
-const { ArticollabText, selectionCursors, setRemoteSelections, starterKitMapping, textToDoc } = await import("../packages/articollab/src/tiptap/index.ts");
-const { TextShape } = await import("../packages/articollab/src/prosemirror/mapping.ts");
+const { ArticollabText, selectionCursors, setRemoteSelections, starterKitMapping, textToDoc } = await import("@articollab/tiptap");
+const { TextShape } = await import("../packages/prosemirror/dist/mapping.js");
 
 /** A note whose Text also has StarterKit's strike and underline marks. */
-const { defineDocument, text } = await import("../packages/articollab/src/index.ts");
+const { defineDocument, text } = await import("@articollab/core");
 const TiptapNote = defineDocument({
   body: text({
     marks: { bold: { expand: "after" }, italic: { expand: "after" }, strike: { expand: "after" }, underline: { expand: "after" },
@@ -57,8 +57,9 @@ function network() {
 
 /** Presses a key in an editor, as the browser would. */
 function press(editor: InstanceType<typeof Editor>, key: string) {
+  const usesCommand = /Mac|iP(hone|[oa]d)/.test(navigator.platform);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- happy-dom implements the DOM's KeyboardEvent.
-  editor.view.dom.dispatchEvent(new window.KeyboardEvent("keydown", { key, ctrlKey: true, bubbles: true }) as unknown as KeyboardEvent);
+  editor.view.dom.dispatchEvent(new window.KeyboardEvent("keydown", { key, ctrlKey: !usesCommand, metaKey: usesCommand, bubbles: true }) as unknown as KeyboardEvent);
 }
 const json = (editor: InstanceType<typeof Editor>) => JSON.stringify(editor.getJSON());
 const blocks = (doc: { state: { body: { blocks(): readonly { attributes: object }[] } } }) => doc.state.body.blocks().map(({ attributes }) => attributes);

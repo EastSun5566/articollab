@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
@@ -11,7 +11,8 @@ import { promisify } from "node:util";
 const execute = promisify(execFile);
 const require = createRequire(import.meta.url);
 const root = fileURLToPath(new URL("../../", import.meta.url));
-const library = join(root, "packages/articollab");
+const packages = ["core", "sync", "react", "prosemirror", "tiptap"] as const;
+type Package = typeof packages[number];
 const env = { ...process.env };
 delete env.NODE_PATH;
 delete env.NODE_OPTIONS;
@@ -51,17 +52,17 @@ import {
   createClient, createServer, createUndoManager, defineDocument, list, map, text, value, PayloadValidationError,
   decodeClientBatch, decodeServerCommit, decodeClientCheckpoint, decodeServerCheckpoint, decodeCursor, counter, counterMap,
   CollectionConflictError,
-} from "articollab";
+} from "@articollab/core";
 import {
   CheckpointLockedError, connectSync, createHttpTransport, createSyncHandler, createWebSocketTransport, openIndexedDbStore, openServer, SyncRequestError,
-} from "articollab/sync";
-import { openFileServerStore, openFileStore, CheckpointLockedError as NodeLockedError } from "articollab/sync/node";
-import { openPostgresServerStore, CheckpointLockedError as PostgresLockedError } from "articollab/sync/postgres";
-import { useCollection, useDocument } from "articollab/react";
+} from "@articollab/sync";
+import { openFileServerStore, openFileStore, CheckpointLockedError as NodeLockedError } from "@articollab/sync/node";
+import { openPostgresServerStore, CheckpointLockedError as PostgresLockedError } from "@articollab/sync/postgres";
+import { useCollection, useDocument } from "@articollab/react";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
-import { basicMapping, selectionCursors, textSync, textToDoc } from "articollab/prosemirror";
-import { ArticollabText, starterKitMapping } from "articollab/tiptap";
+import { basicMapping, selectionCursors, textSync, textToDoc } from "@articollab/prosemirror";
+import { ArticollabText, starterKitMapping } from "@articollab/tiptap";
 import { getSchema } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
 import { Schema } from "prosemirror-model";
@@ -507,19 +508,19 @@ import {
   type CreateServerOptions, type ClientBatch, type ServerCommit, type ServerClientSession, type DiscardEvent, type TransformEvent,
   createUndoManager, type UndoManager, type UndoManagerOptions, type BatchOutcome, type TrackedChange,
   PayloadValidationError, type StandardSchemaV1, type PayloadOf, type ServerLogEntry,
-} from "articollab";
+} from "@articollab/core";
 import {
   connectSync, createSyncHandler, type SyncClient, type SyncHandler, type SyncPushState, type SyncStatus,
   type PresenceSyncClient, type SyncPresence, type SyncPresenceOptions, type SyncHandlerPresenceOptions,
   type SyncSubscription, type SyncTransport, type CheckpointStore, type ConnectSyncOptions, openIndexedDbStore,
   type IndexedDbCheckpointStore,
-} from "articollab/sync";
-import { openFileStore, openFileServerStore, type FileStoreOptions, type ServerStore } from "articollab/sync/node";
-import { openPostgresServerStore, type PostgresClient } from "articollab/sync/postgres";
-import { openServer, persistServer, type PersistedServer, type ServerPersistence } from "articollab/sync";
-import { useCollection, useTextDelta, useUndoState, type UndoState } from "articollab/react";
-import { textSync, type CursorSelection, type TextMapping, type TextPath as EditorTextPath } from "articollab/prosemirror";
-import { ArticollabText, starterKitMapping, type ArticollabTextOptions } from "articollab/tiptap";
+} from "@articollab/sync";
+import { openFileStore, openFileServerStore, type FileStoreOptions, type ServerStore } from "@articollab/sync/node";
+import { openPostgresServerStore, type PostgresClient } from "@articollab/sync/postgres";
+import { openServer, persistServer, type PersistedServer, type ServerPersistence } from "@articollab/sync";
+import { useCollection, useTextDelta, useUndoState, type UndoState } from "@articollab/react";
+import { textSync, type CursorSelection, type TextMapping, type TextPath as EditorTextPath } from "@articollab/prosemirror";
+import { ArticollabText, starterKitMapping, type ArticollabTextOptions } from "@articollab/tiptap";
 import type { Editor } from "@tiptap/core";
 type CollectionItems = Expect<Equal<ReturnType<typeof useCollection<Shape, "items">>, readonly string[]>>;
 type CollectionCount = Expect<Equal<ReturnType<typeof useCollection<Shape, "count">>, number>>;
@@ -747,7 +748,7 @@ type BunchCounters = Expect<Equal<typeof checkpoint.lastBunchSeqs, Readonly<{ it
 
 const Tally = defineDocument({ likes: counter(3), votes: counterMap() });
 type TallyShape = typeof Tally.definition;
-declare const tally: import("articollab").ClientDocument<TallyShape>;
+declare const tally: import("@articollab/core").ClientDocument<TallyShape>;
 type TallyLikes = Expect<Equal<typeof tally.state.likes, Counter>>;
 type TallyVotes = Expect<Equal<typeof tally.state.votes, CounterMap>>;
 type TallyValue = Expect<Equal<typeof tally.state.likes.value, number>>;
@@ -763,7 +764,7 @@ tally.state.votes.add("card", "1");
 const Settings = defineDocument({ fields: map<{ title: string }>(), count: value(0) });
 type SettingsShape = typeof Settings.definition;
 type SettingsOperation = DocumentOperation<SettingsShape>;
-declare const settings: import("articollab").ClientDocument<SettingsShape>;
+declare const settings: import("@articollab/core").ClientDocument<SettingsShape>;
 type SettingsFields = Expect<Equal<typeof settings.state.fields, MapCollection<{ title: string }>>>;
 type MapGet = Expect<Equal<ReturnType<typeof settings.state.fields.get>, { title: string } | undefined>>;
 type MapDelete = Expect<Equal<ReturnType<typeof settings.state.fields.delete>, boolean>>;
@@ -857,120 +858,274 @@ const undone: boolean = tiptap.commands.undo();
 void ArticollabText.configure({ document: createClient(Board, { clientId: "t", onBatch() {} }), path: 1 });
 `;
 
+const editorFixture = String.raw`
+import assert from "node:assert/strict";
+import { Window } from "happy-dom";
+import { createClient, createServer, createUndoManager, defineDocument, text } from "@articollab/core";
+
+const window = new Window();
+Object.assign(globalThis, { window, document: window.document, KeyboardEvent: window.KeyboardEvent });
+const { Editor, getSchema } = await import("@tiptap/core");
+const { StarterKit } = await import("@tiptap/starter-kit");
+const { EditorState } = await import("prosemirror-state");
+const { EditorView } = await import("prosemirror-view");
+const { textSync, textToDoc } = await import("@articollab/prosemirror");
+const tiptap = await import("@articollab/tiptap");
+assert.equal(tiptap.textToDoc, textToDoc, "Tiptap reuses the installed ProseMirror package");
+const Board = defineDocument({ body: text({ marks: { bold: { expand: "after" } }, blocks: { code: {} } }) });
+const server = createServer(Board);
+const outgoing = [];
+const writer = () => createClient(Board, { clientId: server.openClient(), onBatch: (batch) => outgoing.push(batch) });
+const left = writer();
+const right = writer();
+const history = createUndoManager(left, { captureTimeout: 0 });
+const kit = StarterKit.configure({ undoRedo: false, trailingNode: false });
+const schema = getSchema([kit]);
+const editor = new Editor({ extensions: [kit, tiptap.ArticollabText.configure({ document: left, path: "body", history })] });
+const view = new EditorView(window.document.createElement("div"), {
+  state: EditorState.create({ schema, plugins: [textSync(right, "body", { mapping: tiptap.starterKitMapping })] }),
+});
+function sync() {
+  for (const batch of outgoing.splice(0)) {
+    const { commit } = server.receive(batch);
+    left.receive(commit);
+    right.receive(commit);
+  }
+  assert.equal(outgoing.length, 0, "a delivered change does not produce a second batch");
+  assert.deepEqual(editor.getJSON(), view.state.doc.toJSON());
+}
+try {
+  editor.commands.insertContent("Bold");
+  editor.commands.setTextSelection({ from: 1, to: 5 });
+  editor.commands.toggleBold();
+  editor.commands.setTextSelection(5);
+  editor.commands.setHardBreak();
+  editor.commands.insertContent("next");
+  editor.commands.toggleCodeBlock({ language: "js" });
+  sync();
+  const delta = JSON.parse(JSON.stringify(right.state.body.toDelta()));
+  assert.deepEqual(delta[0], { insert: "Bold\n", attributes: { bold: true } });
+  assert.equal(right.state.body.toString(), "Bold\nnext");
+  assert.equal(view.state.doc.lastChild.attrs.language, "js");
+  view.dispatch(view.state.tr.insertText("!", view.state.doc.content.size - 1));
+  sync();
+  assert.equal(left.state.body.toString(), "Bold\nnext!");
+  editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+  editor.commands.insertContent("?");
+  sync();
+  assert.equal(editor.commands.undo(), true);
+  sync();
+  assert.equal(right.state.body.toString(), "Bold\nnext!");
+} finally {
+  view.destroy();
+  editor.destroy();
+  history.destroy();
+  await window.happyDOM.close();
+}
+`;
+
+const legacyFixture = `
+import { writeFileSync } from "node:fs";
+import { createClient, createServer, defineDocument, list, text, value } from "articollab";
+
+const Board = defineDocument({ count: value(0), items: list(), body: text() });
+const server = createServer(Board);
+const writer = createClient(Board, {
+  clientId: server.openClient(),
+  onBatch(batch) { if (batch.seq <= 2) writer.receive(server.receive(batch).commit); },
+});
+writer.transact(() => {
+  writer.state.items.push("old");
+  writer.state.items.push("keep");
+  writer.state.body.insert(0, "A😀B");
+});
+writer.transact(() => {
+  writer.state.items.delete(0);
+  writer.state.body.delete(1, 1);
+});
+writer.transact(() => {
+  writer.state.count.value = 7;
+  writer.state.items.push("pending");
+  writer.state.body.insert(1, "🌿");
+});
+writeFileSync("legacy.json", JSON.stringify({ server: server.checkpoint(), client: writer.checkpoint() }));
+`;
+
+const restoreLegacyFixture = `
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createClient, createServer, decodeClientCheckpoint, decodeServerCheckpoint, defineDocument, list, text, value } from "@articollab/core";
+
+const Board = defineDocument({ count: value(0), items: list(), body: text() });
+const saved = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const checkpoint = decodeClientCheckpoint(Board, saved.client);
+const server = createServer(Board, { checkpoint: decodeServerCheckpoint(Board, saved.server) });
+const doc = createClient(Board, {
+  clientId: checkpoint.clientId, checkpoint,
+  onBatch(batch) { doc.receive(server.receive(batch).commit); },
+});
+assert.deepEqual(doc.checkpoint(), saved.client);
+assert.deepEqual(server.checkpoint(), saved.server);
+assert.deepEqual([...doc.state.body], ["A", "🌿", "B"]);
+const original = checkpoint.pendingBatches[0];
+const commit = server.receive(original).commit;
+assert.equal(server.receive(original).replayed, true);
+doc.receive(commit);
+doc.state.body.insert(3, "!");
+assert.equal(doc.state.body.toString(), "A🌿B!");
+assert.deepEqual(doc.state.items.toArray(), ["keep", "pending"]);
+assert.equal(doc.checkpoint().pendingBatches.length, 0);
+assert.equal(doc.checkpoint().snapshot.serverSeq, 4);
+assert.deepEqual(doc.checkpoint().snapshot, server.snapshot());
+`;
+
 describe("installed package consumer", { timeout: 180_000 }, () => {
+  const packed = new Map<string, { filename: string; files: string[] }>();
+  const versions: Record<string, string> = {};
+  let directory: string;
   let consumer: string;
-  let packed: { filename: string; files: { path: string }[] };
+  let packageManager: string;
 
   after(async () => {
-    if (consumer) await rm(consumer, { recursive: true, force: true });
+    if (directory) await rm(directory, { recursive: true, force: true });
   });
+
+  async function install(name: string, dependencies: Record<string, string>): Promise<string> {
+    const cwd = join(directory, name);
+    await mkdir(cwd);
+    await writeFile(join(cwd, "package.json"), JSON.stringify({ name, private: true, type: "module", packageManager, dependencies }));
+    // Select the packed artifacts for transitive workspace dependencies without using the checkout or npm.
+    const overrides = [...packed].map(([pkg, { filename }]) =>
+      `  ${JSON.stringify(pkg)}: ${JSON.stringify(`file:${filename}`)}`).join("\n");
+    const releaseAgeException = name === "legacy" ? 'minimumReleaseAgeExclude:\n  - "articollab@0.11.0"\n' : "";
+    await writeFile(join(cwd, "pnpm-workspace.yaml"),
+      `strictPeerDependencies: true\noverrides:\n${overrides}\n${releaseAgeException}`);
+    await pnpm(["install", "--ignore-scripts", "--no-frozen-lockfile"], cwd, 90_000);
+    return cwd;
+  }
 
   before(async () => {
-    consumer = await mkdtemp(join(tmpdir(), "articollab-consumer-"));
+    directory = await mkdtemp(join(tmpdir(), "articollab-consumer-"));
+    const workspace = await json(join(root, "package.json"));
+    assert.equal(typeof workspace.packageManager, "string");
+    packageManager = String(workspace.packageManager);
     await pnpm(["build"], root);
-    const result = await pnpm(["pack", "--json", "--pack-destination", consumer], library);
-    const pack = record(JSON.parse(result.stdout));
-    assert.ok(typeof pack.filename === "string" && Array.isArray(pack.files));
-    packed = { filename: pack.filename, files: pack.files.map((entry: unknown) => {
-      const file = record(entry);
-      assert.ok(typeof file.path === "string");
-      return { path: file.path };
-    }) };
-    const typescript = await json(require.resolve("typescript/package.json"));
-    const nodeTypes = await json(require.resolve("@types/node/package.json"));
-    const react = await json(require.resolve("react/package.json"));
-    const reactDom = await json(require.resolve("react-dom/package.json"));
-    const reactTypes = await json(require.resolve("@types/react/package.json"));
-    // The ProseMirror and Tiptap packages do not export package.json: read it next to their dist folder.
-    const editorPackages: Record<string, string> = {};
-    // Each package's entry is in dist/, or dist/state/ for @tiptap/pm, which has only subpaths.
-    for (const [name, entry] of [["prosemirror-model", ".."], ["prosemirror-state", ".."], ["prosemirror-view", ".."],
+    for (const name of packages) {
+      const result = await pnpm(["pack", "--json", "--pack-destination", directory], join(root, "packages", name));
+      const pack = record(JSON.parse(result.stdout));
+      assert.ok(typeof pack.filename === "string" && Array.isArray(pack.files));
+      const files = pack.files.map((entry: unknown) => {
+        const { path } = record(entry);
+        assert.equal(typeof path, "string");
+        return String(path);
+      });
+      packed.set(`@articollab/${name}`, { filename: join(directory, basename(pack.filename)), files });
+    }
+    for (const name of ["typescript", "@types/node", "react", "react-dom", "@types/react", "happy-dom"]) {
+      const { version } = await json(require.resolve(name + "/package.json"));
+      assert.equal(typeof version, "string");
+      versions[name] = String(version);
+    }
+    // Editor dependencies expose their entrypoints, but not their manifests.
+    for (const [name, parent] of [["prosemirror-model", ".."], ["prosemirror-state", ".."], ["prosemirror-view", ".."],
       ["@tiptap/core", ".."], ["@tiptap/starter-kit", ".."], ["@tiptap/pm/state", "../.."]] as const) {
-      const { version, name: own } = await json(join(dirname(require.resolve(name)), entry, "package.json"));
-      assert.ok(typeof version === "string" && typeof own === "string");
-      editorPackages[own] = version;
+      const { version, name: pkg } = await json(join(dirname(require.resolve(name)), parent, "package.json"));
+      assert.ok(typeof version === "string" && typeof pkg === "string");
+      versions[pkg] = version;
     }
-    const { packageManager } = await json(join(root, "package.json"));
-    assert.ok(typeof typescript.version === "string" && typeof nodeTypes.version === "string");
-    assert.ok(typeof packageManager === "string");
-    await writeFile(join(consumer, "package.json"), JSON.stringify({
-      name: "articollab-package-consumer", private: true, type: "module", packageManager,
-      dependencies: { articollab: `file:./${basename(packed.filename)}` },
-      devDependencies: {
-        typescript: typescript.version, "@types/node": nodeTypes.version,
-        react: react.version, "react-dom": reactDom.version, "@types/react": reactTypes.version, ...editorPackages,
-      },
-    }));
-    await pnpm(["install", "--ignore-scripts", "--ignore-workspace", "--no-frozen-lockfile"], consumer, 90_000);
+    const all = Object.fromEntries([...packed].map(([name, { filename }]) => [name, `file:${filename}`]));
+    consumer = await install("all-packages", { ...versions, ...all });
   });
 
-  it("packs only production files and imports the installed ESM entrypoint", async () => {
-    const paths = packed.files.map(({ path }) => path);
-    for (const required of ["package.json", "README.md", "LICENSE"]) assert.ok(paths.includes(required), required);
-    for (const path of paths) {
-      assert.ok(["package.json", "README.md", "LICENSE"].includes(path) ||
-        /^dist\/.*\.(js|js\.map|d\.ts|d\.ts\.map)$/.test(path), path);
-      assert.doesNotMatch(path, /(^|\/)(src|test|tests|examples|node_modules)\//);
-    }
-    const original = await json(join(library, "package.json"));
-    assert.ok(typeof original.version === "string");
-    const installedRoot = join(consumer, "node_modules/articollab");
-    const installed = await json(join(installedRoot, "package.json"));
-    assert.deepEqual(await readFile(join(installedRoot, "README.md")), await readFile(join(library, "README.md")));
-    assert.deepEqual(await readFile(join(installedRoot, "LICENSE")), await readFile(join(root, "LICENSE")));
-    for (const path of ["dist/vendor/hamt.js", "dist/vendor/hamt.d.ts"]) {
-      assert.ok(paths.includes(path), path);
-    }
-    const vendor = await readFile(join(installedRoot, "dist/vendor/hamt.js"), "utf8");
-    const source = await readFile(join(library, "src/vendor/hamt.ts"), "utf8");
-    const notice = source.match(/^\/\*![\s\S]*?\*\//)?.[0];
-    assert.ok(notice !== undefined);
-    assert.ok(vendor.includes(notice), "The complete vendor notice must survive packing");
-    assert.match(notice, /Copyright \(C\) 2016 Matt Bierner/);
-    assert.match(notice, /b8845c7343fdde3966f875d732248fec597cf538/);
-    assert.equal(installed.name, "articollab");
-    assert.equal(installed.version, original.version);
-    assert.equal(installed.private, false);
-    assert.deepEqual(installed.repository, {
-      type: "git", url: "git+https://github.com/EastSun5566/articollab.git",
-    });
-    assert.equal(installed.homepage, "https://eastsun5566.github.io/articollab/");
-    assert.deepEqual(installed.bugs, {
-      url: "https://github.com/EastSun5566/articollab/issues",
-    });
-    assert.deepEqual(installed.keywords, [
-      "collaboration", "realtime", "sync", "local-first", "server-reconciliation",
-    ]);
-    assert.deepEqual(installed.author, {
-      name: "EastSun5566", email: "hi@eastsun.me", url: "https://github.com/EastSun5566",
-    });
-    assert.deepEqual(installed.publishConfig, {
-      registry: "https://registry.npmjs.org/", access: "public", tag: "beta",
-    });
-    assert.deepEqual(installed.dependencies, { articulated: "^1.4.0" });
-    assert.deepEqual(installed.exports, original.exports);
-    for (const subpath of [".", "./sync", "./sync/node", "./sync/postgres", "./react"]) {
-      const entry = record(record(installed.exports)[subpath]);
-      for (const path of [entry.import, entry.types]) {
-        assert.ok(typeof path === "string");
-        assert.ok(paths.includes(path.replace(/^\.\//, "")), path);
-        await readFile(join(installedRoot, path));
+  it("packs the five production packages with matching manifests, ESM and declarations", async () => {
+    const core = await json(join(root, "packages/core/package.json"));
+    for (const [name, { files }] of packed) {
+      for (const required of ["package.json", "README.md", "LICENSE"]) assert.ok(files.includes(required), `${name}: ${required}`);
+      for (const file of files) {
+        assert.ok(["package.json", "README.md", "LICENSE"].includes(file) ||
+          /^dist\/.*\.(js|js\.map|d\.ts|d\.ts\.map)$/.test(file), file);
+        assert.doesNotMatch(file, /(^|\/)(src|test|tests|examples|node_modules)\//);
       }
+      const library = join(root, "packages", name.split("/")[1]!);
+      const installedRoot = join(consumer, "node_modules", name);
+      const original = await json(join(library, "package.json"));
+      const installed = await json(join(installedRoot, "package.json"));
+      assert.deepEqual(await readFile(join(installedRoot, "README.md")), await readFile(join(library, "README.md")));
+      assert.deepEqual(await readFile(join(installedRoot, "LICENSE")), await readFile(join(root, "LICENSE")));
+      assert.equal(installed.name, name);
+      assert.equal(installed.version, core.version);
+      assert.equal(installed.private, false);
+      for (const field of ["repository", "homepage", "bugs", "keywords", "author", "publishConfig", "peerDependencies", "exports"]) {
+        assert.deepEqual(installed[field], original[field], `${name}: ${field}`);
+      }
+      const dependencies = Object.fromEntries(Object.entries(record(original.dependencies)).map(([dependency, spec]) =>
+        [dependency, spec === "workspace:*" ? core.version : spec]));
+      assert.deepEqual(installed.dependencies, dependencies);
+      for (const entry of Object.values(record(installed.exports))) {
+        for (const file of [record(entry).import, record(entry).types]) {
+          assert.ok(typeof file === "string" && files.includes(file.replace(/^\.\//, "")), String(file));
+          await readFile(join(installedRoot, file));
+        }
+      }
+      const result = await run(process.execPath, ["--input-type=module", "-e",
+        "await import(process.argv[1]); console.log(import.meta.resolve(process.argv[1]));", name], consumer);
+      assert.equal(result.stderr, "");
+      const resolved = await realpath(fileURLToPath(result.stdout.trim()));
+      assert.equal(resolved, await realpath(join(installedRoot, "dist/index.js")));
+      const location = relative(await realpath(consumer), resolved);
+      assert.ok(!location.startsWith(`..${sep}`) && location !== "..", resolved);
     }
-    const result = await run(process.execPath, ["--input-type=module", "-e",
-      'await import("articollab"); console.log(import.meta.resolve("articollab"));'], consumer);
-    const resolved = await realpath(fileURLToPath(result.stdout.trim()));
-    assert.equal(resolved, await realpath(join(installedRoot, "dist/index.js")));
-    const location = relative(await realpath(consumer), resolved);
-    assert.ok(!location.startsWith(`..${sep}`) && location !== "..", resolved);
-    assert.equal(result.stderr, "");
+    assert.deepEqual(core.dependencies, { articulated: "^1.4.0" });
+    assert.ok(packed.get("@articollab/core")?.files.includes("dist/vendor/hamt.d.ts"));
+    const source = await readFile(join(root, "packages/core/src/vendor/hamt.ts"), "utf8");
+    const notice = source.match(/^\/\*![\s\S]*?\*\//)?.[0];
+    assert.ok(notice !== undefined && notice.includes("b8845c7343fdde3966f875d732248fec597cf538"));
+    const vendor = await readFile(join(consumer, "node_modules/@articollab/core/dist/vendor/hamt.js"), "utf8");
+    assert.ok(vendor.includes(notice), "The complete vendor notice must survive packing");
   });
 
-  it("synchronizes mixed edits and restores JSON checkpoints through the installed runtime", async () => {
-    await writeFile(join(consumer, "runtime.mjs"), runtimeFixture);
-    const result = await run(process.execPath, ["--unhandled-rejections=strict", "runtime.mjs"], consumer);
-    assert.equal(result.stdout, "");
-    assert.equal(result.stderr, "");
+  const pm = ["prosemirror-model", "prosemirror-state", "prosemirror-view"];
+  for (const [name, expected, peers] of [
+    ["core", ["core"], []],
+    ["sync", ["core", "sync"], []],
+    ["react", ["core", "react", "sync"], ["react", "@types/react"]],
+    ["prosemirror", ["core", "prosemirror"], pm],
+    ["tiptap", ["core", "prosemirror", "tiptap"], ["@tiptap/core", "@tiptap/pm", ...pm]],
+  ] as const satisfies readonly (readonly [Package, readonly Package[], readonly string[]])[]) {
+    it(`installs ${name} and only its declared package graph`, async () => {
+      const pkg = `@articollab/${name}`;
+      const tarball = packed.get(pkg);
+      assert.ok(tarball !== undefined);
+      const peerDependencies = Object.fromEntries(peers.map((peer) => [peer, versions[peer]!]));
+      const cwd = await install(`${name}-only`, { [pkg]: `file:${tarball.filename}`, ...peerDependencies });
+      const result = await run(process.execPath, ["--input-type=module", "-e", "await import(process.argv[1]);", pkg], cwd);
+      assert.equal(result.stderr, "");
+      const names = await readdir(join(cwd, "node_modules/.pnpm"));
+      for (const sibling of packages) {
+        assert.equal(names.some((entry) => entry.startsWith(`@articollab+${sibling}@`)),
+          expected.some((expectedPackage) => expectedPackage === sibling), sibling);
+      }
+      if (name === "core" || name === "sync") {
+        assert.ok(names.every((entry) => !/^(react|prosemirror-\w+|@tiptap\+\w+)@/.test(entry)));
+      }
+    });
+  }
+
+  it("synchronizes mixed edits and editors using the installed packages", async () => {
+    for (const [file, fixture] of [["runtime.mjs", runtimeFixture], ["editors.mjs", editorFixture]] as const) {
+      await writeFile(join(consumer, file), fixture);
+      const result = await run(process.execPath, ["--unhandled-rejections=strict", file], consumer);
+      assert.equal(result.stdout, "");
+      assert.equal(result.stderr, "");
+    }
+  });
+
+  it("restores checkpoints from the published 0.11.0 package", async () => {
+    const legacy = await install("legacy", { articollab: "0.11.0" });
+    await writeFile(join(legacy, "save.mjs"), legacyFixture);
+    await run(process.execPath, ["--unhandled-rejections=strict", "save.mjs"], legacy);
+    await writeFile(join(consumer, "restore.mjs"), restoreLegacyFixture);
+    await run(process.execPath, ["--unhandled-rejections=strict", "restore.mjs", join(legacy, "legacy.json")], consumer);
   });
 
   it("preserves public schema types and rejects invalid inputs through installed declarations", async () => {

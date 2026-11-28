@@ -1,0 +1,63 @@
+{
+  "name": "@articollab/react",
+  "version": "0.11.0",
+  "private": false,
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public",
+    "tag": "beta"
+  },
+  "description": "React hooks for Articollab documents and sync clients.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/EastSun5566/articollab.git",
+    "directory": "packages/react"
+  },
+  "homepage": "https://eastsun5566.github.io/articollab/",
+  "bugs": {
+    "url": "https://github.com/EastSun5566/articollab/issues"
+  },
+  "keywords": [
+    "collaboration",
+    "realtime",
+    "sync",
+    "local-first",
+    "server-reconciliation"
+  ],
+  "author": {
+    "name": "EastSun5566",
+    "email": "hi@eastsun.me",
+    "url": "https://github.com/EastSun5566"
+  },
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@articollab/core": "workspace:*",
+    "@articollab/sync": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": ">=18"
+  },
+  "devDependencies": {
+    "react": "^19.3.1",
+    "@types/react": "^19.3.3"
+  }
+}

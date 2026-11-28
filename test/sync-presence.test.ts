@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 
-import { createServer, defineDocument, list, PayloadValidationError, type StandardSchemaV1 } from "../packages/articollab/src/index.ts";
+import { createServer, defineDocument, list, PayloadValidationError, type StandardSchemaV1 } from "@articollab/core";
 import {
   connectSync, createHttpTransport, createSyncHandler,
   type PresenceSyncClient, type SyncHandlerOptions,
-} from "../packages/articollab/src/sync/index.ts";
-import { onClientClosed } from "../packages/articollab/src/runtime.ts";
+} from "@articollab/sync";
+import { onClientClosed } from "@articollab/core/adapter";
 
 const Board = defineDocument({ items: list<string>() });
 type Shape = typeof Board.definition;

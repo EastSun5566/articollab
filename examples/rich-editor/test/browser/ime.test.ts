@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { chromium } from "playwright";
-import { createServer } from "articollab";
+import { createServer } from "@articollab/core";
 import { keepSafeLinks, Note } from "../../schema.js";
 import { startRichEditorServer } from "../../server.ts";
 

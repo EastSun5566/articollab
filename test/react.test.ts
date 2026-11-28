@@ -7,11 +7,11 @@ import { createRoot } from "react-dom/client";
 import {
   counter, counterMap, createClient, createServer, createUndoManager, defineDocument, list, map, text, value,
   type ClientBatch, type ClientDocument, type DocumentOperation,
-} from "../packages/articollab/src/index.ts";
+} from "@articollab/core";
 import {
   shallowEqual, useCollection, useDocument, usePeers, useSyncStatus, useTextBlocks, useTextDelta, useUndoState,
-} from "../packages/articollab/src/react.ts";
-import type { PresenceSyncClient, SyncClient, SyncPushState, SyncStatus } from "../packages/articollab/src/sync/index.ts";
+} from "@articollab/react";
+import type { PresenceSyncClient, SyncClient, SyncPushState, SyncStatus } from "@articollab/sync";
 
 // A DOM for react-dom, and the flag that lets act() flush updates.
 const window = new Window();

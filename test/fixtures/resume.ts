@@ -15,7 +15,7 @@ import {
   type DocumentOperation,
   type ServerCommit,
   type ServerDocument,
-} from "../../packages/articollab/src/index.ts";
+} from "@articollab/core";
 
 export const Board = defineDocument({
   count: value(0),

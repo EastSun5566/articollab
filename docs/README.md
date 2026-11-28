@@ -2,6 +2,8 @@
 
 Build collaborative state in TypeScript. Each client shows its own edits at once, and the server decides the final order and result.
 
+The scoped packages in this guide are planned to start with 0.12.0-beta.0. For the published 0.11 API, see the [0.11 documentation](https://github.com/EastSun5566/articollab/tree/v0.11.0/docs).
+
 ## When to use it
 
 Use Articollab when the server must be able to accept, change or reject edits. For example, a task board can show a card move immediately while the server checks whether the move is allowed.

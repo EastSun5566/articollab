@@ -120,7 +120,7 @@ export function editorEdits(mirror, transaction) {
 
 /** Each event uses one pre-event coordinate space, in descending element order.
  * @param {TextMirror} mirror
- * @param {import("articollab").TextChangeEvent} event
+ * @param {import("@articollab/core").TextChangeEvent} event
  */
 export function textEdits(mirror, event) {
   if (mirror.length !== event.beforeLength) throw new Error("Text observer baseline differs");

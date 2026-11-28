@@ -1,8 +1,12 @@
 {
   "packageFiles": [
-    "packages/articollab/package.json"
+    "packages/core/package.json"
   ],
   "bumpFiles": [
-    "packages/articollab/package.json"
+    "packages/core/package.json",
+    "packages/sync/package.json",
+    "packages/react/package.json",
+    "packages/prosemirror/package.json",
+    "packages/tiptap/package.json"
   ]
 }

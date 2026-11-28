@@ -14,7 +14,7 @@ import {
   type DocumentOperation,
   type JsonValue,
   type ServerReceipt,
-} from "../packages/articollab/src/index.ts";
+} from "@articollab/core";
 
 const Board = defineDocument({
   count: valueSchema(0),

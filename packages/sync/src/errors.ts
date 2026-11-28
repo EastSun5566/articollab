@@ -1,4 +1,4 @@
-import { isJsonObject } from "../json.ts";
+import { isJsonObject } from "@articollab/core/adapter";
 
 export const WATERMARK_AHEAD = "watermark_ahead";
 export const WATERMARK_AHEAD_MESSAGE = "Catch-up watermark is ahead of the server";

@@ -2,7 +2,7 @@ import { Node, type Fragment, type Schema } from "prosemirror-model";
 import { Plugin, PluginKey, Selection, TextSelection, type Command, type EditorState, type Transaction } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 
-import type { ClientDocument, Cursor, JsonValue, SchemaShape, TextChangeEvent, TextSchema, UndoManager } from "../index.ts";
+import type { ClientDocument, Cursor, JsonValue, SchemaShape, TextChangeEvent, TextSchema, UndoManager } from "@articollab/core";
 import { basicMapping, lineLength, sameJson, TextShape, textLines, type Attributes, type Line, type TextMapping } from "./mapping.ts";
 
 /** A selection as two cursors; `from === to` is a caret. */
@@ -513,7 +513,7 @@ export function textSync<S extends SchemaShape>(
       init: (_config, state) => {
         // Nodes and selections are checked by class: the editor must load the same ProseMirror as this package.
         if (!(state.doc instanceof Node) || !(state.selection instanceof Selection)) {
-          throw new TypeError("The editor loads another copy of prosemirror-model or prosemirror-state than articollab/prosemirror: " +
+          throw new TypeError("The editor loads another copy of prosemirror-model or prosemirror-state than @articollab/prosemirror: " +
             "install one version of each, such as the one your editor depends on");
         }
         return { binding: bindingFor(state.schema), fromText: false };

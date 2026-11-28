@@ -7,8 +7,8 @@ import { schema as basic } from "prosemirror-schema-basic";
 import { addListNodes } from "prosemirror-schema-list";
 import { EditorState, TextSelection } from "prosemirror-state";
 
-type Api = typeof import("../packages/articollab/src/index.ts");
-type ProseMirrorApi = typeof import("../packages/articollab/src/prosemirror/index.ts");
+type Api = typeof import("@articollab/core");
+type ProseMirrorApi = typeof import("@articollab/prosemirror");
 
 export interface ProseMirrorResult {
   readonly size: number;
@@ -39,9 +39,9 @@ export async function prosemirrorBench(smoke: boolean): Promise<ProseMirrorResul
   Object.assign(globalThis, { window, document: window.document });
   const { EditorView } = await import("prosemirror-view");
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The built entrypoints of the sources typed here.
-  const api = await import(import.meta.resolve("articollab")) as Api;
+  const api = await import(import.meta.resolve("@articollab/core")) as Api;
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- As above.
-  const prosemirror = await import(import.meta.resolve("articollab/prosemirror")) as ProseMirrorApi;
+  const prosemirror = await import(import.meta.resolve("@articollab/prosemirror")) as ProseMirrorApi;
   const schema = new Schema({ nodes: addListNodes(basic.spec.nodes, "paragraph block*", "block"), marks: basic.spec.marks });
   const Note = api.defineDocument({
     body: api.text({ marks: { bold: { expand: "after" }, italic: { expand: "after" }, code: { expand: "after" }, link: { expand: "none" } },

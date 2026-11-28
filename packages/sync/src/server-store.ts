@@ -6,8 +6,8 @@ import {
   type ServerCheckpoint,
   type ServerDocument,
   type ServerLogEntry,
-} from "../index.ts";
-import { integerOption } from "../options.ts";
+} from "@articollab/core";
+import { integerOption } from "@articollab/core/adapter";
 
 /**
  * Where a server's changes are kept: its latest checkpoint and the log entries recorded after it.

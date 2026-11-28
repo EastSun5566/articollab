@@ -1,4 +1,4 @@
-import type { DocumentOperation, ServerResolveContext } from "articollab";
+import type { DocumentOperation, ServerResolveContext } from "@articollab/core";
 import type { Shape } from "./board.js";
 
 type Operation = DocumentOperation<Shape>;

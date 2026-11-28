@@ -1,9 +1,9 @@
 // @ts-check
-import { defineDocument, text } from "articollab";
+import { defineDocument, text } from "@articollab/core";
 
 /** A tiny Standard Schema, so the example needs no validation library.
- * @template {import("articollab").JsonValue} T @param {(value: unknown) => value is T} test @param {string} message
- * @returns {import("articollab").PayloadSchema<T>} */
+ * @template {import("@articollab/core").JsonValue} T @param {(value: unknown) => value is T} test @param {string} message
+ * @returns {import("@articollab/core").PayloadSchema<T>} */
 function check(test, message) {
   return { "~standard": { version: 1, vendor: "example", validate: (value) => (test(value) ? { value } : { issues: [{ message }] }) } };
 }
@@ -31,7 +31,7 @@ export const Note = defineDocument({
 });
 
 /** @typedef {typeof Note.definition} Shape */
-/** @typedef {import("articollab").DocumentOperation<Shape>} NoteOperation */
+/** @typedef {import("@articollab/core").DocumentOperation<Shape>} NoteOperation */
 
 /**
  * The server's formatting policy: links must use http: or https:. Any writer can send any mark,

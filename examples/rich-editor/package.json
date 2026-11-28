@@ -14,7 +14,9 @@
     "test:browser": "node --unhandled-rejections=strict --test test/browser/ime.test.ts"
   },
   "dependencies": {
-    "articollab": "workspace:*",
+    "@articollab/core": "workspace:*",
+    "@articollab/prosemirror": "workspace:*",
+    "@articollab/sync": "workspace:*",
     "prosemirror-commands": "^1.7.2",
     "prosemirror-keymap": "^1.2.3",
     "prosemirror-model": "^1.25.13",

@@ -1,0 +1,64 @@
+{
+  "name": "@articollab/tiptap",
+  "version": "0.11.0",
+  "private": false,
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public",
+    "tag": "beta"
+  },
+  "description": "Tiptap extension for Articollab Text.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/EastSun5566/articollab.git",
+    "directory": "packages/tiptap"
+  },
+  "homepage": "https://eastsun5566.github.io/articollab/",
+  "bugs": {
+    "url": "https://github.com/EastSun5566/articollab/issues"
+  },
+  "keywords": [
+    "collaboration",
+    "realtime",
+    "sync",
+    "local-first",
+    "server-reconciliation"
+  ],
+  "author": {
+    "name": "EastSun5566",
+    "email": "hi@eastsun.me",
+    "url": "https://github.com/EastSun5566"
+  },
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@articollab/core": "workspace:*",
+    "@articollab/prosemirror": "workspace:*"
+  },
+  "peerDependencies": {
+    "@tiptap/core": "^3.0.0",
+    "prosemirror-model": "^1.25.0"
+  },
+  "devDependencies": {
+    "@tiptap/core": "^3.35.1",
+    "prosemirror-model": "^1.25.13"
+  }
+}
