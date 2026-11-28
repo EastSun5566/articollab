@@ -25,7 +25,7 @@ export const editingSchema = { "~standard": { version: 1, vendor: "example", val
   return { issues: [{ message: "Expected { editing }" }] };
 } } };
 
-/** One shared todo list: its title, the items in order, and likes that every writer adds to. */
-export const Todos = defineDocument({ title: value("Groceries"), items: list(todo), likes: counter() });
+/** One shared todo list: its title (empty until someone names it), the items in order, and likes that every writer adds to. */
+export const Todos = defineDocument({ title: value(""), items: list(todo), likes: counter() });
 
 /** @typedef {typeof Todos.definition} Shape */

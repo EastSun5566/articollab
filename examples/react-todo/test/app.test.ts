@@ -5,9 +5,7 @@ import { describe, it, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import { Window } from "happy-dom";
 import { act } from "react";
-import { createServer } from "@articollab/core";
 import { mountTodos } from "../page.js";
-import { Todos } from "../schema.js";
 import { startTodoServer } from "../server.ts";
 
 // A DOM for react-dom, and the flag that lets act() flush updates.
@@ -40,14 +38,15 @@ async function until(condition: () => boolean, what: string, timeout = 5000): Pr
   }
 }
 
-/** The page with both writers, served by a fresh host. */
-async function page(t: TestContext) {
-  const server = createServer(Todos);
-  const host = await startTodoServer(server);
+/** The page with both writers on one list, served by a fresh host or `existing`. */
+async function page(t: TestContext, { list = "groceries", existing }: { list?: string; existing?: Awaited<ReturnType<typeof startTodoServer>> } = {}) {
+  const host = existing ?? await startTodoServer();
   const root = document.createElement("div");
   document.body.append(root);
-  const mounted = await act(() => mountTodos(root, host.url));
-  t.after(async () => { act(() => { mounted.destroy(); }); root.remove(); await host.close(); });
+  const mounted = await act(() => mountTodos(root, host.url, list));
+  let unmounted = false;
+  const unmount = () => { if (!unmounted) { unmounted = true; act(() => { mounted.destroy(); }); root.remove(); } };
+  t.after(async () => { unmount(); if (existing === undefined) await host.close(); });
   const panes = () => [...root.querySelectorAll(".writer")];
   const pane = (index: number) => {
     const element = panes()[index];
@@ -65,7 +64,7 @@ async function page(t: TestContext) {
   const button = (index: number, name: string) =>
     [...pane(index).querySelectorAll("button")].find((element) => element.textContent === name || element.getAttribute("aria-label") === name);
   const offline = (index: number) => [...pane(index).querySelectorAll(".controls input")].at(-1);
-  return { server, pane, titles, likes, add, button, offline };
+  return { host, pane, titles, likes, add, button, offline, unmount };
 }
 
 describe("React todo example", { timeout: 30_000 }, () => {
@@ -104,7 +103,7 @@ describe("React todo example", { timeout: 30_000 }, () => {
     click(p.pane(0).querySelector(".like"));
     click(p.offline(1));
     await until(() => p.likes(0) === "👍 2" && p.likes(1) === "👍 2", "both likes to count");
-    assert.equal(p.server.snapshot().data.likes, 2);
+    assert.equal(await p.host.host.use("groceries", (server) => server.snapshot().data.likes), 2);
 
     // A edits Eggs: B shows who is editing it.
     const eggs = p.pane(0).querySelectorAll(".item .title")[1];
@@ -134,6 +133,27 @@ describe("React todo example", { timeout: 30_000 }, () => {
     await until(() => p.titles(1).join() === "Milk,Eggs (12)", "Milk to come back, B's rename kept");
     click(p.button(0, "Redo"));
     await until(() => p.titles(1).join() === "Eggs (12)", "redo");
+  });
+
+  it("keeps each list its own document, unloads idle lists and opens them again from their store", async (t) => {
+    const host = await startTodoServer({ idleTimeout: 50 });
+    t.after(() => host.close());
+    const groceries = await page(t, { existing: host });
+    groceries.add(0, "Milk");
+    await until(() => groceries.titles(1).join() === "Milk", "B to see Milk");
+    const work = await page(t, { list: "work", existing: host });
+    work.add(0, "Report");
+    await until(() => work.titles(1).join() === "Report", "B to see Report");
+    assert.deepEqual(groceries.titles(0), ["Milk"], "the lists stay apart");
+    assert.deepEqual((await (await fetch(host.url + "/lists")).json() as { loaded: string[] }).loaded, ["groceries", "work"]); // oxlint-disable-line typescript/no-unsafe-type-assertion -- The example's own reply.
+
+    // Everyone leaves: the lists unload, then open again from their directories.
+    groceries.unmount();
+    work.unmount();
+    await until(() => host.host.documents.length === 0, "both lists to unload");
+    const again = await page(t, { existing: host });
+    await until(() => again.titles(0).join() === "Milk", "Milk to come back");
+    assert.equal((await fetch(host.url + "/sync/not%20a%20list/commits?since=0")).status, 404);
   });
 
   it("imports without DOM, fetch or listening side effects", async () => {
