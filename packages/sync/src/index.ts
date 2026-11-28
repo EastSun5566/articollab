@@ -38,6 +38,8 @@ export {
 
 export { type SyncConnection, type SyncSocket } from "./socket-handler.ts";
 
+export { createSyncHost, type HostedDocument, type SyncHost, type SyncHostOptions } from "./host.ts";
+
 export {
   openServer,
   persistServer,

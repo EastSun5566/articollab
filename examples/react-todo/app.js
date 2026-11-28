@@ -1,5 +1,5 @@
 // @ts-check
-import { createElement as h, useState } from "react";
+import { createElement as h, useEffect, useState } from "react";
 import { useCollection, useDocument, usePeers, useSyncStatus, useUndoState } from "@articollab/react";
 import { describeSync } from "../shared/sync-ui.js";
 
@@ -58,8 +58,8 @@ function Item({ sync, history, item, editors, report }) {
       onClick: () => { action(history, report, () => { const index = indexOf(sync, item.id); if (index >= 0) items.delete(index); }); } }, "×"));
 }
 
-/** A writer's view of the shared list. @param {{ writer: Writer, names: ReadonlyMap<string, string> }} props */
-function WriterPane({ writer, names }) {
+/** A writer's view of the shared list. @param {{ writer: Writer, names: ReadonlyMap<string, string>, list: string }} props */
+function WriterPane({ writer, names, list }) {
   const { label, sync, history, network } = writer;
   const doc = sync.doc;
   const title = useCollection(doc, "title");
@@ -78,7 +78,7 @@ function WriterPane({ writer, names }) {
 
   return h("section", { className: "writer", "aria-label": label },
     h("h2", null, label, " ", h("span", { className: "badge", "data-state": badge.state }, badge.text)),
-    h("input", { className: "list-title", value: title, "aria-label": label + " list title",
+    h("input", { className: "list-title", value: title, placeholder: list[0]?.toUpperCase() + list.slice(1), "aria-label": label + " list title",
       onChange: (/** @type {{ target: HTMLInputElement }} */ event) => { attempt(report, () => { doc.state.title.value = event.target.value; }); } }),
     h("p", { className: "summary" }, `${items.length} items, ${left} left`),
     h("ul", { className: "items" }, items.map((item) => h(Item, { key: item.id, sync, history, item, editors: editors(item.id), report }))),
@@ -104,7 +104,50 @@ function WriterPane({ writer, names }) {
     h("p", { className: "message", "aria-live": "polite" }, message));
 }
 
-/** Two writers side by side. @param {{ writers: readonly Writer[], names: ReadonlyMap<string, string> }} props */
-export function App({ writers, names }) {
-  return h("div", { className: "writers" }, writers.map((writer) => h(WriterPane, { key: writer.label, writer, names })));
+const LISTS = ["groceries", "work"];
+
+/**
+ * Links to the lists, a form for a new one, and which lists the host has loaded now: a list it
+ * unloaded opens again from its store when a writer comes back.
+ * @param {{ list: string, listsUrl: string }} props
+ */
+function Lists({ list, listsUrl }) {
+  const [loaded, setLoaded] = useState(/** @type {readonly string[] | null} */ (null));
+  const [draft, setDraft] = useState("");
+  useEffect(() => {
+    let stopped = false;
+    const poll = async () => {
+      try {
+        const response = await fetch(listsUrl);
+        /** @type {unknown} */
+        const body = await response.json();
+        if (stopped || typeof body !== "object" || body === null || !("loaded" in body) || !Array.isArray(body.loaded)) return;
+        setLoaded(body.loaded.filter((name) => typeof name === "string"));
+      } catch { /* The next poll tries again. */ }
+    };
+    void poll();
+    const timer = setInterval(() => { void poll(); }, 2000);
+    return () => { stopped = true; clearInterval(timer); };
+  }, [listsUrl]);
+  const names = [...new Set([...LISTS, list])];
+  return h("nav", { className: "lists", "aria-label": "Lists" },
+    ...names.map((name) => h("a", { key: name, href: "?list=" + encodeURIComponent(name), "aria-current": name === list ? "page" : undefined }, name)),
+    h("form", { className: "new-list", onSubmit: (/** @type {{ preventDefault(): void }} */ event) => {
+      event.preventDefault();
+      // Letters, digits, dashes and underscores: the document IDs the host accepts.
+      const name = draft.trim().toLowerCase().replaceAll(/[^a-z0-9_-]+/g, "-").replaceAll(/^-+|-+$/g, "").slice(0, 40);
+      if (name !== "") location.search = "?list=" + encodeURIComponent(name);
+    } },
+    h("input", { value: draft, placeholder: "New list", "aria-label": "New list name",
+      onChange: (/** @type {{ target: HTMLInputElement }} */ event) => { setDraft(event.target.value); } }),
+    h("button", { type: "submit" }, "Open")),
+    h("span", { className: "loaded" }, loaded === null ? "" : "Loaded on the server: " + (loaded.length === 0 ? "none" : loaded.join(", "))));
+}
+
+/** The lists, then two writers side by side.
+ * @param {{ writers: readonly Writer[], names: ReadonlyMap<string, string>, list: string, listsUrl: string }} props */
+export function App({ writers, names, list, listsUrl }) {
+  return h("div", null,
+    h(Lists, { list, listsUrl }),
+    h("div", { className: "writers" }, writers.map((writer) => h(WriterPane, { key: writer.label, writer, names, list }))));
 }

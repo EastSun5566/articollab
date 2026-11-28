@@ -39,18 +39,19 @@ A server saves each change in a directory through a [server store](../docs/sync.
 
 ## React todo list
 
-Requires Articollab 0.11 or later. The workspace uses the local build.
+Requires Articollab 0.12 or later. The workspace uses the local build.
 
 ```sh
 pnpm --dir examples/react-todo start
 ```
 
-Two writers share a todo list, each a React tree over its own sync client. The page loads React from esm.sh, so it needs internet access; there is no bundler. Try:
+Two writers share a todo list, each a React tree over its own sync client. Every list is its own document on a [`createSyncHost`](../docs/sync.md#serve-many-documents) host, saved in its own directory. The page loads React from esm.sh, so it needs internet access; there is no bundler. Try:
 
 - Add, tick and rename items in one writer: the other follows, and its count of items left updates.
 - Focus an item in one writer: the other shows who is editing it, through [presence](../docs/sync.md#share-presence).
 - Turn one writer **Offline**, press 👍 in both and rename an item there, then go back online. Every like counts.
 - Press **Undo**: each button press is its own step, and only your own edits come back.
+- Switch to **work** or open a new list: each is a separate document. Ten seconds after the last writer leaves a list, the server unloads it, and the page shows which lists are loaded. Come back and it opens again from its directory.
 
 [`app.js`](react-todo/app.js) holds the components and [`page.js`](react-todo/page.js) creates the sync clients outside React, so StrictMode or a re-render never opens a second writer session.
 

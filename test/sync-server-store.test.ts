@@ -457,6 +457,12 @@ storeContract("Postgres", async (t) => {
   return () => openPostgresServerStore({ client: database, document: "board" });
 });
 
+storeContract("Postgres pool", async (t) => {
+  const database = new PGlite();
+  t.after(() => database.close());
+  return () => openPostgresServerStore({ pool: database, document: "board" });
+});
+
 // The same contract through node-postgres, against a real server when one is configured.
 if (process.env.ARTICOLLAB_POSTGRES_URL !== undefined) {
   storeContract("node-postgres", async (t) => {
@@ -470,6 +476,67 @@ if (process.env.ARTICOLLAB_POSTGRES_URL !== undefined) {
     return () => openPostgresServerStore({ client, document: "board", table });
   });
 }
+
+describe("Postgres server store leases", () => {
+  /** Ends a store's lease now, as if its host had stopped renewing it. */
+  const expire = (database: PGlite, document: string) =>
+    database.query("UPDATE articollab_leases SET expires_at = now() - interval '1 second' WHERE document = $1", [document]);
+
+  it("lets a new store take over an expired lease, and fences the old one's writes", async (t) => {
+    const database = new PGlite();
+    t.after(() => database.close());
+    const other = { query: database.query.bind(database) }; // Another host's pool on the same database.
+    const first = await openPostgresServerStore({ pool: database, document: "board" });
+    await first.compact({ checkpoint: 1 });
+    await first.append([{ entry: 1 }]);
+    await assert.rejects(openPostgresServerStore({ pool: other, document: "board" }), CheckpointLockedError);
+    await expire(database, "board");
+    const second = await openPostgresServerStore({ pool: other, document: "board" });
+    await assert.rejects(first.append([{ entry: 2 }]), /lease was taken over/);
+    await assert.rejects(first.compact({ checkpoint: 2 }), CheckpointLockedError);
+    assert.deepEqual(await second.load(), { checkpoint: { checkpoint: 1 }, entries: [{ entry: 1 }] }, "the old holder wrote nothing");
+    await second.append([{ entry: 3 }]);
+    const { rows } = await database.query<{ epoch: string; owner: string | null }>("SELECT epoch::text AS epoch, owner FROM articollab_leases");
+    assert.equal(rows[0]?.epoch, "2");
+    // Closing the old store leaves the new holder's lease alone.
+    await first.close();
+    await second.append([{ entry: 4 }]);
+    await second.close();
+    const released = await database.query<{ owner: string | null }>("SELECT owner FROM articollab_leases");
+    assert.equal(released.rows[0]?.owner, null);
+  });
+
+  it("renews its lease while open, and releases it on close", async (t) => {
+    const database = new PGlite();
+    t.after(() => database.close());
+    const other = { query: database.query.bind(database) };
+    const store = await openPostgresServerStore({ pool: database, document: "board", leaseTtl: 90 });
+    await store.compact({ checkpoint: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await assert.rejects(openPostgresServerStore({ pool: other, document: "board" }), CheckpointLockedError, "still renewed");
+    await store.append([{ entry: 1 }]);
+    await store.close();
+    const next = await openPostgresServerStore({ pool: other, document: "board" });
+    assert.deepEqual(await next.load(), { checkpoint: { checkpoint: 1 }, entries: [{ entry: 1 }] });
+    await next.close();
+  });
+
+  it("keeps documents apart, and checks its options", async (t) => {
+    const database = new PGlite();
+    t.after(() => database.close());
+    const a = await openPostgresServerStore({ pool: database, document: "a" });
+    const b = await openPostgresServerStore({ pool: database, document: "b" });
+    await a.compact({ checkpoint: "a" });
+    await b.compact({ checkpoint: "b" });
+    assert.deepEqual(await a.load(), { checkpoint: { checkpoint: "a" }, entries: [] });
+    await Promise.all([a.close(), b.close()]);
+    await assert.rejects(openPostgresServerStore({ client: database, pool: database, document: "a" }), /client or pool, not both/);
+    await assert.rejects(openPostgresServerStore({ client: database, document: "a", leaseTtl: 10 }), /leaseTtl needs a pool/);
+    await assert.rejects(openPostgresServerStore({ pool: database, document: "a", leaseTtl: 0 }), RangeError);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A wrong option on purpose.
+    await assert.rejects(openPostgresServerStore({ pool: {} as PostgresClient, document: "a" }), /pool must have a query\(\) method/);
+  });
+});
 
 describe("Postgres server store details", () => {
   it("keeps documents and table prefixes apart, and checks its options", async (t) => {

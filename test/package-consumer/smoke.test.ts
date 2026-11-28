@@ -54,7 +54,7 @@ import {
   CollectionConflictError,
 } from "@articollab/core";
 import {
-  CheckpointLockedError, connectSync, createHttpTransport, createSyncHandler, createWebSocketTransport, openIndexedDbStore, openServer, SyncRequestError,
+  CheckpointLockedError, connectSync, createHttpTransport, createSyncHandler, createSyncHost, createWebSocketTransport, openIndexedDbStore, openServer, SyncRequestError,
 } from "@articollab/sync";
 import { openFileServerStore, openFileStore, CheckpointLockedError as NodeLockedError } from "@articollab/sync/node";
 import { openPostgresServerStore, CheckpointLockedError as PostgresLockedError } from "@articollab/sync/postgres";
@@ -404,6 +404,17 @@ await persisted.close();
 const restoredServer = await openServer(Board, await openFileServerStore("server"));
 assert.deepEqual(restoredServer.server.checkpoint(), persisted.server.checkpoint(), "the server restores from its files");
 await restoredServer.close();
+await assert.rejects(openPostgresServerStore({ client: {}, pool: {}, document: "d" }), /client or pool, not both/);
+const syncHost = createSyncHost(Board, { open: async (id) => openServer(Board, await openFileServerStore("hosted-" + id)), idleTimeout: 0 });
+const hostedWriter = await connectSync(Board, { pollInterval: 0, push: false,
+  transport: createHttpTransport({ url: "http://sync.local/sync/board-1/", fetch: (input, init) => syncHost(new Request(input, init)) }) });
+hostedWriter.doc.state.items.push("hosted");
+assert.equal(await hostedWriter.sync(), true);
+assert.deepEqual(await syncHost.use("board-1", (hosted) => hosted.snapshot().data.items.values), ["hosted"]);
+assert.equal((await syncHost(new Request("http://sync.local/sync/bad%20id/commits?since=0"))).status, 404);
+hostedWriter.close();
+await syncHost.close();
+assert.deepEqual(syncHost.documents, [], "the host unloads its documents");
 assert.equal(typeof openIndexedDbStore, "function");
 const fileStore = await openFileStore("checkpoint.json");
 await assert.rejects(openFileStore("checkpoint.json"), CheckpointLockedError);
@@ -518,6 +529,7 @@ import {
 import { openFileStore, openFileServerStore, type FileStoreOptions, type ServerStore } from "@articollab/sync/node";
 import { openPostgresServerStore, type PostgresClient } from "@articollab/sync/postgres";
 import { openServer, persistServer, type PersistedServer, type ServerPersistence } from "@articollab/sync";
+import { createSyncHost, type HostedDocument, type SyncHost, type SyncHostOptions } from "@articollab/sync";
 import { useCollection, useTextDelta, useUndoState, type UndoState } from "@articollab/react";
 import { textSync, type CursorSelection, type TextMapping, type TextPath as EditorTextPath } from "@articollab/prosemirror";
 import { ArticollabText, starterKitMapping, type ArticollabTextOptions } from "@articollab/tiptap";
@@ -856,6 +868,15 @@ declare const tiptap: Editor;
 const undone: boolean = tiptap.commands.undo();
 // @ts-expect-error Options are checked.
 void ArticollabText.configure({ document: createClient(Board, { clientId: "t", onBatch() {} }), path: 1 });
+void openPostgresServerStore({ pool: {} as PostgresClient, document: "d", leaseTtl: 10_000 });
+const typedHost: SyncHost<Shape> = createSyncHost(Board, {
+  open: async (id) => (id === "known" ? openServer(Board, {} as ServerStore) : undefined),
+  authorize: (request, { document, action }) => document.length > 0 && action !== "reject",
+});
+type HostDocument = Expect<Equal<Parameters<SyncHostOptions<Shape>["open"]> extends [string] ? Awaited<ReturnType<SyncHostOptions<Shape>["open"]>> : never, HostedDocument<Shape> | undefined>>;
+const hostedItems: Promise<readonly string[]> = typedHost.use("known", (hosted) => hosted.snapshot().data.items.values);
+// @ts-expect-error A host takes no saveCheckpoint: each document saves through its own store.
+void createSyncHost(Board, { open: async () => undefined, saveCheckpoint: () => {} });
 `;
 
 const editorFixture = String.raw`

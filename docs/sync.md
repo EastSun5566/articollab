@@ -62,24 +62,27 @@ export const handleSync = createSyncHandler(Board, persisted.server, {
 
 `openServer` restores the server from the store: its latest checkpoint, then every change saved after it. An empty store starts a new server. It takes the same options as `createServer`, such as `resolve` and `maxHistory`, except `checkpoint`. With `persist`, the handler saves at the same points as with `saveCheckpoint`: before it answers a write and before it pushes a commit. A failed save also answers 503 until you open the server again from the store.
 
-For Postgres, pass a dedicated connection:
+For Postgres, pass a pool (Articollab 0.12 or later):
 
 ```ts
 import pg from "pg";
 import { openPostgresServerStore } from "@articollab/sync/postgres";
 
-const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
-await client.connect();
-const persisted = await openServer(Board, await openPostgresServerStore({ client, document: "board-1" }));
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+const persisted = await openServer(Board, await openPostgresServerStore({ pool, document: "board-1" }));
 ```
 
-The store creates the tables `articollab_checkpoints` and `articollab_entries` when they are missing; `table` changes that prefix. Use one connection per open document, not a pool: its lock and transactions belong to the connection's session. Any client with a `query(text, values)` method that returns `{ rows }`, such as [PGlite](https://pglite.dev), works.
+The store creates the tables `articollab_checkpoints`, `articollab_entries` and `articollab_leases` when they are missing; `table` changes that prefix. Any client with a `query(text, values)` method that returns `{ rows }`, such as [PGlite](https://pglite.dev), works.
 
-Only one server may write a document. Opening a second store for it throws `CheckpointLockedError`: on any connection to the database for Postgres, and within the process for files, so give each process its own directory.
+Only one server may write a document. Opening a second store for it throws `CheckpointLockedError`: from any host for Postgres, and within the process for files, so give each process its own directory.
+
+With `pool`, the store holds a lease on the document, renewed every third of `leaseTtl` (30 seconds by default). Each write checks the lease in the same statement. If a host stops renewing, for example because it crashed or stalled, another host can open the document once the lease expires. From then on, the first host's writes throw `CheckpointLockedError` instead of landing.
+
+Instead of a pool, you can pass `client`, one dedicated connection per open document. The store then holds an advisory lock on that connection's session. Do not open one document with both: a lease does not see an advisory lock. Stop every server that opens a document with `client` before you open it with `pool`.
 
 When you change the server outside the handler, for example with `server.closeClient()`, call `await handleSync.notify()`: it saves the change, then pushes any new commits. Without the handler, call `await persisted.flush()` after each change and before you tell anyone about it. Call `await persisted.close()` when the server stops. It finishes pending writes and waits for the store to release its lock. You can then reopen that document.
 
-With Postgres, close the dedicated connection after the store finishes closing. Use `finally` so a failed unlock also discards the connection.
+With a dedicated Postgres connection, close it after the store finishes closing. Use `finally` so a failed unlock also discards the connection.
 
 ```ts
 try {
@@ -90,6 +93,41 @@ try {
 ```
 
 To keep the log somewhere else, implement a [`ServerStore`](reference.md#server-persistence).
+
+## Serve many documents
+
+`createSyncHost` serves every document of one schema from one handler (Articollab 0.12 or later). It opens a document when a request first needs it and unloads it when no one uses it:
+
+```ts
+import { join } from "node:path";
+import { createSyncHost, openServer } from "@articollab/sync";
+import { openFileServerStore } from "@articollab/sync/node";
+
+export const host = createSyncHost(Board, {
+  open: async (id) => openServer(Board, await openFileServerStore(join("data", id))),
+  authorizeDocument: (request, id) => canOpenBoard(request, id),
+  authorize: (request, { document, action, clientId }) => canWrite(request, document, action, clientId),
+});
+```
+
+Mount the host under `/sync/`. Each writer connects to its document's path; nothing else changes on the client:
+
+```ts
+const sync = await connectSync(Board, { transport: createHttpTransport({ url: "https://example.com/sync/board-1/" }) });
+// WebSocket: createWebSocketTransport({ url: "wss://example.com/sync/board-1/socket" }), with host.accept(socket, request)
+```
+
+- **Routing.** The document ID is the path segment before the route: `board-1` in `/sync/board-1/batches`. It must match `^[A-Za-z0-9._~-]{1,200}$`, or the host answers 404. To read it from somewhere else, pass `documentId(request)`.
+- **Authorization.** `authorizeDocument` runs before the document is opened, so a refused request can neither load nor create a document. `authorize` works as for one handler, with the `document` added.
+- **Opening.** `open(id)` runs once, even when requests arrive together. Return `undefined` for a document that does not exist, and the host answers 404. Any document `open` returns becomes available, so an `open` that creates a new store for every ID lets writers create documents.
+- **Unloading.** A document with no request, event stream or socket for `idleTimeout` (60 seconds by default) is unloaded: the host closes its handler, then calls `close()`, which saves the rest and releases its lock. The next request opens it again.
+- **Capacity.** At most `maxDocuments` documents are loaded at once (1,000 by default), counting those still closing. At the limit, opening another waits for a closing one, or first unloads the least recently used idle one. When every document is in use, the host answers 503 with `Retry-After`.
+- **Failures.** When a document's storage fails, the host unloads it at once. The next request opens it again from its store, and writers resubmit what was not saved. Errors from `open`, from closing and from storage go to `onError(error, id)`.
+- **Server-side changes.** `await host.use(id, (server) => …)` runs a change in the document's write queue, then saves it and pushes it to writers.
+
+`host.documents` lists the open documents. `host.close()` unloads them all.
+
+With Postgres, give every document's store the same [pool](#persist-the-server). A few connections then serve however many documents are open, and a host that stalls past its lease stops writing documents another host has taken over.
 
 ## Connect a client
 
