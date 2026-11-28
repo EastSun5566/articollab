@@ -98,6 +98,14 @@ Two ProseMirror editors share one Text. Bold, italic, code and links are [marks]
 - Add a link to `javascript:alert(1)`: the server drops it, and the writer sees it go.
 - Type with an input method such as Zhuyin while the other writer types: candidates stay in your editor, and only the confirmed text is sent, as its own undo step. <kbd>Esc</kbd> cancels without sending anything.
 
+### Review a replacement
+
+1. In writer A, type “The meeting is on Friday.” and select “Friday”. Enter “Monday” in **Replacement text** and click **Propose replacement**. Both editors still show “Friday”.
+2. In writer B, insert text before “Friday”, then click **Approve**. The replacement follows the selection and both editors show “Monday”.
+3. Try another proposal and change a character within the selected word before approving. The proposal shows what changed and keeps the original suggestion. In writer B, select the current text, click **Revise**, then approve the revised proposal.
+
+The host keeps one proposal in memory, so reloading the tab keeps it and restarting the host starts fresh. Select plain text in one paragraph. Approval checks the current document on the server.
+
 [`editor.js`](rich-editor/editor.js) adds the [`textSync`](../docs/prosemirror.md) plugin from `@articollab/prosemirror`, which keeps the editor in one standard shape and writes each transaction's change to the Text. It compares only the top-level nodes a change touched, so a keystroke costs about the same in a long document as in a short one. During a composition, edits from elsewhere wait, so the input method's text is left alone; the confirmed text is then written into the Text as it is by then.
 
 ## Tiptap in React
