@@ -10,6 +10,7 @@ import { TextSelection } from "prosemirror-state";
 import { createUndoManager } from "@articollab/core";
 import { connectSync, createWebSocketTransport } from "@articollab/sync";
 import { selectionSchema } from "../../shared/presence.js";
+import { readDocumentId } from "../../shared/writer-store.js";
 import { createRichEditor } from "../editor.js";
 import { editorSchema, Note } from "../schema.js";
 import { startRichEditorServer } from "../server.ts";
@@ -58,7 +59,7 @@ describe("Rich text example host", () => {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- This example's fixed import map; every target is fetched below.
     const map = JSON.parse(match[1]!) as { imports: Record<string, string> };
     for (const route of [...Object.values(map.imports), "/dist/sync/index.js", "/dist/prosemirror/sync.js", "/rich-editor/page.js",
-      "/rich-editor/editor.js", "/rich-editor/schema.js", "/shared/sync-ui.js", "/shared/presence.js"]) {
+      "/rich-editor/editor.js", "/rich-editor/schema.js", "/shared/sync-ui.js", "/shared/presence.js", "/shared/writer-store.js"]) {
       const asset = await fetch(url + route);
       assert.equal(asset.status, 200, route);
       assert.equal(asset.headers.get("Content-Type"), "text/javascript; charset=utf-8");
@@ -68,6 +69,17 @@ describe("Rich text example host", () => {
       "/node_modules/prosemirror-model/dist/index.js"]) {
       const asset = await fetch(url + route); assert.equal(asset.status, 404, route); await asset.text();
     }
+  });
+
+  it("reports a stable document ID for each host without caching it", async (t) => {
+    const { url } = await host(t);
+    const response = await fetch(url + "/document");
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    const documentId = await readDocumentId(url);
+    assert.deepEqual(await response.json(), { documentId });
+    const other = await host(t);
+    assert.notEqual(await readDocumentId(other.url), documentId);
   });
 
   it("keeps two writers' editors identical over WebSockets, and drops unsafe links", async (t) => {

@@ -5,6 +5,36 @@ import { Note } from "./schema.js";
 import { createRichEditor } from "./editor.js";
 import { selectionOf, selectionSchema } from "../shared/presence.js";
 import { createOfflineSwitch, describeSync } from "../shared/sync-ui.js";
+import { openWriterStore, readDocumentId } from "../shared/writer-store.js";
+
+const DATABASE = "articollab-rich-editor";
+const WRITERS = ["A", "B"];
+
+/** @param {URL} url @param {import("@articollab/sync").IndexedDbCheckpointStore} store */
+async function startWriter(url, store) {
+  const network = createOfflineSwitch();
+  const transport = createWebSocketTransport({ url, WebSocket: network.WebSocket });
+  const offlineKey = `articollab-rich-editor:offline:${store.key}`;
+  try {
+    // A stale switch must not prevent registration if the saved writer has been cleared.
+    const savedStore = sessionStorage.getItem(offlineKey) === "1" ? {
+      ...store,
+      async load() {
+        const checkpoint = await store.load();
+        if (checkpoint === undefined) sessionStorage.removeItem(offlineKey);
+        else network.set(true);
+        return checkpoint;
+      },
+    } : store;
+    const sync = await connectSync(Note, { pollInterval: 1000, presence: { schema: selectionSchema },
+      transport, store: savedStore });
+    return { sync, network, offlineKey };
+  } catch (error) {
+    transport.close?.();
+    store.close();
+    throw error;
+  }
+}
 
 /** @param {readonly import("./editor.js").RemoteStatus[]} statuses @param {readonly string[]} labels */
 function describePresence(statuses, labels) {
@@ -42,7 +72,7 @@ export async function mountRichEditors(root, url) {
   root.append(status, columns);
   /** @type {{sync: import("@articollab/sync").PresenceSyncClient<typeof Note.definition,
    *   import("../shared/presence.js").SelectionPresence>,
-   * editor: Awaited<ReturnType<typeof createRichEditor>>, details: HTMLPreElement, cleanup: () => void,
+   * label: string, editor: Awaited<ReturnType<typeof createRichEditor>>, details: HTMLPreElement, cleanup: () => void,
    * history: import("@articollab/core").UndoManager}[]} */
   const panes = [];
   let destroyed = false, failed = false;
@@ -85,15 +115,22 @@ export async function mountRichEditors(root, url) {
     for (const pane of panes) { pane.sync.close(); pane.cleanup(); pane.history.destroy(); pane.editor.destroy(); }
   }
   try {
-    for (const label of ["A", "B"]) {
-      const network = createOfflineSwitch();
-      const sync = await connectSync(Note, { pollInterval: 1000, presence: { schema: selectionSchema },
-        transport: createWebSocketTransport({ url: socketUrl, WebSocket: network.WebSocket }) });
-      if (destroyed) { sync.close(); break; }
-      const clientId = sync.doc.checkpoint().clientId;
+    const documentId = await readDocumentId(url);
+    for (const label of WRITERS) {
       const section = document.createElement("section");
       const heading = document.createElement("h2");
       heading.textContent = "Writer " + label;
+      const store = await openWriterStore({ database: DATABASE, documentId, label, slots: 1 });
+      if (store === undefined) {
+        const message = document.createElement("p");
+        message.textContent = "Open in another tab.";
+        section.append(heading, message);
+        columns.append(section);
+        continue;
+      }
+      const { sync, network, offlineKey } = await startWriter(socketUrl, store);
+      if (destroyed || failed) { sync.close(); break; }
+      const { clientId, pendingBatches } = sync.doc.checkpoint();
       const badge = document.createElement("span");
       badge.className = "badge";
       heading.append(" ", badge);
@@ -127,6 +164,7 @@ export async function mountRichEditors(root, url) {
       const offlineLabel = document.createElement("label");
       const offline = document.createElement("input");
       offline.type = "checkbox";
+      offline.checked = network.offline;
       offlineLabel.append(offline, " Offline");
       const discard = document.createElement("button"), show = document.createElement("button");
       discard.type = show.type = "button";
@@ -143,10 +181,16 @@ export async function mountRichEditors(root, url) {
       presenceStatus.textContent = "Waiting for other writers' positions…";
       controls.append(offlineLabel, discard, show);
       section.append(heading, identity, toolbar, parent, presenceStatus, controls, message, unsent, details);
+      if (pendingBatches.length > 0) {
+        const recovered = document.createElement("p");
+        recovered.className = "message";
+        recovered.textContent = `Restored ${pendingBatches.length} unsent ${pendingBatches.length === 1 ? "edit" : "edits"}.`;
+        section.append(recovered);
+      }
       columns.append(section);
       const index = panes.length;
       labels.set(clientId, "Writer " + label);
-      const others = ["A", "B"].filter((other) => other !== label).map((other) => "Writer " + other);
+      const others = WRITERS.filter((other) => other !== label).map((other) => "Writer " + other);
 
       /** @type {ReturnType<typeof setTimeout> | undefined} */
       let refreshing;
@@ -214,6 +258,10 @@ export async function mountRichEditors(root, url) {
           unsent.hidden = false;
           unsent.textContent = "The composition could not be saved (" + sync.status + "). Copy the unsent text here:\n" + text;
         },
+      }).catch((error) => {
+        history.destroy();
+        sync.close();
+        throw error;
       });
       const toolClicks = [...tools].map(([name, button]) => {
         const listener = () => { command(name); };
@@ -229,6 +277,14 @@ export async function mountRichEditors(root, url) {
       const stopStatus = sync.on("status", syncChanged), stopPush = sync.on("push", syncChanged);
       const stopPeers = sync.presence.on("change", () => { const pane = panes[index]; if (pane !== undefined) showPeers(pane, presenceStatus, others); });
       const onOffline = () => {
+        try {
+          if (offline.checked) sessionStorage.setItem(offlineKey, "1");
+          else sessionStorage.removeItem(offlineKey);
+        } catch (error) {
+          offline.checked = network.offline;
+          stop(error);
+          return;
+        }
         network.set(offline.checked);
         refresh();
         if (!offline.checked) sync.sync().catch(() => {}); // Like the browser's online event.
@@ -236,7 +292,7 @@ export async function mountRichEditors(root, url) {
       const onDiscard = () => { sync.rejectPending().catch(() => {}).finally(syncChanged); };
       const onShow = () => { const pane = panes[index]; if (pane !== undefined) inspect(pane); };
       offline.addEventListener("change", onOffline); discard.addEventListener("click", onDiscard); show.addEventListener("click", onShow);
-      panes.push({ sync, editor, details, history,
+      panes.push({ label, sync, editor, details, history,
         cleanup() {
           stopStatus(); stopPush(); stopPeers(); stopHistory();
           for (const removeClick of toolClicks) removeClick();
@@ -246,13 +302,15 @@ export async function mountRichEditors(root, url) {
       });
       syncChanged();
     }
-    if (!destroyed) {
-      for (const [index, pane] of panes.entries()) {
+    if (!destroyed && !failed) {
+      for (const pane of panes) {
         publish(pane);
         const section = pane.details.parentElement, presence = section?.querySelector(".presence");
-        if (presence instanceof HTMLElement) showPeers(pane, presence, index === 0 ? ["Writer B"] : ["Writer A"]);
+        if (presence instanceof HTMLElement) {
+          showPeers(pane, presence, WRITERS.filter((label) => label !== pane.label).map((label) => "Writer " + label));
+        }
       }
-      status.textContent = "Ready.";
+      status.textContent = panes.length === 0 ? "Both writers are open in another tab." : "Ready.";
     }
   } catch (error) { stop(error); }
   return { destroy };
