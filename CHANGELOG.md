@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [0.12.0-beta.0](https://github.com/EastSun5566/articollab/compare/v0.11.0...v0.12.0-beta.0) (2026-11-29)
+
+### ⚠ BREAKING CHANGES
+
+* Install and import the scoped packages: `@articollab/core`, `@articollab/sync`, `@articollab/react`, `@articollab/prosemirror`, and `@articollab/tiptap`. See [Upgrading from 0.11 to 0.12](docs/upgrading.md#upgrading-from-011-to-012) for the import mapping. Wire and checkpoint formats stay the same.
+
+### Features
+
+* Bind a [ProseMirror editor](docs/prosemirror.md) or a [Tiptap editor](docs/tiptap.md) to an Articollab Text, with formatting, composition, undo and remote selections.
+* Read Text ranges with `toDelta(index, count)` and `blocks(index, count)`.
+* Try the [Tiptap and React example](examples/README.md#tiptap-in-react).
+
+### Bug Fixes
+
+* Report a sync watermark that is ahead of the server ([e077ecd](https://github.com/EastSun5566/articollab/commit/e077ecdbbaa13134453dc665f97e0f8d275b5a7e)).
+
 ## [0.11.0](https://github.com/EastSun5566/articollab/compare/v0.10.0...v0.11.0) (2026-11-28)
 
 ### Features
