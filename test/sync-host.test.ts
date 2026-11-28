@@ -156,7 +156,7 @@ describe("createSyncHost", () => {
     await new Promise((resolve) => setTimeout(resolve, 5));
     assert.equal((await get("b/commits?since=0")).status, 200);
     assert.equal((await get("c/commits?since=0")).status, 200);
-    await until(() => !stores.locked.has("a"), "a to unload");
+    assert.equal(stores.locked.has("a"), false, "c waited for a to finish closing: closing documents count too");
     assert.deepEqual([...host.documents].sort(), ["b", "c"]);
     const streams = [new AbortController(), new AbortController()];
     assert.equal((await get("b/events?since=0", streams[0]!.signal)).status, 200);

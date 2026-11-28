@@ -35,7 +35,10 @@ export interface SyncHostOptions<S extends SchemaShape>
   readonly documentId?: (request: Request) => string | undefined;
   /** Milliseconds a document stays open with no request, event stream or socket. Default 60000. */
   readonly idleTimeout?: number;
-  /** Documents open at once; past it, the least recently used idle one is unloaded. Default 1000. */
+  /**
+   * Documents loaded at once, counting those still closing. At the limit, opening another waits for a
+   * closing one, or unloads the least recently used idle one first. Default 1000.
+   */
   readonly maxDocuments?: number;
   /** Called when a document fails to open or to close, or its storage fails. Default: nothing. */
   readonly onError?: (error: unknown, id: string) => void;
@@ -126,8 +129,6 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
   let closing: Promise<void> | undefined;
   const report = (error: unknown, id: string) => { try { onError?.(error, id); } catch { /* Reporting must not break serving. */ } };
 
-  /** Documents counted against `maxDocuments`: those not already closing. */
-  const counted = () => { let count = 0; for (const entry of entries.values()) if (entry.state !== "closing") count++; return count; };
   const idle = (entry: Entry<S>) => entry.state === "open" && entry.holds === 0 && entry.busy === 0;
 
   function unload(entry: Entry<S>): Promise<void> {
@@ -155,13 +156,21 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
     if (typeof entry.timer === "object" && "unref" in entry.timer) entry.timer.unref();
   }
 
-  /** Makes room for one more document, unloading the least recently used idle one; false when all are busy. */
-  function makeRoom(): boolean {
-    if (counted() < maxDocuments) return true;
-    let oldest: Entry<S> | undefined;
-    for (const entry of entries.values()) if (idle(entry) && (oldest === undefined || entry.lastUsed < oldest.lastUsed)) oldest = entry;
-    if (oldest === undefined) return false;
-    void unload(oldest);
+  /**
+   * Waits until one more document fits, counting those still closing: for a closing one to finish, or
+   * for the least recently used idle one to unload. False when every document is in use.
+   */
+  async function makeRoom(): Promise<boolean> {
+    while (entries.size >= maxDocuments) {
+      let closingEntry: Entry<S> | undefined, oldest: Entry<S> | undefined;
+      for (const entry of entries.values()) {
+        if (entry.state === "closing") closingEntry ??= entry;
+        else if (idle(entry) && (oldest === undefined || entry.lastUsed < oldest.lastUsed)) oldest = entry;
+      }
+      if (closingEntry !== undefined) await closingEntry.closed;
+      else if (oldest !== undefined) await unload(oldest);
+      else return false;
+    }
     return true;
   }
 
@@ -207,8 +216,10 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
       let entry = entries.get(id);
       if (entry?.state === "closing") { await entry.closed; continue; }
       if (entry === undefined) {
-        if (!makeRoom()) return "full";
-        entry = start(id);
+        if (!(await makeRoom())) return "full";
+        // Another request may have started it while this one waited for room; nothing awaits between here and start().
+        entry = entries.get(id) ?? (entries.size < maxDocuments ? start(id) : undefined);
+        if (entry === undefined) continue;
       }
       entry.holds++;
       clearTimeout(entry.timer);
