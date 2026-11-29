@@ -85,6 +85,16 @@ jobs:
       - name: Test installed package consumer
         run: pnpm test:package
 
+      # The starter installs the published packages from npm, as a copy of it would, not the
+      # workspace's: it checks the latest release with the starter's own lockfile.
+      - name: Check, test and build the starter template
+        working-directory: templates/tiptap-react
+        run: |
+          npm ci
+          npm run check
+          npm test
+          npm run build
+
       - name: Check documentation
         run: pnpm docs:check
 
