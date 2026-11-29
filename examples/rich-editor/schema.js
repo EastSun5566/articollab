@@ -34,7 +34,8 @@ const href = { "~standard": { version: 1, vendor: "example", validate: (value) =
 /**
  * One shared rich text. Marks match ProseMirror's: bold, italic and code continue when you type at
  * their end, links do not. Each paragraph, a run of text between "\n"s, can be a heading, a list item
- * (nested by `indent`), part of a quote or a line of a code block. An image is one element of the text.
+ * (nested by `indent`), part of a quote or a line of a code block. An image is one element of the text,
+ * and a horizontal rule one element on a line of its own.
  */
 export const Note = defineDocument({
   body: text({
@@ -46,7 +47,8 @@ export const Note = defineDocument({
       quote: { payload: oneOf([true]) },
       code: { payload: oneOf([true]) },
     },
-    embeds: { image: { payload: image } },
+    // A horizontal rule is an embed alone on its line.
+    embeds: { image: { payload: image }, rule: {} },
   }),
 });
 
@@ -54,9 +56,9 @@ export const Note = defineDocument({
 /** @typedef {NonNullable<(typeof Note.definition.body)["blocks"]>} NoteBlocks */
 /** @typedef {import("@articollab/core").DocumentOperation<typeof Note.definition>} NoteOperation */
 
-/** The editor's schema: ProseMirror's basic nodes and marks, with inline images and without rules, plus lists. */
+/** The editor's schema: ProseMirror's basic nodes and marks, with inline images and horizontal rules, plus lists. */
 export const editorSchema = new Schema({
-  nodes: addListNodes(basic.spec.nodes.remove("horizontal_rule"), "paragraph block*", "block"),
+  nodes: addListNodes(basic.spec.nodes, "paragraph block*", "block"),
   marks: basic.spec.marks,
 });
 
@@ -74,7 +76,8 @@ export function keepSafeLinks({ batch }) {
   return batch.operations.flatMap((operation) => {
     if (operation.type === "text/mark" && operation.key === "link" && operation.value !== null &&
       !(typeof operation.value === "string" && /^https?:\/\//.test(operation.value))) return [];
-    if ((operation.type === "text/embed" || operation.type === "text/set") && !/^https?:\/\//.test(operation.value.src)) {
+    if ((operation.type === "text/embed" || operation.type === "text/set") && operation.key === "image" &&
+      !/^https?:\/\//.test(operation.value.src)) {
       return [{ ...operation, value: REMOVED_IMAGE }];
     }
     return [operation];

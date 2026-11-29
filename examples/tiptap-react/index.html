@@ -55,7 +55,8 @@
     .rich-text code { background: #eef2f7; border-radius: .2rem; padding: 0 .2rem; font: .9em ui-monospace, monospace; }
     .rich-text a { color: #205faa; }
     .rich-text img { max-width: 12rem; max-height: 8rem; vertical-align: text-bottom; }
-    .rich-text img.ProseMirror-selectednode { outline: 2px solid #205faa; }
+    .rich-text img.ProseMirror-selectednode, .rich-text hr.ProseMirror-selectednode { outline: 2px solid #205faa; }
+    .rich-text hr { border: 0; border-top: 2px solid #c9d4e0; margin: .75rem 0; }
     .remote-selection { background: #f5d9bd; }
     .remote-caret { position: relative; border-left: 2px solid #b35400; margin: 0 -1px; }
     .remote-caret::after { content: attr(data-label); position: absolute; z-index: 1; left: -2px; bottom: 100%; padding: 0 .3rem;
@@ -95,7 +96,7 @@
       <p>Each writer is a React tree with a Tiptap editor on the same Articollab Text. Format with the toolbar or the usual
         shortcuts, pick a language for a code block, press <kbd>Shift</kbd>+<kbd>Enter</kbd> for a new line, and turn a
         writer <strong>Offline</strong> to keep editing until it reconnects. <strong>Image</strong> puts an image in the
-        text, or describes the selected one. Undo takes back only your own edits, and the server drops links, and empties
+        text, or describes the selected one; <strong>Rule</strong> or <code>---</code> adds a horizontal rule. Undo takes back only your own edits, and the server drops links, and empties
         images, that are not <code>http:</code> or <code>https:</code>. React and Tiptap load from esm.sh.</p>
     </header>
     <div id="app"></div>

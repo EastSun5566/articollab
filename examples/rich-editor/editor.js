@@ -5,7 +5,7 @@ import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirr
 import { EditorState, NodeSelection, Plugin } from "prosemirror-state";
 import { editorSchema } from "./schema.js";
 
-/** @typedef {"bold" | "italic" | "code" | "link" | "image" | "heading1" | "heading2" | "heading3" | "bullets" | "numbers" | "quote" | "codeBlock" | "undo" | "redo"} Command */
+/** @typedef {"bold" | "italic" | "code" | "link" | "image" | "rule" | "heading1" | "heading2" | "heading3" | "bullets" | "numbers" | "quote" | "codeBlock" | "undo" | "redo"} Command */
 /** @typedef {import("@articollab/prosemirror").RemoteSelection} RemoteSelection */
 /** @typedef {import("@articollab/prosemirror").RemoteSelectionStatus} RemoteStatus */
 
@@ -54,6 +54,11 @@ const commands = {
   numbers: toggleList(nodeType("ordered_list")),
   quote: (state, dispatch) => (inside(state, nodeType("blockquote")) ? lift(state, dispatch) : wrapIn(nodeType("blockquote"))(state, dispatch)),
   codeBlock: toggleBlock(nodeType("code_block")),
+  // A rule splits the paragraph it is put in, as a line of its own.
+  rule: (state, dispatch) => {
+    dispatch?.(state.tr.replaceSelectionWith(nodeType("horizontal_rule").create()).scrollIntoView());
+    return true;
+  },
 };
 
 /** Another writer's caret, labeled. @param {string} label */
@@ -80,11 +85,11 @@ export async function createRichEditor(parent, doc, options) {
   const { basicMapping, isComposing, remoteSelections, selectionCursors, setRemoteSelections, textSync, textToDoc } =
     await import("@articollab/prosemirror");
   // The Text takes headings 1 to 3 and indents up to 8: deeper ones come back within them. Inline
-  // images are the Text's image embeds.
+  // images and horizontal rules are the Text's image and rule embeds.
   /** @type {import("@articollab/prosemirror").TextMapping} */
   const mapping = { ...basicMapping, heading: { node: "heading", levels: [1, 2, 3] },
     ...(basicMapping.lists === undefined ? {} : { lists: { ...basicMapping.lists, maxIndent: 8 } }),
-    embeds: { image: { node: "image" } } };
+    embeds: { image: { node: "image" }, rule: { node: "horizontal_rule" } } };
   /** @param {"link" | "undo" | "redo"} command */
   const delegate = (command) => () => { options.onCommand(command); return true; };
   /** Keys do nothing while a composition is open: the input method owns them. @param {import("prosemirror-state").Command} command

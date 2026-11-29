@@ -130,6 +130,22 @@ describe("Tiptap React example", { timeout: 30_000 }, () => {
     assert.ok((server.commitsSince(0) ?? []).length > 0);
   });
 
+  it("shares a horizontal rule as a line of its own, which the server keeps", async (t) => {
+    const { mounted, editor, button, html, pane } = await page(t);
+    const a = () => editor("Writer A");
+    await until(() => pane("Writer A").querySelector(".badge")?.textContent === "Live" &&
+      pane("Writer B").querySelector(".badge")?.textContent === "Live", "both writers to connect");
+    act(() => { a().commands.insertContent("above"); });
+    act(() => { button("Writer A", "Rule").click(); });
+    act(() => { a().commands.insertContent("below"); });
+    await until(() => html("Writer B") === html("Writer A") && html("Writer B").includes("<hr>"), "B to see the rule",
+      () => html("Writer A") + " / " + html("Writer B"));
+    assert.equal(html("Writer B"), "<p>above</p><hr><p>below</p>");
+    const body = mounted.writers[1]!.sync.doc.state.body;
+    assert.equal(body.toString(), "above\n\uFFFC\nbelow");
+    assert.deepEqual(body.embedAt(6), { rule: {} });
+  });
+
   it("shares inline images, describes one with a new value of its element, and empties an unsafe one", async (t) => {
     const { mounted, editor, button, html, pane } = await page(t);
     const a = () => editor("Writer A"), b = () => editor("Writer B");
