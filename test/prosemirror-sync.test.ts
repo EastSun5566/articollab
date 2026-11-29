@@ -565,4 +565,30 @@ describe("ProseMirror remote selections", () => {
     assert.deepEqual(setRemoteSelections(a.view, [{ label: "B", selection: selectionCursors(b.state)! }]), [{ label: "B", resolved: false }]);
     assert.deepEqual(drawn(), []);
   });
+  it("draws none while this writer composes, even at another writer's caret, and draws them again after", async () => {
+    const { writer, sync } = open();
+    const a = writer(), b = writer(), c = writer();
+    a.type("hello world"); sync();
+    b.select(7); // Where A composes: a caret right there makes Chrome keep the first candidate.
+    c.select(7, 12);
+    const others = () => [{ label: "B", selection: selectionCursors(b.state)! }, { label: "C", selection: selectionCursors(c.state)! }];
+    setRemoteSelections(a.view, others());
+    const drawn = () => a.remote.getState(a.state)!.decorations.find().map(({ from, to }) => [from, to]);
+    assert.deepEqual(drawn(), [[7, 7], [7, 12], [12, 12]]);
+    a.select(7);
+    a.view.dom.dispatchEvent(new window.CompositionEvent("compositionstart"));
+    assert.deepEqual(drawn(), []);
+    assert.equal(a.view.dom.querySelector(".articollab-caret, .articollab-selection"), null);
+    a.view.dispatch(a.state.tr.insertText("ㄏ"));
+    // Selections that arrive meanwhile wait too.
+    assert.deepEqual(setRemoteSelections(a.view, others()), [{ label: "B", resolved: false }, { label: "C", resolved: false }]);
+    assert.deepEqual(drawn(), []);
+    a.view.dispatch(a.state.tr.insertText("好", 7, 8));
+    a.view.dom.dispatchEvent(new window.CompositionEvent("compositionend"));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(a.doc.state.body.toString(), "hello 好world");
+    // B's caret binds to the space before it, so it stays before the composed text.
+    assert.deepEqual(drawn(), [[7, 7], [8, 13], [13, 13]]);
+    assert.equal(a.view.dom.querySelectorAll(".articollab-caret").length, 2);
+  });
 });

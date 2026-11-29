@@ -1024,7 +1024,7 @@ Import from `"@articollab/prosemirror"`; it needs `prosemirror-model`, `prosemir
 **Selections**
 - `selectionCursors()` returns `undefined` while composing or without the plugin. A caret is one cursor bound left; a range binds its start right and its end left.
 - `resolveSelection()` returns `undefined` while composing, without the plugin, or while a cursor's anchor is unknown here. A selection whose text was deleted collapses instead of inverting.
-- `remoteSelections()` places selections from their cursors when they are set and after each change from the Text, and maps them through local changes in between. While composing it draws none.
+- `remoteSelections()` places selections from their cursors when they are set and after each change from the Text, and maps them through local changes in between. At `compositionstart`, and for as long as a composition is open, it draws none: a caret next to the composed text makes Chrome keep the first candidate. They are drawn again when the editor shows the Text after the composition.
 
 ## Tiptap
 
