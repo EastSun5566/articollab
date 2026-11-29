@@ -2,6 +2,28 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [0.12.0-beta.1](https://github.com/EastSun5566/articollab/compare/abdfde470e1441abd783d892db54ae8b31f4f419...v0.12.0-beta.1) (2026-11-29)
+
+### Features
+
+* Serve many documents from one sync handler with [`createSyncHost()`](docs/sync.md#serve-many-documents).
+* Share a Postgres pool across server stores. Renewable leases prevent a previous owner from writing after another host takes over. Multiple hosts can initialize the tables at the same time.
+* Store [inline objects in Text](docs/collections.md#embed-objects-in-text) and map them to inline nodes in ProseMirror and Tiptap.
+
+### Bug Fixes
+
+* Hide remote selections during input-method composition in ProseMirror so Chrome does not keep an intermediate candidate in the confirmed text.
+
+### Examples
+
+* Switch between separately saved lists in the [React todo list](examples/README.md#react-todo-list).
+* Restore an offline draft after reload and review a replacement in the [rich text editor](examples/README.md#rich-text-editor).
+* Review a proposed move against the current board in the [Kanban example](examples/README.md#review-a-card-move).
+
+### Upgrading
+
+Upgrade all readers before enabling Text embeds. Older readers, including 0.12.0-beta.0, reject embed operations and snapshots containing embeds. Stop advisory-lock writers before switching the same documents to a pool. See the [upgrade guide](docs/upgrading.md#upgrading-from-011-to-012).
+
 ## [0.12.0-beta.0](https://github.com/EastSun5566/articollab/compare/v0.11.0...caa028e9e8340a1c9d28b5be3c37cb35cdba1ff6) (2026-11-29)
 
 ### ⚠ BREAKING CHANGES
