@@ -7,7 +7,7 @@ import { EditorState, TextSelection, type Command } from "prosemirror-state";
 import {
   createClient, createServer, defineDocument, text, type ClientBatch, type ClientDocument, type DocumentOperation, type PayloadSchema,
 } from "@articollab/core";
-import { remoteSelections, textSync, type TextSyncOptions } from "@articollab/prosemirror";
+import { basicMapping, remoteSelections, textSync, type TextMapping, type TextSyncOptions } from "@articollab/prosemirror";
 
 // A DOM for prosemirror-view, which reads it when it is first imported.
 const window = new Window();
@@ -17,14 +17,26 @@ const { EditorView } = await import("prosemirror-view");
 const href: PayloadSchema<string> = { "~standard": { version: 1, vendor: "test", validate: (value) =>
   typeof value === "string" ? { value } : { issues: [{ message: "Expected a URL string" }] } } };
 
-/** A note with every mark and paragraph attribute `basicMapping` and Tiptap's `starterKitMapping` use. */
+type Image = { readonly src: string; readonly alt?: string; readonly title?: string };
+const image: PayloadSchema<Image> = { "~standard": { version: 1, vendor: "test", validate: (value) =>
+  typeof value === "object" && value !== null && "src" in value && typeof value.src === "string"
+    ? { value } : { issues: [{ message: "Expected an image with a src" }] } } };
+
+/**
+ * A note with every mark and paragraph attribute `basicMapping` and Tiptap's `starterKitMapping` use,
+ * and images and mentions as embeds.
+ */
 export const Note = defineDocument({
   body: text({
     marks: { bold: { expand: "after" }, italic: { expand: "after" }, strike: { expand: "after" }, underline: { expand: "after" },
       code: { expand: "after" }, link: { expand: "none", payload: href } },
     blocks: { heading: {}, list: {}, indent: {}, quote: {}, code: {} },
+    embeds: { image: { payload: image }, mention: {} },
   }),
 });
+
+/** `basicMapping` with the basic schema's inline images as the Text's image embeds. */
+export const imageMapping: TextMapping = { ...basicMapping, embeds: { image: { node: "image" } } };
 type Operation = DocumentOperation<typeof Note.definition>;
 type Batch = ClientBatch<Operation>;
 

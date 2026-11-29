@@ -9,7 +9,7 @@ import { createClient, createUndoManager } from "@articollab/core";
 import {
   basicMapping, isComposing, redo, resolveSelection, selectionCursors, setRemoteSelections, textSync, textToDoc, undo,
 } from "@articollab/prosemirror";
-import { editorSchema, end, json, network, Note } from "./prosemirror-helpers.ts";
+import { editorSchema, end, imageMapping, json, network, Note } from "./prosemirror-helpers.ts";
 
 const nodes = editorSchema.nodes, marks = editorSchema.marks;
 const networks: ReturnType<typeof network>[] = [];
@@ -235,6 +235,142 @@ describe("ProseMirror sync", () => {
   });
 });
 
+describe("ProseMirror sync of embeds", () => {
+  const cat = { src: "https://example.com/cat.png", alt: "a cat" };
+  /** The editor shows exactly the standard shape of the writer's Text, with images. */
+  const showsImages = (w: ReturnType<ReturnType<typeof network>["writer"]>) => {
+    assert.equal(json(w.state), JSON.stringify(textToDoc(w.doc.state.body, editorSchema, imageMapping).toJSON()));
+  };
+  const operations = (w: ReturnType<ReturnType<typeof network>["writer"]>) =>
+    w.outbox.flatMap((batch) => batch.operations.map(({ type }) => type));
+
+  it("writes an inserted image as an embed, and a changed one as a new value of the same element", () => {
+    const { writer, sync } = open();
+    const a = writer({ mapping: imageMapping }), b = writer({ mapping: imageMapping });
+    a.type("ab");
+    a.select(2);
+    a.view.dispatch(a.state.tr.replaceSelectionWith(nodes.image!.create(cat)));
+    assert.deepEqual(plain(a.doc.state.body.toDelta()), [{ insert: "a" }, { insert: { image: { alt: "a cat", src: cat.src } } }, { insert: "b" }]);
+    showsImages(a);
+    sync();
+    showsImages(b);
+    assert.equal(json(b.state), json(a.state));
+
+    // A new alt text keeps the element: one text/set, and b's caret after the image stays there.
+    a.send();
+    b.select(3);
+    const caret = selectionCursors(b.state)!;
+    a.view.dispatch(a.state.tr.setNodeMarkup(2, null, { ...cat, alt: "a black cat" }));
+    assert.deepEqual(operations(a), ["text/set"]);
+    sync();
+    assert.deepEqual(plain(b.doc.state.body.embedAt(1)), { image: { alt: "a black cat", src: cat.src } });
+    assert.equal(b.doc.state.body.cursorIndex(caret.from), 2);
+    assert.equal(b.state.selection.from, 3);
+    showsImages(b);
+
+    // A link over the image, and typing on both sides of it.
+    a.select(1, 4);
+    a.run(toggleMark(marks.link!, { href: "https://example.com" }));
+    a.select(2); a.type("<");
+    a.select(4); a.type(">");
+    sync();
+    assert.deepEqual(plain(b.doc.state.body.toDelta()), [
+      { insert: "a<", attributes: { link: "https://example.com" } },
+      { insert: { image: { alt: "a black cat", src: cat.src } }, attributes: { link: "https://example.com" } },
+      { insert: ">b", attributes: { link: "https://example.com" } },
+    ]);
+    assert.equal(json(b.state), json(a.state));
+  });
+
+  it("shows embeds from elsewhere, and changes of their value, by rebuilding only their node", () => {
+    const { writer, sync } = open();
+    const a = writer({ mapping: imageMapping });
+    a.type("one\ntwo\nthree");
+    sync();
+    const first = a.state.doc.child(0);
+    a.doc.state.body.insertEmbed(9, "image", { src: "https://example.com/1.png" });
+    showsImages(a);
+    assert.equal(a.state.doc.child(2).child(1).type.name, "image");
+    a.doc.state.body.setEmbed(9, { src: "https://example.com/2.png" });
+    assert.equal(a.state.doc.child(2).child(1).attrs.src, "https://example.com/2.png");
+    showsImages(a);
+    // Rebuilt: the paragraph with the image and one neighbor on each side.
+    assert.equal(a.state.doc.child(0), first, "a paragraph further away keeps its node");
+  });
+
+  it("keeps an embed the editor cannot show while the text around it is edited", () => {
+    const { writer, sync } = open();
+    const a = writer({ mapping: imageMapping }), plainEditor = writer();
+    a.type("ab");
+    sync();
+    a.doc.state.body.insertEmbed(1, "mention", { user: "kim" });
+    a.doc.state.body.insertEmbed(1, "image", cat);
+    sync();
+    // A mention without a mapping, and an image under basicMapping, show as U+FFFC.
+    assert.equal(a.state.doc.textContent, "a\uFFFCb");
+    assert.equal(plainEditor.state.doc.textContent, "a\uFFFC\uFFFCb");
+    plainEditor.select(5); plainEditor.type("c");
+    plainEditor.select(1); plainEditor.type("0");
+    a.select(1, 2);
+    a.run(toggleMark(marks.strong!));
+    sync();
+    assert.deepEqual(plain(a.doc.state.body.toDelta()), [
+      { insert: "0" }, { insert: "a", attributes: { bold: true } }, { insert: { image: cat } }, { insert: { mention: { user: "kim" } } }, { insert: "bc" },
+    ]);
+    assert.equal(json(plainEditor.state), JSON.stringify(textToDoc(plainEditor.doc.state.body, editorSchema).toJSON()));
+    showsImages(a);
+    // Deleting the U+FFFC deletes the embed.
+    plainEditor.select(3, 4);
+    plainEditor.run(baseKeymap.Backspace!);
+    sync();
+    assert.deepEqual(plain(a.doc.state.body.toDelta()), [
+      { insert: "0" }, { insert: "a", attributes: { bold: true } }, { insert: { mention: { user: "kim" } } }, { insert: "bc" },
+    ]);
+  });
+
+  it("shows an image from a code line as its node once the line is not code", () => {
+    const { writer } = open();
+    const a = writer({ mapping: imageMapping });
+    a.type("ab");
+    a.doc.state.body.insertEmbed(1, "image", cat);
+    a.doc.state.body.formatBlocks(0, 0, "code", true);
+    assert.equal(a.state.doc.textContent, "a\uFFFCb");
+    showsImages(a);
+    a.run(setBlockType(nodes.paragraph!));
+    assert.equal(a.state.doc.firstChild?.child(1).type.name, "image");
+    assert.deepEqual(plain(a.doc.state.body.embedAt(1)), { image: cat });
+    showsImages(a);
+  });
+
+  it("composes next to an image, and brings a deleted image back with undo", () => {
+    const { writer, sync } = open();
+    let history: ReturnType<typeof createUndoManager> | undefined;
+    const a = writer((doc) => ({ mapping: imageMapping, history: history = createUndoManager(doc, { captureTimeout: 0 }) }));
+    const b = writer({ mapping: imageMapping });
+    a.type("ab");
+    a.select(2);
+    a.view.dispatch(a.state.tr.replaceSelectionWith(nodes.image!.create(cat)));
+    sync();
+    // Composing right after the image while another writer types.
+    a.select(3);
+    a.compose(["ㄏ", "好"]);
+    b.select(1); b.type("x");
+    sync();
+    a.finish();
+    assert.equal(a.doc.state.body.toString(), "xa\uFFFC好b");
+    showsImages(a);
+    // Deleting the image, then undoing it: its value comes back.
+    a.select(3, 4);
+    a.run(baseKeymap.Backspace!);
+    assert.equal(a.doc.state.body.toString(), "xa好b");
+    assert.equal(a.run(undo(history!)), true);
+    assert.deepEqual(plain(a.doc.state.body.embedAt(2)), { image: { alt: "a cat", src: cat.src } });
+    showsImages(a);
+    sync();
+    assert.equal(json(b.state), json(a.state));
+  });
+});
+
 describe("ProseMirror sync of large documents", () => {
   it("reads only the changed part of the Text, for a local keystroke and a remote one", () => {
     const { writer, sync } = open();
@@ -312,6 +448,23 @@ describe("ProseMirror sync of input method compositions", () => {
     assert.equal(a.doc.state.body.cursorIndex(selectionCursors(a.state)!.from), 3);
     sync();
     assert.equal(json(b.state), json(a.state));
+  });
+
+  it("writes a composition where it was typed, before text equal to it", () => {
+    const { writer, sync } = open();
+    const a = writer(), b = writer();
+    a.type("好好");
+    a.select(1, 2);
+    a.run(toggleMark(marks.strong!));
+    sync();
+    // 好 typed before the bold 好, while another writer types elsewhere.
+    a.select(1);
+    a.compose(["ㄏ", "好"]);
+    b.select(end(b.state)); b.type("!");
+    sync();
+    a.finish();
+    assert.deepEqual(plain(a.doc.state.body.toDelta()), [{ insert: "好好", attributes: { bold: true } }, { insert: "好!" }]);
+    assert.equal(a.doc.state.body.cursorIndex(selectionCursors(a.state)!.from), 1);
   });
 
   it("gives typed-over marks to the confirmed text, with or without changes from elsewhere", () => {
