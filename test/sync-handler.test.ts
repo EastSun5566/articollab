@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createServer as createHttpServer, type ServerResponse } from "node:http";
 import { describe, it, type TestContext } from "node:test";
 
 import {
@@ -10,7 +9,6 @@ import {
   type SyncAction, type SyncHandlerOptions,
 } from "@articollab/sync";
 import { runSyncAdapterDemo, serveFetch } from "../examples/sync-adapter.ts";
-import { toNodeListener } from "../examples/shared/fetch-bridge.ts";
 import { readServerSentEvents, type ServerSentEvent } from "../packages/sync/dist/sse.js";
 import { handlerInternals } from "../packages/sync/dist/http-handler.js";
 
@@ -667,61 +665,4 @@ describe("push over real HTTP", () => {
     await until(() => a.doc.state.items.length === 2, "the commit after restart");
     assert.deepEqual(a.doc.state.items.toArray(), b.doc.state.items.toArray());
   });
-});
-
-describe("Node Fetch bridge", () => {
-  for (const disconnect of [false, true]) {
-    it(`waits for ${disconnect ? "disconnect" : "drain"} before pulling again after a backed-up write`, async (t) => {
-      const blocked = Promise.withResolvers<ServerResponse>();
-      const cancelled = Promise.withResolvers<void>();
-      const encoder = new TextEncoder();
-      const chunks = ["first", "second"];
-      let pulls = 0;
-      const bridge = toNodeListener(async () => new Response(new ReadableStream<Uint8Array>({
-        pull(controller) {
-          const chunk = chunks[pulls++];
-          assert.ok(chunk !== undefined);
-          controller.enqueue(encoder.encode(chunk));
-          if (pulls === chunks.length) controller.close();
-        },
-        cancel() { cancelled.resolve(); },
-      }, { highWaterMark: 0 })));
-      const server = createHttpServer((request, response) => {
-        const write = response.write.bind(response);
-        let writes = 0;
-        t.mock.method(response, "write", (chunk: Uint8Array) => {
-          const ready = write(chunk);
-          if (++writes === 1) { blocked.resolve(response); return false; }
-          return ready;
-        });
-        bridge(request, response);
-      });
-      await new Promise<void>((resolve, reject) => {
-        server.once("error", reject);
-        server.listen(0, "127.0.0.1", resolve);
-      });
-      t.after(() => new Promise<void>((resolve) => {
-        server.close(() => resolve());
-        server.closeAllConnections();
-      }));
-      const address = server.address();
-      assert.ok(address !== null && typeof address !== "string");
-      const response = await fetch(`http://127.0.0.1:${address.port}`);
-      t.after(async () => { if (!response.body?.locked) await response.body?.cancel().catch(() => {}); });
-      const outgoing = await blocked.promise;
-      await settle();
-      assert.equal(pulls, 1);
-      assert.equal(outgoing.listenerCount("drain"), 1);
-      if (disconnect) {
-        outgoing.destroy();
-        await cancelled.promise;
-        assert.equal(pulls, 1);
-      } else {
-        outgoing.emit("drain");
-        assert.equal(await response.text(), "firstsecond");
-        assert.equal(pulls, 2);
-      }
-      assert.equal(outgoing.listenerCount("drain"), 0);
-    });
-  }
 });

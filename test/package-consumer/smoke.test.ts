@@ -57,7 +57,7 @@ import {
 import {
   CheckpointLockedError, connectSync, createHttpTransport, createSyncHandler, createSyncHost, createWebSocketTransport, openIndexedDbStore, openServer, SyncRequestError,
 } from "@articollab/sync";
-import { openFileServerStore, openFileStore, CheckpointLockedError as NodeLockedError } from "@articollab/sync/node";
+import { openFileServerStore, openFileStore, toFetchRequest, toNodeListener, CheckpointLockedError as NodeLockedError } from "@articollab/sync/node";
 import { openPostgresServerStore, CheckpointLockedError as PostgresLockedError } from "@articollab/sync/postgres";
 import { useCollection, useDocument } from "@articollab/react";
 import { createElement } from "react";
@@ -367,6 +367,8 @@ overSocket.close();
 assert.equal(new SyncRequestError(503).retryable, true);
 
 assert.equal(NodeLockedError, CheckpointLockedError, "both entrypoints share one error class");
+assert.equal(typeof toNodeListener(() => new Response()), "function", "the Node adapter is exported");
+assert.equal(typeof toFetchRequest, "function");
 assert.equal(PostgresLockedError, CheckpointLockedError, "the Postgres entrypoint shares it too");
 const reactDoc = createClient(Board, { clientId: "react", onBatch() {} });
 reactDoc.state.items.push("rendered");
@@ -546,7 +548,8 @@ import {
   type SyncSubscription, type SyncTransport, type CheckpointStore, type ConnectSyncOptions, openIndexedDbStore,
   type IndexedDbCheckpointStore,
 } from "@articollab/sync";
-import { openFileStore, openFileServerStore, type FileStoreOptions, type ServerStore } from "@articollab/sync/node";
+import { openFileStore, openFileServerStore, toFetchRequest, toNodeListener, type FetchRequestOptions, type FileStoreOptions, type ServerStore } from "@articollab/sync/node";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { openPostgresServerStore, type PostgresClient } from "@articollab/sync/postgres";
 import { openServer, persistServer, type PersistedServer, type ServerPersistence } from "@articollab/sync";
 import { createSyncHost, type HostedDocument, type SyncHost, type SyncHostOptions } from "@articollab/sync";
@@ -573,6 +576,9 @@ type IdbSlot = Expect<Equal<Pick<IndexedDbCheckpointStore, "slot" | "key">, { re
 type IdbIsStore = Expect<IndexedDbCheckpointStore extends CheckpointStore ? true : false>;
 type OpenedFile = Expect<Equal<Awaited<ReturnType<typeof openFileStore>>, CheckpointStore>>;
 type FileLocks = Expect<Equal<keyof FileStoreOptions, "locks" | "fs">>;
+type NodeListener = Expect<Equal<ReturnType<typeof toNodeListener>, (incoming: IncomingMessage, outgoing: ServerResponse) => void>>;
+type NodeRequest = Expect<Equal<ReturnType<typeof toFetchRequest>, Request>>;
+type NodeRequestOptions = Expect<Equal<keyof FetchRequestOptions, "signal">>;
 // @ts-expect-error A store needs a database and key.
 void openIndexedDbStore({ database: "d" });
 // @ts-expect-error Slots are a number.
@@ -582,6 +588,7 @@ type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B 
 type Expect<T extends true> = T;
 const Board = defineDocument({ count: value(0), items: list<string>(), body: text() });
 type Shape = typeof Board.definition;
+void toNodeListener(createSyncHost(Board, { open: async () => undefined }));
 type ClientCapacity = Expect<Equal<CreateServerOptions<Shape>["maxClients"], number | undefined>>;
 type Sessions = Expect<Equal<ReturnType<ReturnType<typeof createServer<Shape>>["listClients"]>, readonly ServerClientSession[]>>;
 type SessionServerSeq = Expect<Equal<ServerClientSession["lastServerSeq"], number | null>>;
