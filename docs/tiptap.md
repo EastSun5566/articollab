@@ -7,7 +7,7 @@ Edit a formatted [Text](collections.md#format-text) in a [Tiptap](https://tiptap
 Use Tiptap 3. The scoped packages start with Articollab 0.12.
 
 ```sh
-pnpm add @articollab/core@beta @articollab/sync@beta @articollab/tiptap@beta @tiptap/core @tiptap/pm @tiptap/starter-kit
+pnpm add @articollab/core @articollab/sync @articollab/tiptap @tiptap/core @tiptap/pm @tiptap/starter-kit
 ```
 
 Import the extension from `"@articollab/tiptap"`.

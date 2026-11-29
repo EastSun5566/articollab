@@ -11,8 +11,10 @@ Use Node.js 24 or later and an ESM project (`"type": "module"`).
 Install the core package from npm:
 
 ```sh
-pnpm add @articollab/core@beta
+pnpm add @articollab/core
 ```
+
+If you get an earlier version, check pnpm's [minimum release age](https://pnpm.io/settings/dependency-resolution#minimumreleaseage). It can delay newly published versions.
 
 Save this example as `score.ts` and run `node score.ts`.
 

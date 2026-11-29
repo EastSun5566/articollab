@@ -7,7 +7,7 @@ Read a document, its sync client, presence and undo manager from React component
 Use React 18 or later. The scoped packages start with Articollab 0.12.
 
 ```sh
-pnpm add @articollab/core@beta @articollab/sync@beta @articollab/react@beta react
+pnpm add @articollab/core @articollab/sync @articollab/react react
 ```
 
 Import them from `"@articollab/react"`.
