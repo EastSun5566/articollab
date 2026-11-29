@@ -31,12 +31,15 @@ export const Note = defineDocument({
     marks: { bold: { expand: "after" }, italic: { expand: "after" }, strike: { expand: "after" }, underline: { expand: "after" },
       code: { expand: "after" }, link: { expand: "none", payload: href } },
     blocks: { heading: {}, list: {}, indent: {}, quote: {}, code: {} },
-    embeds: { image: { payload: image }, mention: {} },
+    embeds: { image: { payload: image }, mention: {}, rule: {} },
   }),
 });
 
 /** `basicMapping` with the basic schema's inline images as the Text's image embeds. */
 export const imageMapping: TextMapping = { ...basicMapping, embeds: { image: { node: "image" } } };
+
+/** `imageMapping` with the basic schema's horizontal rules as the Text's rule embeds, a line each. */
+export const ruleMapping: TextMapping = { ...basicMapping, embeds: { image: { node: "image" }, rule: { node: "horizontal_rule" } } };
 type Operation = DocumentOperation<typeof Note.definition>;
 type Batch = ClientBatch<Operation>;
 

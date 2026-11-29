@@ -16,7 +16,9 @@ const Note = defineDocument({
   }),
 });
 
-const Embedded = defineDocument({ body: text({ marks: { bold: { expand: "after" } }, blocks: { code: {} }, embeds: { image: {}, mention: {} } }) });
+const Embedded = defineDocument({
+  body: text({ marks: { bold: { expand: "after" } }, blocks: { code: {}, quote: {}, list: {}, heading: {} }, embeds: { image: {}, mention: {}, rule: {} } }),
+});
 
 const line = (content: string, attributes: Line["attributes"] = {}, marks: Line["runs"][number]["marks"] = {}): Line =>
   ({ runs: content === "" ? [] : [{ text: content, marks }], attributes });
@@ -231,7 +233,7 @@ describe("Embeds", () => {
     assert.equal(images.layout(editor).length, body.length);
   });
 
-  it("converts values with the mapping's functions, and refuses a node that is not an inline leaf", () => {
+  it("converts values with the mapping's functions, and refuses a node that is not a leaf", () => {
     const own = new TextShape(editorSchema, { ...basicMapping, embeds: { image: { node: "image",
       value: (node) => String(node.attrs.src), attrs: (value) => ({ src: value, alt: "picture" }) } } });
     const doc = own.doc([{ runs: [embed("image", "https://example.com/a.png")], attributes: {} }]);
@@ -241,10 +243,72 @@ describe("Embeds", () => {
     const fallback = images.doc([{ runs: [{ text: "a", marks: {} }, embed("image", { alt: "no src" }), embed("image", "just a string")], attributes: {} }]);
     fallback.check();
     assert.equal(fallback.textContent, "a\uFFFC\uFFFC");
-    assert.throws(() => new TextShape(editorSchema, { ...basicMapping, embeds: { rule: { node: "horizontal_rule" } } }),
-      /The horizontal_rule node for the rule embed must be an inline leaf node/);
+    assert.throws(() => new TextShape(editorSchema, { ...basicMapping, embeds: { quote: { node: "blockquote" } } }),
+      /The blockquote node for the quote embed must be a leaf node/);
+    const narrow = new Schema({ nodes: { doc: { content: "paragraph+" }, paragraph: { content: "text*", group: "block" },
+      rule: { group: "block" }, text: {} } });
+    assert.throws(() => new TextShape(narrow, { paragraph: "paragraph", marks: {}, embeds: { rule: { node: "rule" } } }),
+      /The rule node for the rule embed is a block that cannot go in the doc node/);
     assert.throws(() => new TextShape(editorSchema, { ...basicMapping, embeds: { image: { node: "picture" } } }), /no picture node/);
     assert.throws(() => new TextShape(editorSchema, { ...basicMapping, embeds: { br: { node: "hard_break" } } }),
       /The hard_break node is both a line break and the br embed/);
+  });
+});
+
+describe("Block embeds", () => {
+  const rules = new TextShape(editorSchema, { ...basicMapping, embeds: { image: { node: "image" }, rule: { node: "horizontal_rule" } } });
+  const rule = (attributes: Line["attributes"] = {}): Line => ({ runs: [{ embed: { key: "rule", value: {} }, marks: {} }], attributes });
+
+  it("shows a line holding just a block embed as its node, and reads it back with positions", () => {
+    const lines = [line("above"), rule(), line("below")];
+    const doc = rules.doc(lines);
+    doc.check();
+    assert.deepEqual(doc.content.content.map((node) => node.type.name), ["paragraph", "horizontal_rule", "paragraph"]);
+    assert.deepEqual(plain(rules.lines(doc)), plain(lines));
+    // <p>above</p><hr><p>below</p>: the rule is one element, from just before the node to just after it.
+    assert.equal(rules.layout(doc).length, 13);
+    assert.deepEqual([5, 6, 7, 8].map((element) => rules.positionAt(doc, element)), [6, 7, 8, 9]);
+    assert.equal(rules.elementAt(doc, 7), 6, "before the rule");
+    assert.equal(rules.elementAt(doc, 8), 7, "after the rule, as a NodeSelection's end");
+    // A rule at the start and at the end of the document.
+    const edges = [rule(), line("middle"), rule()];
+    assert.deepEqual(plain(rules.lines(rules.doc(edges))), plain(edges));
+  });
+
+  it("puts a block embed in a quote, out of a list, and shows one with more in its line as U+FFFC", () => {
+    const quoted = rules.doc([line("q", { quote: true }), rule({ quote: true }), line("r", { quote: true })]);
+    quoted.check();
+    assert.equal(quoted.childCount, 1);
+    assert.deepEqual(quoted.child(0).content.content.map((node) => node.type.name), ["paragraph", "horizontal_rule", "paragraph"]);
+    assert.deepEqual(plain(rules.lines(quoted)), plain([line("q", { quote: true }), rule({ quote: true }), line("r", { quote: true })]));
+    // In a list it ends the list, and comes back without the list's attributes.
+    const listed = rules.doc([line("a", { list: "bullet" }), rule({ list: "bullet", heading: 1 }), line("b", { list: "bullet" })]);
+    listed.check();
+    assert.deepEqual(listed.content.content.map((node) => node.type.name), ["bullet_list", "horizontal_rule", "bullet_list"]);
+    assert.deepEqual(plain(rules.lines(listed)[1]), plain(rule()));
+    // With text beside it, or on a code line, the line is a paragraph and the rule is U+FFFC.
+    const mixed: Line = { runs: [{ text: "x", marks: {} }, { embed: { key: "rule", value: {} }, marks: {} }], attributes: {} };
+    const shown = rules.doc([mixed, rule({ code: true })]);
+    shown.check();
+    assert.equal(shown.child(0).type.name, "paragraph");
+    assert.equal(shown.child(0).textContent, "x\uFFFC");
+    assert.equal(shown.child(1).type.name, "code_block");
+    assert.equal(shown.child(1).textContent, "\uFFFC");
+    // A rule inside a list item, as ProseMirror allows, reads as a line of its own.
+    const nested = editorSchema.node("doc", null, [editorSchema.node("bullet_list", null, [editorSchema.node("list_item", null, [
+      editorSchema.node("paragraph", null, [editorSchema.text("a")]), editorSchema.node("horizontal_rule")])])]);
+    assert.deepEqual(plain(rules.lines(nested)), plain([line("a", { list: "bullet" }), rule()]));
+  });
+
+  it("reads block embeds from a Text", () => {
+    const doc = createClient(Embedded, { clientId: "a", onBatch() {} });
+    const body = doc.state.body;
+    body.insert(0, "above\n\nbelow");
+    body.insertEmbed(6, "rule", {});
+    const editor = rules.doc(textLines(body));
+    assert.deepEqual(editor.content.content.map((node) => node.type.name), ["paragraph", "horizontal_rule", "paragraph"]);
+    assert.equal(rules.layout(editor).length, body.length);
+    // An editor without the rule in its mapping shows it as U+FFFC.
+    assert.equal(shape.doc(textLines(body)).child(1).textContent, "\uFFFC");
   });
 });

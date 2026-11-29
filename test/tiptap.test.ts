@@ -23,7 +23,7 @@ const TiptapNote = defineDocument({
     marks: { bold: { expand: "after" }, italic: { expand: "after" }, strike: { expand: "after" }, underline: { expand: "after" },
       code: { expand: "after" }, link: { expand: "none" } },
     blocks: { heading: {}, list: {}, indent: {}, quote: {}, code: {} },
-    embeds: { image: {}, mention: {} },
+    embeds: { image: {}, mention: {}, rule: {} },
   }),
 });
 type Batch = ClientBatch<DocumentOperation<typeof TiptapNote.definition>>;
@@ -207,9 +207,31 @@ describe("Tiptap", () => {
     sync();
     assert.equal(json(b.editor), json(a.editor));
     assert.equal(json(a.editor), JSON.stringify(textToDoc(a.doc.state.body, a.editor.schema, mapping).toJSON()));
-    // A block image cannot be an embed.
-    assert.throws(() => new Editor({ extensions: [kit, Image, ArticollabText.configure({ document: a.doc, path: "body", mapping })] }),
-      /The image node for the image embed must be an inline leaf node/);
+  });
+
+  it("stores StarterKit's horizontal rule and a block image as embeds, each a line of its own", () => {
+    const { writer, sync } = network();
+    const mapping = { ...starterKitMapping, embeds: { image: { node: "image" }, rule: { node: "horizontalRule" } } };
+    const make = () => {
+      const each = writer();
+      each.editor.destroy();
+      const editor = new Editor({ extensions: [kit, Image, ArticollabText.configure({ document: each.doc, path: "body", mapping })] });
+      editors.push(editor);
+      return { ...each, editor };
+    };
+    const a = make(), b = make();
+    a.editor.commands.insertContent("Above");
+    a.editor.commands.setHorizontalRule();
+    a.editor.commands.insertContent("Below");
+    a.editor.commands.setImage({ src: "https://example.com/cat.png" });
+    const body = a.doc.state.body;
+    assert.equal(body.toString(), "Above\n\uFFFC\nBelow\n\uFFFC");
+    assert.deepEqual(plain(body.embedAt(6)), { rule: {} });
+    assert.deepEqual(plain(body.embedAt(body.length - 1)), { image: { src: "https://example.com/cat.png" } });
+    assert.deepEqual(a.editor.state.doc.content.content.map((node) => node.type.name), ["paragraph", "horizontalRule", "paragraph", "image"]);
+    sync();
+    assert.equal(json(b.editor), json(a.editor));
+    assert.equal(json(a.editor), JSON.stringify(textToDoc(body, a.editor.schema, mapping).toJSON()));
   });
 
   it("refuses StarterKit's undoRedo and trailingNode, a missing document, and a path that is not a Text", () => {
