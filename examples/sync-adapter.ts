@@ -4,12 +4,12 @@ import { pathToFileURL } from "node:url";
 
 import { createServer, defineDocument, list, type ServerDocument } from "@articollab/core";
 import { connectSync, createHttpTransport, createSyncHandler } from "@articollab/sync";
-import { toNodeListener } from "./shared/fetch-bridge.ts";
+import { toNodeListener } from "@articollab/sync/node";
 
 const Board = defineDocument({ items: list<string>() });
 type Shape = typeof Board.definition;
 
-/** Serves a Fetch API handler on localhost through the example bridge. */
+/** Serves a Fetch API handler on localhost with the Node adapter. */
 export async function serveFetch(handle: (request: Request) => Promise<Response>, port = 0) {
   const http = createHttpServer(toNodeListener(handle));
   await new Promise<void>((resolve, reject) => {

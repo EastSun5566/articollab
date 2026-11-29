@@ -10,6 +10,7 @@ import {
   connectSync, createHttpTransport, createSyncHandler, createWebSocketTransport, SyncRequestError,
   type PresenceSyncClient, type SyncConnection, type SyncHandler, type SyncHandlerOptions, type SyncSocket,
 } from "@articollab/sync";
+import { toFetchRequest } from "@articollab/sync/node";
 
 const Board = defineDocument({ items: list<string>() });
 type Shape = typeof Board.definition;
@@ -43,7 +44,7 @@ async function host(t: TestContext, options: SyncHandlerOptions<Shape> = {}, ser
   const sockets = new WebSocketServer({ noServer: true });
   http.on("upgrade", (incoming, socket, head) => {
     sockets.handleUpgrade(incoming, socket, head, (ws) => {
-      const connection = handle.accept(ws, new Request(new URL(incoming.url ?? "/", "http://sync.test")));
+      const connection = handle.accept(ws, toFetchRequest(incoming));
       ws.on("message", (data) => { connection.message(bytes(data)); });
       ws.on("close", () => { connection.close(); });
     });

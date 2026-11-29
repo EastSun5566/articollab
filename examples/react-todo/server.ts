@@ -5,9 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createSyncHost, openServer } from "@articollab/sync";
-import { openFileServerStore } from "@articollab/sync/node";
+import { openFileServerStore, toNodeListener } from "@articollab/sync/node";
 import { createBrowserAssetHandler } from "../shared/assets.ts";
-import { toNodeListener } from "../shared/fetch-bridge.ts";
 import { editingSchema, Todos } from "./schema.js";
 
 /**
