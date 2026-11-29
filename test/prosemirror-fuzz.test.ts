@@ -171,8 +171,8 @@ function run(seed: number, steps: number, { schema, mapping, commands }: Variant
     writer.view.dispatch(writer.state.tr.setSelection(TextSelection.between(
       doc.resolve(Math.min(from.from, to.from)), doc.resolve(Math.max(from.from, to.from)))));
     const action = pick(5);
-    // An input method composes text in a paragraph: never on a selected rule or image.
-    if (action === 4 && writer.state.selection instanceof TextSelection && writer.state.selection.$from.parent.inlineContent) {
+    // An input method composes in a paragraph's text, or over a selected inline image, never on a selected rule.
+    if (action === 4 && writer.state.selection.$from.parent.inlineContent && writer.state.selection.$to.parent.inlineContent) {
       const { from: at, to: end } = writer.state.selection;
       trace.push(`${step} compose`);
       writer.binding.startComposition(writer.state);
