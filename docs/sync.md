@@ -7,10 +7,8 @@ Use `@articollab/sync` to submit edits and receive ordered commits over HTTP or 
 Install the core and sync packages:
 
 ```sh
-pnpm add @articollab/core@beta @articollab/sync@beta
+pnpm add @articollab/core @articollab/sync
 ```
-
-If an API is missing after installing `@beta`, check the installed versions. A [minimum release age](https://pnpm.io/settings/dependency-resolution#minimumreleaseage) can delay installation of a new beta.
 
 ## Serve the routes
 
@@ -66,7 +64,7 @@ export const handleSync = createSyncHandler(Board, persisted.server, {
 
 `openServer` restores the server from the store: its latest checkpoint, then every change saved after it. An empty store starts a new server. It takes the same options as `createServer`, such as `resolve` and `maxHistory`, except `checkpoint`. With `persist`, the handler saves at the same points as with `saveCheckpoint`: before it answers a write and before it pushes a commit. A failed save also answers 503 until you open the server again from the store.
 
-For Postgres, pass a pool (Articollab 0.12.0-beta.1 or later):
+For Postgres, pass a pool:
 
 ```ts
 import pg from "pg";
@@ -102,7 +100,7 @@ To keep the log somewhere else, implement a [`ServerStore`](reference.md#server-
 
 ## Serve many documents
 
-`createSyncHost` serves every document of one schema from one handler (Articollab 0.12.0-beta.1 or later). It opens a document when a request first needs it and unloads it when no one uses it:
+`createSyncHost` serves every document of one schema from one handler. It opens a document when a request first needs it and unloads it when no one uses it:
 
 ```ts
 import { join } from "node:path";
