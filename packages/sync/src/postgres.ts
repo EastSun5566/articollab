@@ -111,9 +111,21 @@ export async function openPostgresServerStore(options: PostgresServerStoreOption
   documents.set(name, true);
   let guard: Guard;
   try {
-    await connection.query(`CREATE TABLE IF NOT EXISTS ${checkpoints} (document text PRIMARY KEY, checkpoint json NOT NULL)`);
-    await connection.query(`CREATE TABLE IF NOT EXISTS ${entries} (document text NOT NULL, position bigint NOT NULL, ` +
-      "entry json NOT NULL, PRIMARY KEY (document, position))");
+    const leaseTable = pool === undefined ? "" :
+      `CREATE TABLE IF NOT EXISTS ${table}_leases (document text PRIMARY KEY, epoch bigint NOT NULL,
+        owner text, expires_at timestamptz NOT NULL);`;
+    // Bootstrap once per transaction on one connection, even when query() uses a pool.
+    // The bigint lock key space is separate from the document guard's two integers.
+    await connection.query(`
+      DO $articollab$
+      BEGIN
+        PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('articollab:store-schema:${table}', 0));
+        CREATE TABLE IF NOT EXISTS ${checkpoints} (document text PRIMARY KEY, checkpoint json NOT NULL);
+        CREATE TABLE IF NOT EXISTS ${entries} (document text NOT NULL, position bigint NOT NULL,
+          entry json NOT NULL, PRIMARY KEY (document, position));
+        ${leaseTable}
+      END;
+      $articollab$`);
     guard = pool === undefined
       ? await lockedGuard(connection, table, document, checkpoints, entries)
       : await leasedGuard(connection, table, document, checkpoints, entries, leaseTtl);
@@ -220,8 +232,6 @@ async function leasedGuard(
   pool: PostgresClient, table: string, document: string, checkpoints: string, entries: string, ttl: number
 ): Promise<Guard> {
   const leases = `${table}_leases`;
-  await pool.query(`CREATE TABLE IF NOT EXISTS ${leases} (document text PRIMARY KEY, epoch bigint NOT NULL, ` +
-    "owner text, expires_at timestamptz NOT NULL)");
   const owner = crypto.randomUUID();
   const duration = "$3::bigint * interval '1 millisecond'";
   // Time comes from the database, so hosts with different clocks agree on when a lease expires.
