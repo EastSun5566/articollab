@@ -15,6 +15,7 @@ export {
   setRemoteSelections,
   textToDoc,
   type CursorSelection,
+  type EmbedMapping,
   type MarkMapping,
   type RemoteSelection,
   type RemoteSelectionsOptions,

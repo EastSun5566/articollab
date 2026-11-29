@@ -265,6 +265,38 @@ A `text()` without `blocks` is unchanged, and `toDelta()` lists only marks. Nest
 
 `toDelta(index, count)` and `blocks(index, count)` read only part of a long Text (0.12 or later). To edit a formatted Text in an editor, use the [ProseMirror plugin](prosemirror.md).
 
+### Embed objects in text
+
+Embeds require [Articollab 0.12 or later](reference.md#compatibility), in every reader of the document.
+
+List the kinds of object a Text can hold, then insert them. Each one is a single element, like a character:
+
+```ts
+const Note = defineDocument({
+  body: text({
+    marks: { link: { expand: "none" } },
+    embeds: { image: { payload: z.object({ src: z.string().url(), alt: z.string().optional() }) }, mention: {} },
+  }),
+});
+
+doc.state.body.insert(0, "See ");
+doc.state.body.insertEmbed(4, "image", { src: "https://example.com/cat.png" });
+console.log(doc.state.body.length); // 5
+console.log(doc.state.body.toString()); // "See \uFFFC"
+console.log(doc.state.body.toDelta());
+// [{ insert: "See " }, { insert: { image: { src: "https://example.com/cat.png" } } }]
+doc.state.body.setEmbed(4, { src: "https://example.com/cat.png", alt: "A cat" });
+console.log(doc.state.body.embedAt(4)); // { image: { src: "https://example.com/cat.png", alt: "A cat" } }
+```
+
+- An embed is one element: it counts 1 in indices and lengths, cursors anchor to it, marks cover it (an image can be a link), and `delete` removes it.
+- The string, `values()` and change events show it as `"\uFFFC"` (OBJECT REPLACEMENT CHARACTER). `toDelta()` shows its object, as Quill does, in a run of its own. A `"\uFFFC"` that someone types is a character, not an embed: `embedAt` tells them apart.
+- `setEmbed(index, value)` gives an embed a new value of the same kind and keeps its element, so its marks and the cursors around it stay. When writers set one embed at the same time, the value the server applied last wins. A new value for an embed that another writer deleted meanwhile has no effect.
+- Each kind's `payload` schema checks its values, locally and on the server, like a mark's. An embed's value is any JSON but `null`.
+- A change event lists the embeds it inserted or changed in `embeds`, with their index after the event and their whole object. A new value alone changes no character, so its event has no `changes`.
+
+A `text()` without `embeds` is unchanged, and `toDelta()` inserts are strings. Undo puts a deleted embed back with its value and marks, and takes back a new value that no one has changed since.
+
 ## Validate payloads
 
 Payload schemas require [Articollab 0.10 or later](reference.md#compatibility).

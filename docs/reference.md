@@ -4,7 +4,7 @@ Look up the public API and exact collaboration contracts here. For a runnable in
 
 ## Compatibility
 
-Articollab 0.12 adds Text range reads, the [ProseMirror plugin](#prosemirror), the [Tiptap extension](#tiptap), the [sync host](#sync-host), `handler.close()` and Postgres stores on a `pool`. Articollab 0.11 added the [React hooks](#react) and [server stores](#server-persistence). Articollab 0.10 added Text marks and paragraph attributes, undo and redo, `track()` and `settled()`, payload schemas, Counters, presence, store `slots` and the WebSocket transport. Articollab 0.9 added List moves and the `transform` event.
+Articollab 0.12 adds Text range reads, [Text embeds](#text-embeds), the [ProseMirror plugin](#prosemirror), the [Tiptap extension](#tiptap), the [sync host](#sync-host), `handler.close()` and Postgres stores on a `pool`. Articollab 0.11 added the [React hooks](#react) and [server stores](#server-persistence). Articollab 0.10 added Text marks and paragraph attributes, undo and redo, `track()` and `settled()`, payload schemas, Counters, presence, store `slots` and the WebSocket transport. Articollab 0.9 added List moves and the `transform` event.
 
 Upgrade every runtime that reads a document before it exchanges new operations or snapshot formats; see [Upgrading](upgrading.md).
 
@@ -18,7 +18,7 @@ Import from `"@articollab/core"`; internal modules and example helpers are not p
 
 | API | Purpose |
 | --- | --- |
-| `defineDocument(definition)`, `value(initialValue)`, `list<T>()`, `text(options?)`, `map<T>()`, `counter(initialValue = 0)`, `counterMap()` | Fixed typed schema; property keys are wire paths. List, Text, Map and `counterMap()` start empty. `text({ marks, blocks })` lists the marks and paragraph attributes a Text accepts. |
+| `defineDocument(definition)`, `value(initialValue)`, `list<T>()`, `text(options?)`, `map<T>()`, `counter(initialValue = 0)`, `counterMap()` | Fixed typed schema; property keys are wire paths. List, Text, Map and `counterMap()` start empty. `text({ marks, blocks, embeds })` lists the marks, paragraph attributes and embedded objects a Text accepts. |
 | `value(initialValue, schema)`, `list(schema)`, `map(schema)`, `PayloadValidationError` | Validate every written payload with a Standard Schema, locally and on the server; the payload type comes from the schema. |
 | `createClient(schema, options)` | Requires nonempty `clientId` and `onBatch`; optional `snapshot` or `checkpoint`, never both. |
 | `doc.state` | Readonly collection bindings; mutate through Value/List/Text/Map/Counter methods. |
@@ -30,6 +30,8 @@ Import from `"@articollab/core"`; internal modules and example helpers are not p
 | `createUndoManager(doc, options?)` | Undo and redo for this writer's own changes; optional `captureTimeout` (default 500 ms), `maxSteps` (default 1000) and `paths`. |
 | `doc.state.body.observe(listener)` | Opt-in visible Text edits and format changes; returns an unsubscribe function. |
 | `format(index, count, key, value)`, `attributesAt(index)`, `toDelta(index?, count?)` on Text | Set or remove a mark on a range; read one element's marks; read the text, or `count` elements from `index`, as runs of equal marks. |
+| `insertEmbed(index, key, value)`, `setEmbed(index, value)`, `embedAt(index)` on Text | Insert one element that holds an object; give an embed a new value; read the embed at an index, or `undefined` for a character. |
+| `EMBED_CHARACTER` | `"\uFFFC"`, what an embed reads as in a Text's string and change events. |
 | `formatBlocks(index, count, key, value)`, `blockAt(index)`, `blocks(index?, count?)` on Text | Set or remove a paragraph attribute on the paragraphs a range touches; read one paragraph's attributes; list every paragraph, or those a range touches. |
 | `doc.state.items.observe(listener)` | Opt-in visible List moves, splices and in-place sets; returns an unsubscribe function. |
 | `doc.state.settings.observe(listener)` | Opt-in visible Map sets and deletes, with previous values; returns an unsubscribe function. |
@@ -55,18 +57,18 @@ The entrypoint also exports these types, grouped by role rather than implementat
 | --- | --- |
 | `JsonPrimitive`, `JsonValue` | JSON-compatible payload types. |
 | `SchemaShape`, `CollectionSchema`, `ValueSchema`, `ListSchema`, `TextSchema`, `MapSchema`, `CounterSchema`, `CounterMapSchema`, `ValueType`, `ListType`, `MapType` | Schema descriptors and inferred element types. |
-| `MarkConfig`, `MarkExpand`, `MarkShape`, `MarkValue`, `BlockConfig`, `BlockShape` | Text mark and paragraph attribute configuration, and the value type of each. |
+| `MarkConfig`, `MarkExpand`, `MarkShape`, `MarkValue`, `BlockConfig`, `BlockShape`, `EmbedConfig`, `EmbedShape` | Text mark, paragraph attribute and embed configuration, and the value type of each. |
 | `Value`, `List`, `Text`, `MapCollection`, `Counter`, `CounterMap`, `DocumentState` | Typed collection views. |
 | `CreateClientOptions`, `CreateServerOptions`, `ServerResolveContext`, `ServerResolver` | Construction and batch policy contracts. |
 | `ServerClientSession` | One open writer session from `server.listClients()`. |
-| `ValueSetOperation`, `ListInsertOperation`, `ListDeleteOperation`, `ListSetOperation`, `ListMoveOperation`, `ListOperation`, `TextInsertOperation`, `TextDeleteOperation`, `TextMarkOperation`, `TextBlockOperation`, `TextOperation`, `TextIdRange`, `MapSetOperation`, `MapDeleteOperation`, `MapOperation`, `CounterAddOperation`, `CounterMapAddOperation`, `CounterMapDeleteOperation`, `CounterMapOperation`, `Operation`, `DocumentOperation` | Collection wire operations; `DocumentOperation<S>` restricts path and payload to a schema. |
+| `ValueSetOperation`, `ListInsertOperation`, `ListDeleteOperation`, `ListSetOperation`, `ListMoveOperation`, `ListOperation`, `TextInsertOperation`, `TextDeleteOperation`, `TextMarkOperation`, `TextBlockOperation`, `TextEmbedOperation`, `TextSetOperation`, `TextOperation`, `TextIdRange`, `MapSetOperation`, `MapDeleteOperation`, `MapOperation`, `CounterAddOperation`, `CounterMapAddOperation`, `CounterMapDeleteOperation`, `CounterMapOperation`, `Operation`, `DocumentOperation` | Collection wire operations; `DocumentOperation<S>` restricts path and payload to a schema. |
 | `ClientBatchRef`, `ClientBatch`, `ServerCommit`, `ServerReceipt`, `ServerReplayEntry` | Batch identity, authoritative result, local routing metadata and retry entries. |
 | `ServerLogEntry` | One recorded server change: a session opened or closed, or a batch processed with its commit. |
 | `LocalChangeEvent`, `ServerChangeEvent`, `ChangeEvent`, `PendingReplayConflict` | Local/server notifications and the first blocked pending operation. |
 | `DiscardEvent` | This writer's List sets and moves that had no effect because their element was already deleted. |
 | `TransformEvent` | This writer's original batch, the acknowledged commit and the operations the server dropped. |
-| `TextChange`, `TextChangeEvent`, `TextFormatChange`, `TextBlockChange` | Visible Text element edits, format changes and paragraph changes from an opt-in subscription. |
-| `TextMark`, `TextAttributes`, `TextAttributesOf`, `TextDeltaOp`, `TextBlock`, `TextBlockEntry` | Saved marks, an element's marks, `toDelta()` runs, `blocks()` entries and saved paragraph attributes. |
+| `TextChange`, `TextChangeEvent`, `TextFormatChange`, `TextBlockChange`, `TextEmbedChange` | Visible Text element edits, format changes, paragraph changes and new or changed embeds from an opt-in subscription. |
+| `TextMark`, `TextAttributes`, `TextAttributesOf`, `TextDeltaOp`, `TextEmbed`, `TextBlock`, `TextBlockEntry`, `TextEmbedEntry` | Saved marks, an element's marks, `toDelta()` runs, an embed's object, `blocks()` entries, saved paragraph attributes and saved embeds. |
 | `ListChange`, `ListChangeEvent` | Visible List moves, splices and in-place sets from an opt-in subscription. |
 | `MapChange`, `MapChangeEvent` | Visible Map sets and deletes, with previous values, from an opt-in subscription. |
 | `CounterMapChange`, `CounterMapChangeEvent` | Visible `counterMap()` changes, with 0 for an absent key, from an opt-in subscription. |
@@ -117,8 +119,8 @@ The entrypoint also exports these types, grouped by role rather than implementat
 
 - Anything else throws `TypeError` when the schema is defined.
 - The payload type is the schema's input type and must be JSON-compatible. `value()` validates its initial value.
-- **Checked locally**, after JSON validation, by Value set, List insert, push and set, Map set, Text `format()` and `formatBlocks()`, and the undo manager's writes. These throw before changing state, pending work, sequences or ID allocation.
-- **Checked by `server.receive()`** for each `value/set`, `list/insert`, `list/set`, `map/set`, `text/mark` and `text/block` of the incoming batch: after the namespace check, before the resolver runs, and again on the resolver's output before it is applied.
+- **Checked locally**, after JSON validation, by Value set, List insert, push and set, Map set, Text `format()`, `formatBlocks()`, `insertEmbed()` and `setEmbed()`, and the undo manager's writes. These throw before changing state, pending work, sequences or ID allocation.
+- **Checked by `server.receive()`** for each `value/set`, `list/insert`, `list/set`, `map/set`, `text/mark`, `text/block`, `text/embed` and `text/set` of the incoming batch: after the namespace check, before the resolver runs, and again on the resolver's output before it is applied.
 - A server rejection throws with state, sequences, sessions and history unchanged. Trusted code can then cancel the batch with `server.reject(originalBatch)`, which checks no payloads.
 - Not checked by decoders, client `receive()`, snapshots or checkpoints: their data comes from the server or from state that already passed.
 - Failures throw `PayloadValidationError`, a `TypeError` with a frozen `path` (the collection path, plus the key for a Map) and the schema's frozen `issues`. Its message names the path and the first issue.
@@ -164,6 +166,16 @@ The entrypoint also exports these types, grouped by role rather than implementat
 - `blockAt()` and `blocks()` return frozen objects. A `blocks()` entry is `{ index, length, attributes }`: its first element and its length, not counting the `"\n"` on either side.
 - `blocks(index, count)` returns the paragraphs `formatBlocks(index, count, …)` would set, whole: with `count` 0 the one holding gap `index`, otherwise the one holding `index` and each one a `"\n"` among the first `count - 1` elements starts. Without `count` it reads to the end. The range follows the Text deletion bounds rules.
 - Snapshots save `blocks: [{ id, attributes }]` for paragraphs that have attributes, in document order, and leave the field out when none do.
+
+#### Text embeds
+
+- `text({ embeds })` takes one entry per embed kind: nonempty keys, each `{ payload? }`. A Text without `embeds` holds none, and its `toDelta()` inserts are strings.
+- `insertEmbed(index, key, value)` follows the Text insertion bounds rules. It records `{ type: "text/embed", path, before, id, key, value }`: one element, with an ID from the same allocation as `text/insert`. A key the schema does not list throws; the value is any JSON but `null`, checked by the kind's payload schema locally and on the server, before and after its resolver.
+- `setEmbed(index, value)` follows the Text deletion bounds rules for one element and throws `TypeError` when it is not an embed. The value is checked like `insertEmbed`'s; a value equal to the current one records nothing. It records `{ type: "text/set", path, id, key, value }`, where `key` is the embed's kind.
+- An embed's value is the last applied `text/set`, or its `text/embed` value: on the server in commit order, on a client with pending operations after authoritative ones. A `text/set` on a deleted embed has no effect; on an unknown ID, a character or an embed of another kind it is a [collection conflict](#collection-conflicts).
+- In `toString()`, `values()`, iteration and change events an embed is `"\uFFFC"`. A typed `"\uFFFC"` is a character; `embedAt()` returns `undefined` for it. `embedAt()` returns a frozen `{ [key]: value }`.
+- `toDelta()` and `toDelta(index, count)` return each embed as a run of its own, `{ insert: { [key]: value }, attributes? }`, with the marks that cover it.
+- Snapshots save `embeds: [{ id, key, value }]` for visible embeds, in document order, and leave the field out when there are none. Each `id` must be a visible element whose character in `value` is `"\uFFFC"`; a decoder rejects a key the schema does not list.
 
 #### List `set()`
 
@@ -323,8 +335,9 @@ Edge cases:
 `Text.observe(listener): () => void` subscribes to visible content changes.
 
 - It starts at the current view without an initial event. Subscribing inside a transaction throws. Unsubscribing twice is harmless.
-- The event is `{ beforeLength, afterLength, changes, formats?, blocks? }`; each change is `{ index, deleteCount, insert: readonly string[] }`. All containers are owned and frozen.
+- The event is `{ beforeLength, afterLength, changes, formats?, blocks?, embeds? }`; each change is `{ index, deleteCount, insert: readonly string[] }`. All containers are owned and frozen.
 - Once the Text has marks, `formats` lists `{ index, count, attributes }` runs: every run whose marks changed and every inserted run, with their complete marks, at post-event indices. Apply `changes` first, then `formats`. It is absent when empty.
+- `embeds` lists `{ index, embed }` for every embed the event inserted or gave a new value, with its whole `{ [key]: value }` object; `index` is its position after the event. Apply `changes` first. An embed shows as `"\uFFFC"` in `changes`, and one that replaces another of the same kind at the same place is an `embeds` entry only. It is absent when empty.
 - Once any paragraph has attributes, `blocks` lists `{ index, attributes }` for every paragraph whose attributes changed and every new paragraph, with their complete attributes; `index` is its first element after the event. It is absent when empty.
 - Indices use pre-event element positions. Changes are disjoint and sorted in descending order, so you can apply them one after another.
 - Each inserted string is one Text element, including separately inserted surrogate halves.
@@ -425,7 +438,8 @@ A non-number option throws `TypeError`, and an out-of-range one `RangeError`. A 
 | List element deleted | it is still deleted | `list/insert` of its earlier value with a new ID, right after its last position, so it returns to its place |
 | List element set or moved | it still holds the step's value, or still sits at the step's position | `list/set` of the earlier value, or `list/move` back right after its earlier position |
 | Text elements inserted | they are still visible | `text/delete` |
-| Text elements deleted | they are still deleted | `text/insert` of the earlier text with new IDs, after the deleted run's last element, then `text/mark` to give it back its earlier marks |
+| Text elements deleted | they are still deleted | `text/insert` of the earlier text with new IDs, after the deleted run's last element, then `text/mark` to give it back its earlier marks; an embed comes back as a `text/embed` of its earlier value |
+| Text embed value | it still holds the step's value | `text/set` of the earlier value |
 | Paragraph attributes | the paragraph still exists and still has the value the step left for that key | `text/block` of the earlier value; a joined paragraph that undo splits again gets its attributes back |
 | Text marks | an element still has the value the step left for that key; text typed into the mark since follows its neighbor | `text/mark` over the step's own range with the most common earlier value, so the old mark stops expanding, then `text/mark` on exactly each run that needs another value |
 
@@ -549,7 +563,7 @@ An operation that is well formed but cannot apply to the current state is a coll
 
 - Unknown input must pass `decodeClientBatch()` first.
 - The nonempty expected ID must come from your authenticated writer binding, not from the batch. `batch.clientId` must match it.
-- For every List and Text insertion, `id.bunchId` must be exactly `JSON.stringify([clientId, operation.path, bunchSeq])`, with `bunchSeq` a positive safe integer. Equivalent JSON with other whitespace or encoding is rejected.
+- For every List and Text insertion, embeds included, `id.bunchId` must be exactly `JSON.stringify([clientId, operation.path, bunchSeq])`, with `bunchSeq` a positive safe integer. Equivalent JSON with other whitespace or encoding is rejected.
 - Bunch sequence is not batch sequence: insertions may extend an existing bunch. A Text insertion range shares its start ID's bunch. Anchors and deletion targets may belong to other writers.
 - Success returns `undefined`. Failure throws `TypeError` naming the field; the exact message is not guaranteed.
 - The helper does not copy, freeze or change its input, read server state, create a commit or use a sequence.
@@ -572,7 +586,7 @@ An operation that is well formed but cannot apply to the current state is a coll
 | --- | --- |
 | Value | the JSON payload |
 | List | `{ idList, values }`, plus `moves` (`{ id, position }` entries) when visible elements have moved |
-| Text | `{ idList, value }`, plus `marks` and `blocks` when present (see [Text marks](#text-marks) and [Text paragraphs](#text-paragraphs)) and the optional `surrogateBoundaries` below |
+| Text | `{ idList, value }`, plus `marks`, `blocks` and `embeds` when present (see [Text marks](#text-marks), [Text paragraphs](#text-paragraphs) and [Text embeds](#text-embeds)) and the optional `surrogateBoundaries` below |
 | Map | a JSON object from key to value |
 | Counter, `counterMap()` | see [Counter](#counter-and-countermap) |
 
@@ -970,7 +984,7 @@ Import from `"@articollab/prosemirror"`; it needs `prosemirror-model`, `prosemir
 | --- | --- |
 | `textSync(doc, path, options?)` | A plugin that keeps the editor and the Text at `path` in step. Options: `mapping` (default `basicMapping`), `history`, `canEdit`, `onError`, `onUnsentComposition`. |
 | `textToDoc(text, schema, mapping?)` | The ProseMirror document showing a Text, in the mapping's standard shape. |
-| `basicMapping`, `TextMapping`, `MarkMapping` | The mapping for `prosemirror-schema-basic` with `prosemirror-schema-list`, and the types for your own. |
+| `basicMapping`, `TextMapping`, `MarkMapping`, `EmbedMapping` | The mapping for `prosemirror-schema-basic` with `prosemirror-schema-list`, and the types for your own. `basicMapping` maps no embeds. |
 | `undo(history)`, `redo(history)` | Commands for an undo manager. |
 | `isComposing(view)` | Whether an input method composition is open. |
 | `selectionCursors(state)`, `resolveSelection(state, cursors)` | The selection as `CursorSelection` cursors, and another writer's cursors as positions in this editor. |
@@ -983,13 +997,16 @@ Import from `"@articollab/prosemirror"`; it needs `prosemirror-model`, `prosemir
 - A level outside `heading.levels` is read as the nearest one. Nesting deeper than `lists.maxIndent` is read as `maxIndent`.
 - A `lineBreak` node ends a line: the text after it is another line with the same paragraph attributes. The standard shape has no line break nodes.
 - With `codeBlock.language`, a code block's language is the value of `code`, or `true` without one, and consecutive lines share a block only with the same value. Without it, any `code` value is a code block, and a write keeps the Text's value while the line stays code.
+- `embeds` maps each Text embed key to an inline leaf node, which takes one element and one position. Its value is `value(node)`, by default the node's attributes without those that are `null`; the node's attributes are `attrs(value)`, by default the value. A node that is not an inline leaf, or that is also the `lineBreak` node, throws `TypeError` when the editor state is created.
+- An embed of a kind the mapping lacks, or on a `code` line, shows as the text `"\uFFFC"`. It stays in the Text while the text around it changes, and goes when that character is deleted. Once its line is no longer code, the editor shows its node.
 - Nodes and marks the mapping does not name are left out. Text paragraph attributes and marks the mapping does not use are never written.
 - A schema without a node or mark the mapping names throws `TypeError` when the editor state is created. `textSync` throws `TypeError` for a path that is not a Text.
 - Creating the editor state also throws `TypeError` when the editor's document or selection is not an instance of the `prosemirror-model` or `prosemirror-state` this package loads: two copies of ProseMirror cannot share an editor.
 
 **Local changes**
 - After each transaction that changes the document, the plugin first puts the changed top-level nodes into the standard shape, in an appended transaction that is not added to ProseMirror history.
-- It then writes the change in one `doc.transact()`: the code points that differ as one delete and one insert, then the marks and paragraph attributes that differ.
+- It then writes the change in one `doc.transact()`: the elements that differ as one delete and one insert, split into `insert` for text and `insertEmbed` for each embed; then `setEmbed` for each embed whose node changed in place; then the marks and paragraph attributes that differ.
+- Elements compare as code points, or as an embed's key: an embed of another kind is deleted and inserted, while a new value of the same kind keeps the element. An insertion or deletion within a run of equal elements is placed at the caret.
 - It compares only the top-level nodes that differ from the previous document, plus one on each side, and reads only that range of the Text. Each node's lines are cached.
 - `filterTransaction` refuses a change to the document while `canEdit()` returns `false`, while `doc.replayConflict` is set, or after an error. Selection changes always apply.
 
@@ -1000,7 +1017,7 @@ Import from `"@articollab/prosemirror"`; it needs `prosemirror-model`, `prosemir
 **Compositions**
 - A composition starts at `compositionstart`, or at the first transaction ProseMirror marks as part of one. Until it ends, transactions change only the editor, and changes from elsewhere wait.
 - It ends after `compositionend`, once ProseMirror has read the final text, or at the next key outside it. <kbd>Esc</kbd> during it cancels it.
-- If nothing changed elsewhere, the editor's change is written as usual. Otherwise the replacement is written into the Text as it is now: elements deleted elsewhere stay deleted, and text inserted elsewhere stays. This requires the replacement to stay in the paragraphs the composition started in, without a line break, and the rest of their marks and attributes to be unchanged.
+- If nothing changed elsewhere, the editor's change is written as usual. Otherwise the replacement is written into the Text as it is now: elements deleted elsewhere stay deleted, and text inserted elsewhere stays. This requires the replacement to stay in the paragraphs the composition started in, without a line break or an embed, and the rest of their marks and attributes to be unchanged.
 - A composition that is not written calls `onUnsentComposition` with its text, or `"(a deletion)"`. `history.stopCapturing()` runs before and after one that is.
 - The editor then shows the Text again.
 
@@ -1016,9 +1033,9 @@ Import from `"@articollab/tiptap"`; it needs `@tiptap/core` 3 as a peer dependen
 | API | Purpose |
 | --- | --- |
 | `ArticollabText` | A Tiptap extension named `articollabText`. Options: `document` and `path` (required), `history`, `mapping` (default `starterKitMapping`), `canEdit`, `onError`, `onUnsentComposition`, `remoteSelections` (`RemoteSelectionsOptions` or `false`). |
-| `starterKitMapping` | The mapping for StarterKit: its marks, headings, code blocks with `language`, blockquotes, lists and `hardBreak`. |
+| `starterKitMapping` | The mapping for StarterKit: its marks, headings, code blocks with `language`, blockquotes, lists and `hardBreak`. It maps no embeds. |
 | `basicMapping`, `textToDoc`, `isComposing`, `selectionCursors`, `resolveSelection`, `remoteSelections`, `setRemoteSelections` | As in [ProseMirror](#prosemirror). |
-| `ArticollabTextOptions`, `CollaborativeDocument`, `TextMapping`, `MarkMapping`, `TextPath`, `CursorSelection`, `RemoteSelection`, `RemoteSelectionStatus`, `RemoteSelectionsOptions` | Types. |
+| `ArticollabTextOptions`, `CollaborativeDocument`, `TextMapping`, `MarkMapping`, `EmbedMapping`, `TextPath`, `CursorSelection`, `RemoteSelection`, `RemoteSelectionStatus`, `RemoteSelectionsOptions` | Types. |
 
 - `addProseMirrorPlugins` returns a new `textSync` plugin, then a `remoteSelections` plugin unless `remoteSelections` is `false`. It throws `TypeError` without a `document`, and as `textSync` does for a path that is not a Text.
 - Creating an editor that also has an extension named `undoRedo` or `trailingNode` throws `TypeError`.
