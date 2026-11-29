@@ -52,8 +52,9 @@ export interface TextMapping {
   /** An inline node that breaks a line, such as a hard break: it starts another line with the same attributes. */
   readonly lineBreak?: { readonly node: string };
   /**
-   * Inline leaf nodes by Text embed key. An embed of a kind not listed here, or on a line of a code
-   * block, shows as the text U+FFFC, which keeps it in the Text while the text around it is edited.
+   * Inline leaf nodes by Text embed key. An embed of a kind not listed here, on a line of a code
+   * block, or with a value its node cannot take, shows as the text U+FFFC, which keeps it in the Text
+   * while the text around it is edited.
    */
   readonly embeds?: Readonly<Record<string, EmbedMapping>>;
 }
@@ -307,7 +308,10 @@ export class TextShape {
       const { value } = run.embed;
       // By default an embed's value is its node's attributes.
       const attrs = mapped.attrs === undefined ? (typeof value === "object" && value !== null && !Array.isArray(value) ? value : null) : mapped.attrs(value);
-      nodes.push(this.node(mapped.node).create(attrs, null, marks));
+      let node: Node;
+      // A value the node cannot take, such as an image without a required src, shows as U+FFFC like a kind the mapping lacks.
+      try { node = this.node(mapped.node).create(attrs, null, marks); } catch { node = this.schema.text(EMBED_CHARACTER, marks); }
+      nodes.push(node);
     }
     // Creating the textblock joins text next to a U+FFFC that shows an embed, as ProseMirror would.
     return nodes;

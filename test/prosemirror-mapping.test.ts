@@ -237,6 +237,10 @@ describe("Embeds", () => {
     const doc = own.doc([{ runs: [embed("image", "https://example.com/a.png")], attributes: {} }]);
     assert.equal(doc.child(0).child(0).attrs.alt, "picture");
     assert.deepEqual(plain(own.lines(doc)), [{ runs: [embed("image", "https://example.com/a.png")], attributes: {} }]);
+    // A value the node cannot take, here an image without its required src, shows as U+FFFC.
+    const fallback = images.doc([{ runs: [{ text: "a", marks: {} }, embed("image", { alt: "no src" }), embed("image", "just a string")], attributes: {} }]);
+    fallback.check();
+    assert.equal(fallback.textContent, "a\uFFFC\uFFFC");
     assert.throws(() => new TextShape(editorSchema, { ...basicMapping, embeds: { rule: { node: "horizontal_rule" } } }),
       /The horizontal_rule node for the rule embed must be an inline leaf node/);
     assert.throws(() => new TextShape(editorSchema, { ...basicMapping, embeds: { image: { node: "picture" } } }), /no picture node/);

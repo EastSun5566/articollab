@@ -91,7 +91,7 @@ The entrypoint also exports these types, grouped by role rather than implementat
 
 #### Immutable payloads
 
-- Values and List elements must be JSON-compatible, and must not change after you hand them over.
+- Values, List elements and Text embed values must be JSON-compatible, and must not change after you hand them over.
 - Nested object or array edits are not intercepted. Replace a Value instead of editing its fields; use List `set()` to replace a whole element and keep its identity. Delete plus insert creates a new identity.
 - The state container, operation and ID containers and library-owned wire arrays are frozen. User payloads are not deep-cloned or deep-frozen. `toArray()` copies the array, but its elements are shared and must stay unchanged.
 
@@ -998,7 +998,7 @@ Import from `"@articollab/prosemirror"`; it needs `prosemirror-model`, `prosemir
 - A `lineBreak` node ends a line: the text after it is another line with the same paragraph attributes. The standard shape has no line break nodes.
 - With `codeBlock.language`, a code block's language is the value of `code`, or `true` without one, and consecutive lines share a block only with the same value. Without it, any `code` value is a code block, and a write keeps the Text's value while the line stays code.
 - `embeds` maps each Text embed key to an inline leaf node, which takes one element and one position. Its value is `value(node)`, by default the node's attributes without those that are `null`; the node's attributes are `attrs(value)`, by default the value. A node that is not an inline leaf, or that is also the `lineBreak` node, throws `TypeError` when the editor state is created.
-- An embed of a kind the mapping lacks, or on a `code` line, shows as the text `"\uFFFC"`. It stays in the Text while the text around it changes, and goes when that character is deleted. Once its line is no longer code, the editor shows its node.
+- An embed of a kind the mapping lacks, on a `code` line, or with a value its node cannot take (such as an image without a required `src`), shows as the text `"\uFFFC"`. It stays in the Text while the text around it changes, and goes when that character is deleted. Once its line is no longer code, the editor shows its node.
 - Nodes and marks the mapping does not name are left out. Text paragraph attributes and marks the mapping does not use are never written.
 - A schema without a node or mark the mapping names throws `TypeError` when the editor state is created. `textSync` throws `TypeError` for a path that is not a Text.
 - Creating the editor state also throws `TypeError` when the editor's document or selection is not an instance of the `prosemirror-model` or `prosemirror-state` this package loads: two copies of ProseMirror cannot share an editor.
