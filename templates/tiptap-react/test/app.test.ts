@@ -52,3 +52,13 @@ test("two writers converge, the server drops unsafe links, and a restart keeps t
   assert.equal(c.doc.state.body.toString(), "Hi. Hello world");
   c.close();
 });
+
+test("the server answers a malformed path and refuses other WebSocket upgrades", async (t) => {
+  const data = await mkdtemp(join(tmpdir(), "articollab-starter-"));
+  t.after(() => rm(data, { recursive: true, force: true }));
+  const server = await start({ port: 0, data });
+  t.after(() => server.close());
+  assert.equal((await fetch(`${server.url}/%E0`)).status, 400);
+  const socket = new WebSocket(`${server.url.replace("http", "ws")}/elsewhere`);
+  await new Promise<void>((resolve) => { socket.addEventListener("error", () => { resolve(); }); });
+});

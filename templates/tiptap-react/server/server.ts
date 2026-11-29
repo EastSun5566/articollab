@@ -44,7 +44,10 @@ export async function start({ port = 5173, data = join(root, "data"), dev = fals
 
   const sockets = new WebSocketServer({ noServer: true });
   http.on("upgrade", (incoming, socket, head) => {
-    if (!/^\/sync\/[^/]+\/socket(\?|$)/.test(incoming.url ?? "")) return; // Vite's hot reload has its own.
+    if (!/^\/sync\/[^/]+\/socket(\?|$)/.test(incoming.url ?? "")) {
+      if (!dev) socket.destroy(); // In development, Vite's hot reload takes its own upgrades.
+      return;
+    }
     sockets.handleUpgrade(incoming, socket, head, (ws) => {
       const connection = host.accept(ws, new Request(new URL(incoming.url ?? "/", "http://localhost")));
       ws.on("message", (message) => { connection.message(Array.isArray(message) ? Buffer.concat(message) : message); });
@@ -84,7 +87,13 @@ const types: Record<string, string> = {
 function distApp(): Listener {
   const dist = join(root, "dist");
   return (request, response) => {
-    const path = normalize(decodeURIComponent((request.url ?? "/").split("?", 1)[0]!)).replace(/^(\.\.[/\\])+/, "");
+    let path: string;
+    try {
+      path = normalize(decodeURIComponent((request.url ?? "/").split("?", 1)[0]!)).replace(/^(\.\.[/\\])+/, "");
+    } catch {
+      response.writeHead(400).end("Bad path"); // A malformed escape such as %E0.
+      return;
+    }
     const file = join(dist, path);
     const send = (target: string) => readFile(target).then((body) => {
       response.writeHead(200, { "Content-Type": types[extname(target)] ?? "application/octet-stream" });
