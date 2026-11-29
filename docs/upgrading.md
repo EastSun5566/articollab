@@ -23,9 +23,11 @@ The 0.12 release uses scoped packages. Install the packages you import.
 | `articollab/sync/postgres` | `@articollab/sync/postgres` |
 | `articollab/react` | `@articollab/react` |
 
-0.12 adds a [ProseMirror plugin](prosemirror.md) at `"@articollab/prosemirror"`, a [Tiptap extension](tiptap.md) at `"@articollab/tiptap"`, and `index` and `count` arguments to Text `toDelta()` and `blocks()`. Operation, snapshot and checkpoint formats stay the same, so writers on 0.11 and 0.12 can share a document until it uses embeds.
+0.12 adds a [ProseMirror plugin](prosemirror.md) at `"@articollab/prosemirror"`, a [Tiptap extension](tiptap.md) at `"@articollab/tiptap"`, and `index` and `count` arguments to Text `toDelta()` and `blocks()`. You can restore 0.11 snapshots, checkpoints and pending work with the same schema and document lineage. Writers on 0.11 and 0.12 can share a document while it uses only 0.11 operations and snapshot fields.
 
-0.12 also adds [Text embeds](collections.md#embed-objects-in-text): two new operations, `text/embed` and `text/set`, and an `embeds` field in Text snapshots. Releases before 0.12, and 0.12.0-beta.0, reject them, so upgrade every reader in the order above before you add `embeds` to a schema. A Text without `embeds` writes neither, and its `toDelta()` inserts stay strings. In a `.js` file, JSDoc that names `Text<M, B>` gets `any` for the missing embeds argument, which widens `toDelta()` inserts; write `Text<M, B, {}>`.
+Text embeds use two new operations, `text/embed` and `text/set`, and an `embeds` field in Text snapshots. Upgrade every reader from 0.11 or 0.12.0-beta.0 before writing embeds. A Text without embeds keeps writing the earlier format, and its `toDelta()` inserts stay strings. In JSDoc, write `Text<M, B, {}>` when the Text has no embeds so its delta inserts remain typed as strings.
+
+Inline and block embeds use the same [Text format](collections.md#embed-objects-in-text). A 0.12.0-beta.1 core reader can restore block embeds when the schema declares the embed keys. Update the ProseMirror or Tiptap binding to render them as block nodes such as horizontal rules.
 
 0.12 also adds [`createSyncHost`](sync.md#serve-many-documents), which serves many documents from one handler, and Postgres stores on a `pool`. A pool store keeps a lease in a new `<table>_leases` table instead of an advisory lock. The two do not see each other, so stop every server that opens a document with `client` before you open it with `pool`. The checkpoint and entry tables stay the same.
 

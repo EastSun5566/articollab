@@ -7,7 +7,7 @@ Articollab is a TypeScript library for collaborative state. Clients show edits i
 The scoped packages start with Articollab 0.12. Use Node.js 24 or later and an ESM project (`"type": "module"`).
 
 ```sh
-pnpm add @articollab/core@beta
+pnpm add @articollab/core
 ```
 
 ## Quick start

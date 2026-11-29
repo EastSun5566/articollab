@@ -2,6 +2,30 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [0.12.0](https://github.com/EastSun5566/articollab/compare/v0.11.0...v0.12.0) (2026-11-30)
+
+### Upgrading from 0.11
+
+* Use the scoped packages `@articollab/core`, `@articollab/sync`, `@articollab/react`, `@articollab/prosemirror` and `@articollab/tiptap`. The [upgrade guide](docs/upgrading.md#upgrading-from-011-to-012) maps the old imports to their replacements.
+* Existing 0.11 snapshots and checkpoints restore with the same schema and document lineage. Upgrade every reader before writing Text embeds.
+* When moving a Postgres store from a dedicated connection to a pool, stop the writers that use advisory locks before starting the writers that use leases. The checkpoint and entry tables stay the same.
+
+### Features
+
+* Bind a [ProseMirror editor](docs/prosemirror.md) or a [Tiptap editor](docs/tiptap.md) to a collaborative Text, with formatting, composition, undo and remote selections.
+* Store [inline and block embeds](docs/collections.md#embed-objects-in-text) in Text. Editors can map them to images, mentions and horizontal rules. Read Text ranges with `toDelta(index, count)` and `blocks(index, count)`.
+* Serve many documents from one handler with [`createSyncHost()`](docs/sync.md#serve-many-documents), and share one Postgres pool across stores. Renewable leases prevent a previous owner from writing after another host takes over.
+
+### Examples
+
+* Recover an offline draft after reload and review a replacement in the [rich text example](examples/README.md#rich-text-editor).
+* Review a proposed move against the current board in the [Kanban example](examples/README.md#review-a-card-move).
+* Keep lists in separate documents in the [React example](examples/README.md#react-todo-list), or try the [Tiptap and React example](examples/README.md#tiptap-in-react).
+
+### Bug Fixes
+
+* Report when a sync watermark is ahead of the server.
+
 ## [0.12.0-beta.1](https://github.com/EastSun5566/articollab/compare/abdfde470e1441abd783d892db54ae8b31f4f419...v0.12.0-beta.1) (2026-11-29)
 
 ### Features
