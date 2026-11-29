@@ -16,4 +16,6 @@ Use the [sync adapter](sync.md) to carry edits and commits over HTTP or a WebSoc
 
 Your application still owns authentication, where the server is saved (a [server store](sync.md#persist-the-server) writes it to files or Postgres) and making sure each writer opens the right document. When you change versions with saved data, read [Upgrading](upgrading.md).
 
+To start from a working app, copy the [Tiptap and React starter](https://github.com/EastSun5566/articollab/tree/main/templates/tiptap-react#readme).
+
 [Next: Quick start](quick-start.md)
