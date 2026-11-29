@@ -2,10 +2,10 @@
 import { baseKeymap, lift, setBlockType, toggleMark, wrapIn } from "prosemirror-commands";
 import { keymap } from "prosemirror-keymap";
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirror-schema-list";
-import { EditorState, Plugin } from "prosemirror-state";
+import { EditorState, NodeSelection, Plugin } from "prosemirror-state";
 import { editorSchema } from "./schema.js";
 
-/** @typedef {"bold" | "italic" | "code" | "link" | "heading1" | "heading2" | "heading3" | "bullets" | "numbers" | "quote" | "codeBlock" | "undo" | "redo"} Command */
+/** @typedef {"bold" | "italic" | "code" | "link" | "image" | "heading1" | "heading2" | "heading3" | "bullets" | "numbers" | "quote" | "codeBlock" | "undo" | "redo"} Command */
 /** @typedef {import("@articollab/prosemirror").RemoteSelection} RemoteSelection */
 /** @typedef {import("@articollab/prosemirror").RemoteSelectionStatus} RemoteStatus */
 
@@ -42,7 +42,7 @@ function toggleList(type) {
   };
 }
 
-/** @type {Record<Exclude<Command, "link" | "undo" | "redo">, import("prosemirror-state").Command>} */
+/** @type {Record<Exclude<Command, "link" | "image" | "undo" | "redo">, import("prosemirror-state").Command>} */
 const commands = {
   bold: toggleMark(markType("strong")),
   italic: toggleMark(markType("em")),
@@ -79,10 +79,12 @@ export async function createRichEditor(parent, doc, options) {
   const { EditorView } = await import("prosemirror-view");
   const { basicMapping, isComposing, remoteSelections, selectionCursors, setRemoteSelections, textSync, textToDoc } =
     await import("@articollab/prosemirror");
-  // The Text takes headings 1 to 3 and indents up to 8: deeper ones come back within them.
+  // The Text takes headings 1 to 3 and indents up to 8: deeper ones come back within them. Inline
+  // images are the Text's image embeds.
   /** @type {import("@articollab/prosemirror").TextMapping} */
   const mapping = { ...basicMapping, heading: { node: "heading", levels: [1, 2, 3] },
-    ...(basicMapping.lists === undefined ? {} : { lists: { ...basicMapping.lists, maxIndent: 8 } }) };
+    ...(basicMapping.lists === undefined ? {} : { lists: { ...basicMapping.lists, maxIndent: 8 } }),
+    embeds: { image: { node: "image" } } };
   /** @param {"link" | "undo" | "redo"} command */
   const delegate = (command) => () => { options.onCommand(command); return true; };
   /** Keys do nothing while a composition is open: the input method owns them. @param {import("prosemirror-state").Command} command
@@ -141,7 +143,7 @@ export async function createRichEditor(parent, doc, options) {
 
   return {
     get view() { return view; },
-    /** @param {Exclude<Command, "link" | "undo" | "redo">} command */
+    /** @param {Exclude<Command, "link" | "image" | "undo" | "redo">} command */
     run(command) {
       if (isComposing(view)) return false;
       const ran = commands[command](view.state, view.dispatch.bind(view));
@@ -155,6 +157,27 @@ export async function createRichEditor(parent, doc, options) {
       const tr = view.state.doc.rangeHasMark(from, to, type)
         ? view.state.tr.removeMark(from, to, type) : view.state.tr.addMark(from, to, type.create({ href }));
       view.dispatch(tr);
+      return true;
+    },
+    /** The selected image's attributes, or undefined when no image is selected. */
+    selectedImage() {
+      const { selection } = view.state;
+      return selection instanceof NodeSelection && selection.node.type === nodeType("image") ? selection.node.attrs : undefined;
+    },
+    /** Puts an image at the selection; false where an image cannot go, as in a code block. @param {string} src */
+    insertImage(src) {
+      const type = nodeType("image");
+      if (isComposing(view) || !view.state.selection.$from.parent.type.contentMatch.matchType(type)) return false;
+      view.dispatch(view.state.tr.replaceSelectionWith(type.create({ src })));
+      view.focus();
+      return true;
+    },
+    /** Gives the selected image a new description, which the Text stores as a new value of the same element. @param {string} alt */
+    describeImage(alt) {
+      const { selection } = view.state;
+      if (isComposing(view) || !(selection instanceof NodeSelection) || selection.node.type !== nodeType("image")) return false;
+      view.dispatch(view.state.tr.setNodeMarkup(selection.from, null, { ...selection.node.attrs, alt: alt === "" ? null : alt }));
+      view.focus();
       return true;
     },
     selectionCursors: () => selectionCursors(view.state),

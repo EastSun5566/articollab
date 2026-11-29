@@ -1,6 +1,7 @@
 // @ts-check
 import { createElement as h, useEffect, useState } from "react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
+import { Image } from "@tiptap/extension-image";
 import { StarterKit } from "@tiptap/starter-kit";
 import { usePeers, useSyncStatus, useUndoState } from "@articollab/react";
 import { ArticollabText, isComposing, selectionCursors, setRemoteSelections, starterKitMapping } from "@articollab/tiptap";
@@ -18,9 +19,10 @@ import { describeSync } from "../shared/sync-ui.js";
  *   readonly network: { readonly offline: boolean, set(offline: boolean): void } }} Writer
  */
 
-/** The Text takes headings 1 to 3 and indents up to 8: others come back within them. */
+/** The Text takes headings 1 to 3 and indents up to 8: others come back within them. Inline images are its image embeds. */
 const mapping = { ...starterKitMapping, heading: { node: "heading", levels: [1, 2, 3] },
-  ...(starterKitMapping.lists === undefined ? {} : { lists: { ...starterKitMapping.lists, maxIndent: 8 } }) };
+  ...(starterKitMapping.lists === undefined ? {} : { lists: { ...starterKitMapping.lists, maxIndent: 8 } }),
+  embeds: { image: { node: "image" } } };
 const LANGUAGES = ["js", "ts", "py", "sh"];
 
 /** Toolbar buttons: name, label, title, what it runs and whether it is active. */
@@ -66,6 +68,8 @@ function WriterPane({ writer, names }) {
     extensions: [
       // Undo goes through the Text, and a trailing paragraph would be added by every writer.
       StarterKit.configure({ undoRedo: false, trailingNode: false, heading: { levels: [1, 2, 3] }, link: { openOnClick: false } }),
+      // An embed is one element of a line, so images are inline.
+      Image.configure({ inline: true }),
       ArticollabText.configure({
         document: sync.doc, path: "body", history, mapping, canEdit: () => canEdit(sync),
         onError(error) { report("Stopped: " + (error instanceof Error ? error.message : String(error)) + ". Reload to continue."); },
@@ -81,6 +85,7 @@ function WriterPane({ writer, names }) {
     selector: ({ editor: current }) => ({
       tools: Object.fromEntries(TOOLS.map(([name, , , , isActive]) => [name, isActive(current)])),
       link: current.isActive("link"),
+      image: current.isActive("image"),
       language: current.isActive("codeBlock") ? String(current.getAttributes("codeBlock").language ?? "") : null,
     }),
   });
@@ -118,6 +123,16 @@ function WriterPane({ writer, names }) {
     // Tiptap's link extension refuses addresses such as javascript:, as the server would.
     report(editor.chain().focus().setLink({ href }).run() ? "" : "Not a link address Tiptap accepts: use http: or https:.");
   };
+  /** Inserts an image, or with one selected, gives it a new description: a new value of the same element. */
+  const image = () => {
+    if (editor.isActive("image")) {
+      const alt = prompt("Image description", String(editor.getAttributes("image").alt ?? ""));
+      if (alt !== null) run((chain) => chain.updateAttributes("image", { alt: alt === "" ? null : alt }));
+      return;
+    }
+    const src = prompt("Image address (the server keeps only http: and https: images)", "https://");
+    if (src !== null && src !== "") run((chain) => chain.setImage({ src }));
+  };
   /** @param {string} language */
   const setLanguage = (language) => {
     if (editor.isActive("codeBlock")) run((chain) => chain.updateAttributes("codeBlock", { language: language === "" ? null : language }));
@@ -135,6 +150,9 @@ function WriterPane({ writer, names }) {
       }, text)),
       h("button", { key: "link", type: "button", className: "tool-link", title: "Link", "aria-pressed": active.link,
         onMouseDown: (/** @type {{ preventDefault(): void }} */ event) => { event.preventDefault(); }, onClick: link }, "Link"),
+      h("button", { key: "image", type: "button", className: "tool-image", title: "Insert an image, or describe the selected one",
+        "aria-pressed": active.image,
+        onMouseDown: (/** @type {{ preventDefault(): void }} */ event) => { event.preventDefault(); }, onClick: image }, "Image"),
       h("select", { key: "language", className: "language", "aria-label": label + " code language", value: active.language ?? "",
         onChange: (/** @type {{ target: HTMLSelectElement }} */ event) => { setLanguage(event.target.value); } },
       h("option", { value: "" }, active.language === null ? "Code block…" : "Plain"),

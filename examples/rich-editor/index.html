@@ -53,6 +53,8 @@
     .rich-text pre { margin: 0 0 .5rem; padding: .6rem .8rem; background: #eef2f7; border-radius: .25rem; font: .9rem/1.5 ui-monospace, monospace; }
     .rich-text code { background: #eef2f7; border-radius: .2rem; padding: 0 .2rem; font: .9em ui-monospace, monospace; }
     .rich-text a { color: #205faa; }
+    .rich-text img { max-width: 12rem; max-height: 8rem; vertical-align: text-bottom; }
+    .rich-text img.ProseMirror-selectednode { outline: 2px solid #205faa; }
     .remote-selection { background: #f5d9bd; }
     .remote-caret { position: relative; border-left: 2px solid #b35400; margin: 0 -1px; }
     .remote-caret::after { content: attr(data-label); position: absolute; z-index: 1; left: -2px; bottom: 100%; padding: 0 .3rem;
@@ -87,8 +89,9 @@
       <h1>Two writers, one rich text.</h1>
       <p>A ProseMirror editor on an Articollab Text: marks for bold, italic, code and links, and paragraph
         attributes for headings, lists, quotes and code blocks. Edit in either writer, turn one <strong>Offline</strong>
-        to keep editing until it reconnects, and press <kbd>Tab</kbd> in a list to nest it. The server drops links that
-        are not <code>http:</code> or <code>https:</code>.</p>
+        to keep editing until it reconnects, and press <kbd>Tab</kbd> in a list to nest it. <strong>Image</strong> puts an
+        image in the text, or describes the selected one. The server drops links, and empties images, that are not
+        <code>http:</code> or <code>https:</code>.</p>
     </header>
     <div id="app"></div>
   </main>

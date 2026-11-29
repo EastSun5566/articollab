@@ -5,7 +5,7 @@ import { describe, it, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import { Window } from "happy-dom";
 import { createServer } from "@articollab/core";
-import { keepSafeLinks, Note } from "../schema.js";
+import { keepSafeLinks, Note, REMOVED_IMAGE } from "../schema.js";
 import { startTiptapServer } from "../server.ts";
 
 // A DOM for React, Tiptap and ProseMirror, and the flag that lets act() flush updates.
@@ -128,6 +128,36 @@ describe("Tiptap React example", { timeout: 30_000 }, () => {
     await until(() => !html("Writer B").includes("milk!") && html("Writer A") === html("Writer B"), "the undo to reach B");
     assert.ok(html("Writer A").includes("language-js"));
     assert.ok((server.commitsSince(0) ?? []).length > 0);
+  });
+
+  it("shares inline images, describes one with a new value of its element, and empties an unsafe one", async (t) => {
+    const { mounted, editor, button, html, pane } = await page(t);
+    const a = () => editor("Writer A"), b = () => editor("Writer B");
+    await until(() => pane("Writer A").querySelector(".badge")?.textContent === "Live" &&
+      pane("Writer B").querySelector(".badge")?.textContent === "Live", "both writers to connect");
+    const answers: string[] = [];
+    Object.assign(globalThis, { prompt: () => answers.shift() ?? null });
+    t.after(() => { Reflect.deleteProperty(globalThis, "prompt"); });
+    act(() => { a().commands.insertContent("Cats "); });
+    answers.push("https://example.com/cat.png");
+    act(() => { button("Writer A", "Image").click(); });
+    await until(() => html("Writer B") === html("Writer A") && html("Writer B").includes("<img"), "B to see A's image");
+    assert.equal(html("Writer B"), '<p>Cats <img src="https://example.com/cat.png"></p>');
+
+    // With the image selected, Image asks for its description.
+    const sent: string[] = [];
+    const doc = mounted.writers[1]!.sync.doc;
+    doc.on("change", (event) => { if (event.origin === "local") sent.push(...event.batch.operations.map(({ type }) => type)); });
+    act(() => { b().commands.setNodeSelection(6); });
+    answers.push("A cat");
+    act(() => { button("Writer B", "Image").click(); });
+    assert.deepEqual(sent, ["text/set"]);
+    await until(() => html("Writer A").includes('alt="A cat"'), "A to see the description");
+
+    // The server keeps the place of an image it refuses, empty.
+    act(() => { a().commands.setTextSelection(a().state.doc.content.size); a().commands.setImage({ src: "data:image/png;base64,AAAA" }); });
+    await until(() => doc.state.body.length === 7 && html("Writer A") === html("Writer B"), "both to converge");
+    assert.deepEqual(doc.state.body.embedAt(6), { image: REMOVED_IMAGE });
   });
 
   it("imports its host and page without DOM, fetch or listening side effects", async () => {

@@ -6,13 +6,13 @@ import { promisify } from "node:util";
 import { Window } from "happy-dom";
 import { toggleMark } from "prosemirror-commands";
 import { wrapInList } from "prosemirror-schema-list";
-import { TextSelection } from "prosemirror-state";
+import { NodeSelection, TextSelection } from "prosemirror-state";
 import { createUndoManager } from "@articollab/core";
 import { connectSync, createWebSocketTransport } from "@articollab/sync";
 import { selectionSchema } from "../../shared/presence.js";
 import { readDocumentId } from "../../shared/writer-store.js";
 import { createRichEditor } from "../editor.js";
-import { editorSchema, Note } from "../schema.js";
+import { editorSchema, Note, REMOVED_IMAGE } from "../schema.js";
 import { startRichEditorServer } from "../server.ts";
 
 // A DOM for the editors; prosemirror-view reads it when editor.js first loads it.
@@ -44,7 +44,7 @@ async function host(t: TestContext) {
     editor.setReadOnly(false);
     cleanups.push(() => { editor.destroy(); history.destroy(); sync.close(); });
     const view = editor.view;
-    return { sync, view, run: (command: import("prosemirror-state").Command) => command(view.state, (tr) => { view.dispatch(tr); }) };
+    return { sync, view, editor, run: (command: import("prosemirror-state").Command) => command(view.state, (tr) => { view.dispatch(tr); }) };
   }
   return { url: started.url, writer };
 }
@@ -96,6 +96,30 @@ describe("Rich text example host", () => {
       a.view.state.doc.rangeHasMark(3, 11, editorSchema.marks.strong!), "both to converge");
     assert.equal(b.view.state.doc.rangeHasMark(3, 11, editorSchema.marks.link!), false);
     assert.deepEqual(a.sync.doc.state.body.blocks().map(({ attributes }) => attributes), [{ list: "bullet" }]);
+  });
+
+  it("shares images, describes one with a new value of its element, and empties an unsafe one", async (t) => {
+    const { writer } = await host(t);
+    const a = await writer(), b = await writer();
+    const json = (view: typeof a.view) => JSON.stringify(view.state.doc.toJSON());
+    a.view.dispatch(a.view.state.tr.insertText("Cats "));
+    assert.equal(a.editor.insertImage("https://example.com/cat.png"), true);
+    await until(() => json(b.view) === json(a.view), "B to see A's image");
+    assert.deepEqual(b.sync.doc.state.body.embedAt(5), { image: { src: "https://example.com/cat.png" } });
+
+    const sent: string[] = [];
+    b.sync.doc.on("change", (event) => { if (event.origin === "local") sent.push(...event.batch.operations.map(({ type }) => type)); });
+    b.view.dispatch(b.view.state.tr.setSelection(NodeSelection.create(b.view.state.doc, 6)));
+    assert.deepEqual(b.editor.selectedImage()?.src, "https://example.com/cat.png");
+    assert.equal(b.editor.describeImage("A cat"), true);
+    assert.deepEqual(sent, ["text/set"]);
+    await until(() => a.view.state.doc.firstChild?.child(1).attrs.alt === "A cat", "A to see the description");
+
+    // The server keeps the place of an image it refuses, empty.
+    a.view.dispatch(a.view.state.tr.setSelection(TextSelection.atEnd(a.view.state.doc)));
+    assert.equal(a.editor.insertImage("data:image/png;base64,AAAA"), true);
+    await until(() => b.sync.doc.state.body.length === 7 && json(b.view) === json(a.view), "both to converge");
+    assert.deepEqual(a.sync.doc.state.body.embedAt(6), { image: REMOVED_IMAGE });
   });
 
   it("imports without DOM, fetch or listening side effects", async () => {
