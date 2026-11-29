@@ -12,6 +12,8 @@ pnpm add @articollab/core @articollab/sync @articollab/tiptap @tiptap/core @tipt
 
 Import the extension from `"@articollab/tiptap"`.
 
+To start from a working app instead, copy the [Tiptap and React starter](https://github.com/EastSun5566/articollab/tree/main/templates/tiptap-react#readme): a Vite app and a Node sync server.
+
 The extension uses the same `prosemirror-model`, `prosemirror-state` and `prosemirror-view` as Tiptap, through `@tiptap/pm`. npm, Yarn and pnpm install one copy of each when their versions agree. If the editor loads a second copy, creating it throws `TypeError`; then add the three packages to your own dependencies at the versions `@tiptap/pm` uses.
 
 ## Define the Text

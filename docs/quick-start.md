@@ -2,6 +2,19 @@
 
 Follow one batch from an optimistic edit to a commit shared by two clients.
 
+## Start from a template
+
+To build an app straight away, copy the [Tiptap and React starter](https://github.com/EastSun5566/articollab/tree/main/templates/tiptap-react#readme). It is a shared note editor with a Node server that saves each document to files, shows other writers' carets and keeps offline edits.
+
+```sh
+npx degit EastSun5566/articollab/templates/tiptap-react my-notes
+cd my-notes
+npm install
+npm run dev
+```
+
+The rest of this page builds the core pieces by hand.
+
 ## Before you start
 
 Use Node.js 24 or later and an ESM project (`"type": "module"`).

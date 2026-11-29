@@ -7,7 +7,7 @@ pnpm install --frozen-lockfile
 pnpm build
 ```
 
-New to Articollab? Read the [quick start](../docs/quick-start.md) first. The examples are demos, not production code: none has authentication, and apart from the server store example, the servers keep documents in memory.
+New to Articollab? Read the [quick start](../docs/quick-start.md) first. To build your own app, copy the [Tiptap and React starter](../templates/tiptap-react/README.md) instead: it installs the packages from npm and runs outside this repository. The examples are demos, not production code: none has authentication, and apart from the server store example, the servers keep documents in memory.
 
 | Example | Shows |
 | --- | --- |
