@@ -18,7 +18,7 @@ import {
   type TextAttributes, type TextMark,
 } from "./marks.ts";
 import { checkPayload } from "./payload.ts";
-import type { BlockShape, JsonValue, MarkShape, MarkValue } from "./schema.ts";
+import type { BlockShape, EmbedShape, JsonValue, MarkShape, MarkValue } from "./schema.ts";
 
 export interface TextSnapshotData {
   readonly idList: readonly SavedIdRange[];
@@ -29,7 +29,22 @@ export interface TextSnapshotData {
   readonly marks?: readonly TextMark[];
   /** Paragraph attributes in document order, for paragraphs that have any; absent when none do. */
   readonly blocks?: readonly TextBlockEntry[];
+  /** The visible embeds in document order; absent when there are none. Each is a U+FFFC in `value`. */
+  readonly embeds?: readonly TextEmbedEntry[];
 }
+
+/** One embedded object: the element that holds it, its kind and its value. */
+export interface TextEmbedEntry {
+  readonly id: Readonly<ElementId>;
+  readonly key: string;
+  readonly value: EmbedJson;
+}
+
+/** What an embed reads as in the Text's string: U+FFFC OBJECT REPLACEMENT CHARACTER. */
+export const EMBED_CHARACTER = "\uFFFC";
+
+/** Any JSON but `null`, which an embed never holds. */
+export type EmbedJson = NonNullable<JsonValue>;
 
 /** One paragraph's attributes, by the "\n" that starts it, or `null` for the first paragraph. */
 export interface TextBlockEntry {
@@ -96,6 +111,30 @@ export interface TextMarkOperation<Path extends string = string, K extends strin
   readonly value: V | null;
 }
 
+/** Inserts one element holding an object of kind `key`, right after `before`. */
+export interface TextEmbedOperation<Path extends string = string, K extends string = string, V extends EmbedJson = EmbedJson> {
+  readonly type: "text/embed";
+  readonly path: Path;
+  readonly before: Readonly<ElementId> | null;
+  readonly id: Readonly<ElementId>;
+  readonly key: K;
+  readonly value: V;
+}
+
+/** Replaces the value of the embed `id`, which must be of kind `key`. */
+export interface TextSetOperation<Path extends string = string, K extends string = string, V extends EmbedJson = EmbedJson> {
+  readonly type: "text/set";
+  readonly path: Path;
+  readonly id: Readonly<ElementId>;
+  readonly key: K;
+  readonly value: V;
+}
+
+/** One embed and one set operation type per key of `E`; none for a Text without embeds. */
+type TextEmbedOperationFor<Path extends string, E extends EmbedShape> = {
+  [K in keyof E & string]: TextEmbedOperation<Path, K, EmbedValue<E[K]>> | TextSetOperation<Path, K, EmbedValue<E[K]>>;
+}[keyof E & string];
+
 /** Sets paragraph attribute `key` to `value`, or removes it with `null`, on the paragraph `id` starts. */
 export interface TextBlockOperation<Path extends string = string, K extends string = string, V extends JsonValue = JsonValue> {
   readonly type: "text/block";
@@ -116,11 +155,14 @@ type TextMarkOperationFor<Path extends string, M extends MarkShape> = {
   [K in keyof M & string]: TextMarkOperation<Path, K, MarkValue<M[K]>>;
 }[keyof M & string];
 
-export type TextOperation<Path extends string = string, M extends MarkShape = MarkShape, B extends BlockShape = BlockShape> =
+export type TextOperation<
+  Path extends string = string, M extends MarkShape = MarkShape, B extends BlockShape = BlockShape, E extends EmbedShape = EmbedShape,
+> =
   | TextInsertOperation<Path>
   | TextDeleteOperation<Path>
   | TextMarkOperationFor<Path, M>
-  | TextBlockOperationFor<Path, B>;
+  | TextBlockOperationFor<Path, B>
+  | TextEmbedOperationFor<Path, E>;
 
 export interface TextChange {
   readonly index: number;
@@ -143,6 +185,14 @@ export interface TextChangeEvent {
   readonly formats?: readonly TextFormatChange[];
   /** Paragraphs whose attributes changed, and every new paragraph, once any has attributes; absent when empty. */
   readonly blocks?: readonly TextBlockChange[];
+  /** Embeds inserted or given a new value, with their value after the event; absent when empty. */
+  readonly embeds?: readonly TextEmbedChange[];
+}
+
+/** An embed after the event: its element's index and its object, as `embedAt()` returns it. */
+export interface TextEmbedChange {
+  readonly index: number;
+  readonly embed: Readonly<Record<string, EmbedJson>>;
 }
 
 /** A paragraph's complete attributes after the event; `index` is its first element, after the "\n" that starts it. */
@@ -161,14 +211,31 @@ export interface TextBlock<B extends BlockShape = BlockShape> {
 /** One mark's value per key; absent keys are unformatted. */
 export type TextAttributesOf<M extends BlockShape> = { readonly [K in keyof M]?: MarkValue<M[K]> };
 
-/** A run of equally formatted text, as in a Quill Delta. */
-export interface TextDeltaOp<M extends MarkShape = MarkShape> {
-  readonly insert: string;
+/** An embedded object as Quill writes it: its kind as the only key, with its value. */
+export type TextEmbed<E extends EmbedShape = EmbedShape> = {
+  [K in keyof E & string]: { readonly [P in K]: EmbedValue<E[K]> };
+}[keyof E & string];
+
+/** A run as the state reads it, before the schema's types are applied. */
+type DeltaRun = { readonly insert: string | Readonly<Record<string, EmbedJson>>; readonly attributes?: TextAttributes };
+
+/** The value of any embed kind of `E`. */
+type EmbedValueOf<E extends EmbedShape> = { [K in keyof E & string]: EmbedValue<E[K]> }[keyof E & string];
+
+/** The value an embed kind holds: its payload's type, or any JSON but `null`. */
+type EmbedValue<C> = NonNullable<MarkValue<C>>;
+
+/** A run of equally formatted text, or one embed, as in a Quill Delta. */
+export interface TextDeltaOp<M extends MarkShape = MarkShape, E extends EmbedShape = {}> {
+  readonly insert: string | TextEmbed<E>;
   readonly attributes?: TextAttributesOf<M>;
 }
 
-/** An optimistic collaborative string indexed by Unicode code point, formatted with the marks `M`. */
-export interface Text<M extends MarkShape = {}, B extends BlockShape = {}> extends Iterable<string> {
+/**
+ * An optimistic collaborative string indexed by Unicode code point, formatted with the marks `M`.
+ * With embeds `E`, one element can hold an object instead; the string shows it as U+FFFC.
+ */
+export interface Text<M extends MarkShape = {}, B extends BlockShape = {}, E extends EmbedShape = {}> extends Iterable<string> {
   readonly length: number;
   insert(index: number, value: string): void;
   delete(index: number, count?: number): void;
@@ -191,7 +258,13 @@ export interface Text<M extends MarkShape = {}, B extends BlockShape = {}> exten
    * The visible text as runs of equal attributes; with `index`, only the `count` elements from it
    * (to the end by default).
    */
-  toDelta(index?: number, count?: number): readonly TextDeltaOp<M>[];
+  toDelta(index?: number, count?: number): readonly TextDeltaOp<M, E>[];
+  /** Inserts one element at `index` that holds an object of kind `key`. */
+  insertEmbed<K extends keyof E & string>(index: number, key: K, value: EmbedValue<E[K]>): void;
+  /** Replaces the value of the embed at `index`, keeping its element, kind and marks. */
+  setEmbed(index: number, value: EmbedValueOf<E>): void;
+  /** The embed at `index`, or undefined for a character. */
+  embedAt(index: number): TextEmbed<E> | undefined;
   /**
    * Sets paragraph attribute `key` to `value`, or removes it with `null`, on every paragraph that
    * `count` elements from `index` touch; with `count` 0, on the paragraph that holds gap `index`.
@@ -223,6 +296,14 @@ function requireObject(value: unknown, name: string): object {
 
 const NO_MARKS: readonly TextMark[] = Object.freeze([]);
 const NO_BLOCKS = HamtMap.empty<TextAttributes>();
+/** One element's embedded object. */
+interface StoredEmbed { readonly id: Readonly<ElementId>; readonly key: string; readonly value: EmbedJson }
+const NO_EMBEDS = HamtMap.empty<StoredEmbed>();
+
+/** An embed as Quill writes it, frozen. */
+function embedObject({ key, value }: StoredEmbed): Readonly<Record<string, EmbedJson>> {
+  return Object.freeze({ [key]: value });
+}
 /** The most paragraph changes a state remembers it came from. */
 const MAX_BLOCK_RUN = 64;
 
@@ -273,6 +354,8 @@ export class TextState {
   readonly marks: readonly TextMark[];
   /** Paragraph attributes by `blockKey()` of the paragraph's start; only nonempty ones. */
   private readonly blockAttributes: HamtMap<TextAttributes>;
+  /** Embedded objects by element ID; their values in `valuesById` are U+FFFC. */
+  private readonly embedsById: HamtMap<StoredEmbed>;
   /**
    * When this state came from earlier ones by paragraph attribute changes alone, each earlier state's
    * `identity` and the paragraph it changed, oldest first: comparing with one of them needs only those
@@ -287,17 +370,19 @@ export class TextState {
     valuesById: HamtMap<string>,
     marks: readonly TextMark[],
     blockAttributes: HamtMap<TextAttributes>,
+    embedsById: HamtMap<StoredEmbed>,
     blockRun?: readonly { readonly from: object; readonly id: Readonly<ElementId> | null }[]
   ) {
     this.idList = idList;
     this.valuesById = valuesById;
     this.marks = marks;
     this.blockAttributes = blockAttributes;
+    this.embedsById = embedsById;
     this.blockRun = blockRun;
   }
 
   static empty(): TextState {
-    return new TextState(IdList.new(), HamtMap.empty<string>(), NO_MARKS, NO_BLOCKS);
+    return new TextState(IdList.new(), HamtMap.empty<string>(), NO_MARKS, NO_BLOCKS, NO_EMBEDS);
   }
 
   static load(snapshot: TextSnapshotData, failBoundary: BoundaryFailure = (path, message) => {
@@ -333,7 +418,26 @@ export class TextState {
       if (!Array.isArray(data.marks)) throw new Error("Text snapshot marks must be an array");
       for (const mark of data.marks as readonly unknown[]) marks = addMark(idList, marks, ownMark(mark));
     }
-    let state = new TextState(idList, valuesById, marks, NO_BLOCKS);
+    let embeds = NO_EMBEDS;
+    if (Object.hasOwn(data, "embeds")) {
+      if (!Array.isArray(data.embeds)) throw new Error("Text snapshot embeds must be an array");
+      const inputs: readonly unknown[] = data.embeds;
+      embeds = embeds.mutate((draft) => {
+        for (const input of inputs) {
+          const entry = requireObject(input, "Text snapshot embed") as Partial<TextEmbedEntry>;
+          if (entry.id === undefined) throw new Error("Text snapshot embed id must be an element ID");
+          const id = ownId(entry.id);
+          if (!idList.has(id) || valuesById.get(idKey(id)) !== EMBED_CHARACTER) {
+            throw new Error(`Text snapshot embed must be a visible U+FFFC element: ${idKey(id)}`);
+          }
+          if (typeof entry.key !== "string" || entry.key.length === 0) throw new Error("Text snapshot embed key must be a nonempty string");
+          if (entry.value === undefined) throw new Error("Text snapshot embed value must be JSON");
+          if (draft.get(idKey(id)) !== undefined) throw new Error(`Duplicate Text snapshot embed: ${idKey(id)}`);
+          draft.set(idKey(id), Object.freeze({ id, key: entry.key, value: entry.value }));
+        }
+      });
+    }
+    let state = new TextState(idList, valuesById, marks, NO_BLOCKS, embeds);
     if (Object.hasOwn(data, "blocks")) {
       if (!Array.isArray(data.blocks)) throw new Error("Text snapshot blocks must be an array");
       for (const input of data.blocks as readonly unknown[]) {
@@ -348,7 +452,7 @@ export class TextState {
         if (state.blockAttributes.get(key) !== undefined) throw new Error(`Duplicate Text snapshot block: ${key}`);
         let merged = NO_ATTRIBUTES;
         for (const name of Object.keys(attributes)) merged = withAttribute(merged, name, attributes[name]!);
-        if (merged !== NO_ATTRIBUTES) state = new TextState(idList, valuesById, marks, state.blockAttributes.set(key, merged));
+        if (merged !== NO_ATTRIBUTES) state = new TextState(idList, valuesById, marks, state.blockAttributes.set(key, merged), embeds);
       }
     }
     return state;
@@ -428,7 +532,47 @@ export class TextState {
         draft.set(idKey(ids[index]!), values[index]!);
       }
     });
-    return new TextState(nextIdList, nextValues, this.marks, this.blockAttributes);
+    return new TextState(nextIdList, nextValues, this.marks, this.blockAttributes, this.embedsById);
+  }
+
+  /** Inserts one element holding an object; an unknown anchor or a known ID is a conflict. */
+  embed(operation: TextEmbedOperation): TextState {
+    if (operation.before !== null && !this.idList.isKnown(operation.before)) {
+      throw new CollectionConflictError(`Unknown text insertion anchor: ${idKey(operation.before)}`);
+    }
+    if (this.idList.isKnown(operation.id)) throw new CollectionConflictError(`Duplicate text element id: ${idKey(operation.id)}`);
+    const key = idKey(operation.id);
+    return new TextState(this.idList.insertAfter(operation.before, operation.id, 1), this.valuesById.set(key, EMBED_CHARACTER),
+      this.marks, this.blockAttributes, this.embedsById.set(key, Object.freeze({ id: ownId(operation.id), key: operation.key, value: operation.value })));
+  }
+
+  /**
+   * Replaces an embed's value. An unknown element is a conflict; a deleted one has no effect; a
+   * character, or an embed of another kind, is invalid.
+   */
+  set(operation: TextSetOperation): TextState {
+    const { id } = operation;
+    if (!this.idList.isKnown(id)) throw new CollectionConflictError(`Unknown text embed: ${idKey(id)}`);
+    if (!this.idList.has(id)) return this;
+    const current = this.embedsById.get(idKey(id));
+    if (current === undefined) throw new CollectionConflictError(`Text set must target an embed: ${idKey(id)}`);
+    if (current.key !== operation.key) {
+      throw new CollectionConflictError(`Text embed ${idKey(id)} is a ${current.key}, not a ${operation.key}`);
+    }
+    if (jsonEquals(current.value, operation.value)) return this;
+    return new TextState(this.idList, this.valuesById, this.marks, this.blockAttributes,
+      this.embedsById.set(idKey(id), Object.freeze({ ...current, value: operation.value })));
+  }
+
+  /** The object a visible element holds, or undefined for a character. */
+  embedOf(id: Readonly<ElementId>): StoredEmbed | undefined {
+    return this.embedsById.size === 0 ? undefined : this.embedsById.get(idKey(id));
+  }
+
+  /** The embed at `index`, as Quill writes it, or undefined for a character. */
+  embedAt(index: number): Readonly<Record<string, EmbedJson>> | undefined {
+    const embed = this.embedOf(this.idList.at(index));
+    return embed === undefined ? undefined : embedObject(embed);
   }
 
   delete(operation: TextDeleteOperation): TextState {
@@ -446,20 +590,21 @@ export class TextState {
     }
 
     let nextIdList = this.idList;
-    // A deleted line break takes its paragraph's attributes with it.
-    let nextBlocks = this.blockAttributes;
+    // A deleted line break takes its paragraph's attributes with it, and a deleted embed its object.
+    let nextBlocks = this.blockAttributes, nextEmbeds = this.embedsById;
     const nextValues = this.valuesById.mutate((draft) => {
       for (const range of ranges) {
         nextIdList = nextIdList.delete(range.start, range.count);
         for (const id of idsInRange(range.start, range.count)) {
           draft.delete(idKey(id));
           if (nextBlocks.size !== 0 && nextBlocks.get(idKey(id)) !== undefined) nextBlocks = nextBlocks.delete(idKey(id));
+          if (nextEmbeds.size !== 0 && nextEmbeds.get(idKey(id)) !== undefined) nextEmbeds = nextEmbeds.delete(idKey(id));
         }
       }
     });
     // All targets were already tombstones; preserve identity for visible equality.
     if (nextIdList.length === this.idList.length) return this;
-    return new TextState(nextIdList, nextValues, this.marks, nextBlocks);
+    return new TextState(nextIdList, nextValues, this.marks, nextBlocks, nextEmbeds);
   }
 
   /** The key of the paragraph a line break starts, or "" for the first paragraph. */
@@ -484,7 +629,7 @@ export class TextState {
     if (jsonEquals(before, after)) return this;
     const run = [...(this.blockRun ?? []), { from: this.identity, id }];
     return new TextState(this.idList, this.valuesById, this.marks,
-      after === NO_ATTRIBUTES ? this.blockAttributes.delete(key) : this.blockAttributes.set(key, after),
+      after === NO_ATTRIBUTES ? this.blockAttributes.delete(key) : this.blockAttributes.set(key, after), this.embedsById,
       run.length > MAX_BLOCK_RUN ? undefined : run);
   }
 
@@ -571,7 +716,7 @@ export class TextState {
 
   /** Applies a mark; unknown anchors are a conflict, and the start must come before the end. */
   mark(operation: TextMarkOperation): TextState {
-    return new TextState(this.idList, this.valuesById, addMark(this.idList, this.marks, operation), this.blockAttributes);
+    return new TextState(this.idList, this.valuesById, addMark(this.idList, this.marks, operation), this.blockAttributes, this.embedsById);
   }
 
   private attributesByKnownIndex(): TextAttributes[] {
@@ -606,13 +751,23 @@ export class TextState {
   }
 
   /** The runs of equal attributes of `count` visible elements from `index`. */
-  toDeltaRange(index: number, count: number): readonly { readonly insert: string; readonly attributes?: TextAttributes }[] {
-    const runs: { insert: string; attributes: TextAttributes }[] = [];
-    for (let position = index; position < index + count; position++) {
-      const id = this.idList.at(position);
-      const attributes = this.attributesAt(position);
+  toDeltaRange(index: number, count: number): readonly DeltaRun[] {
+    const elements = function* (state: TextState): IterableIterator<{ id: ElementId; attributes: TextAttributes }> {
+      for (let position = index; position < index + count; position++) {
+        yield { id: state.idList.at(position), attributes: state.attributesAt(position) };
+      }
+    };
+    return this.deltaRuns(elements(this));
+  }
+
+  /** Runs of equal attributes; each embed is a run of its own, with its object as `insert`. */
+  private deltaRuns(elements: Iterable<{ id: ElementId; attributes: TextAttributes }>): readonly DeltaRun[] {
+    const runs: { insert: string | Readonly<Record<string, EmbedJson>>; attributes: TextAttributes }[] = [];
+    for (const { id, attributes } of elements) {
+      const embed = this.embedOf(id);
+      if (embed !== undefined) { runs.push({ insert: embedObject(embed), attributes }); continue; }
       const last = runs.at(-1);
-      if (last !== undefined && (last.attributes === attributes || jsonEquals(last.attributes, attributes))) {
+      if (last !== undefined && typeof last.insert === "string" && (last.attributes === attributes || jsonEquals(last.attributes, attributes))) {
         last.insert += this.valueFor(id);
       } else runs.push({ insert: this.valueFor(id), attributes });
     }
@@ -642,16 +797,8 @@ export class TextState {
   }
 
   /** The visible text as runs of equal attributes. */
-  toDelta(): readonly { readonly insert: string; readonly attributes?: TextAttributes }[] {
-    const runs: { insert: string; attributes: TextAttributes }[] = [];
-    for (const { id, attributes } of this.formatted()) {
-      const last = runs.at(-1);
-      if (last !== undefined && (last.attributes === attributes || jsonEquals(last.attributes, attributes))) {
-        last.insert += this.valueFor(id);
-      } else runs.push({ insert: this.valueFor(id), attributes });
-    }
-    return Object.freeze(runs.map(({ insert, attributes }) =>
-      Object.freeze(attributes === NO_ATTRIBUTES ? { insert } : { insert, attributes })));
+  toDelta(): readonly DeltaRun[] {
+    return this.deltaRuns(this.formatted());
   }
 
   /** The visible elements between two gaps, in order. */
@@ -666,9 +813,21 @@ export class TextState {
     return ids;
   }
 
-  /** Whether `other` has the same elements and values, so only marks can differ. */
+  /** Whether `other` has the same elements, values and embeds, so only marks can differ. */
   private sameContent(other: TextState): boolean {
-    return this.idList === other.idList && this.valuesById === other.valuesById;
+    return this.idList === other.idList && this.valuesById === other.valuesById && this.embedsById === other.embedsById;
+  }
+
+  /** Embeds in `other` that are new or hold another value than here, by their index in `other`. */
+  private embedsTo(other: TextState): TextEmbedChange[] {
+    if (this.embedsById === other.embedsById) return [];
+    const changes: TextEmbedChange[] = [];
+    for (const [key, embed] of other.embedsById.entries()) {
+      const was = this.embedsById.get(key);
+      if (was !== undefined && was.key === embed.key && jsonEquals(was.value, embed.value)) continue;
+      changes.push(Object.freeze({ index: other.idList.indexOf(embed.id), embed: embedObject(embed) }));
+    }
+    return changes.sort((a, b) => a.index - b.index);
   }
 
   /**
@@ -734,6 +893,15 @@ export class TextState {
     return [...this.values()].join("");
   }
 
+  /**
+   * What `changesTo` compares: the value, or for an embed its kind after U+FFFC, which no one-code-point
+   * value equals. A new value for the same kind is an `embeds` entry, not a change.
+   */
+  private tokenFor(id: Readonly<ElementId>): string {
+    const embed = this.embedOf(id);
+    return embed === undefined ? this.valueFor(id) : EMBED_CHARACTER + embed.key;
+  }
+
   /** Removing all targets must leave the same ordered elements on both sides. */
   changesTo(other: TextState, targetIds?: Iterable<Readonly<ElementId>>): TextChangeEvent {
     const changes: TextChange[] = [];
@@ -742,21 +910,23 @@ export class TextState {
     const result = (): TextChangeEvent => {
       const formats = this === other ? [] : this.formatsTo(other, targets);
       const blocks = this === other ? [] : this.blocksTo(other, targets);
+      const embeds = this === other ? [] : this.embedsTo(other);
       return Object.freeze({ beforeLength: this.length, afterLength: other.length,
         changes: Object.freeze(changes.reverse()), ...(formats.length === 0 ? {} : { formats: Object.freeze(formats) }),
-        ...(blocks.length === 0 ? {} : { blocks: Object.freeze(blocks) }) });
+        ...(blocks.length === 0 ? {} : { blocks: Object.freeze(blocks) }),
+        ...(embeds.length === 0 ? {} : { embeds: Object.freeze(embeds) }) });
     };
     if (this === other || this.sameContent(other)) return result();
 
     if (targets === undefined) {
-      const before = [...this.values()], after = [...other.values()];
+      const before = [...this.idList].map((id) => this.tokenFor(id)), after = [...other.idList].map((id) => other.tokenFor(id));
       let start = 0, endBefore = before.length, endAfter = after.length;
       while (start < endBefore && start < endAfter && before[start] === after[start]) start++;
       while (endBefore > start && endAfter > start && before[endBefore - 1] === after[endAfter - 1]) {
         endBefore--; endAfter--;
       }
       if (endBefore !== start || endAfter !== start) changes.push(Object.freeze({
-        index: start, deleteCount: endBefore - start, insert: Object.freeze(after.slice(start, endAfter)),
+        index: start, deleteCount: endBefore - start, insert: Object.freeze(after.slice(start, endAfter).map(valueOfToken)),
       }));
       return result();
     }
@@ -764,8 +934,8 @@ export class TextState {
     const before: Array<{ index: number; value: string }> = [];
     const after: Array<{ index: number; value: string }> = [];
     for (const id of targets) {
-      if (this.idList.has(id)) before.push({ index: this.idList.indexOf(id), value: this.valueFor(id) });
-      if (other.idList.has(id)) after.push({ index: other.idList.indexOf(id), value: other.valueFor(id) });
+      if (this.idList.has(id)) before.push({ index: this.idList.indexOf(id), value: this.tokenFor(id) });
+      if (other.idList.has(id)) after.push({ index: other.idList.indexOf(id), value: other.tokenFor(id) });
     }
     before.sort((a, b) => a.index - b.index);
     after.sort((a, b) => a.index - b.index);
@@ -785,7 +955,7 @@ export class TextState {
       }
       if (removed.length === 0 && insert.length === 0) return this.changesTo(other);
       if (removed.length !== insert.length || removed.some((value, offset) => value !== insert[offset])) {
-        changes.push(Object.freeze({ index, deleteCount: removed.length, insert: Object.freeze(insert) }));
+        changes.push(Object.freeze({ index, deleteCount: removed.length, insert: Object.freeze(insert.map(valueOfToken)) }));
       }
     }
     if (this.length - beforeIndex !== other.length - afterIndex) return this.changesTo(other);
@@ -803,7 +973,8 @@ export class TextState {
     // Equal marks give elements seen on both sides equal attributes; a mark can change any of them.
     // Paragraph attributes too.
     if (!sameMarks(this.marks, other.marks) || this.blockAttributes !== other.blockAttributes ||
-      operations.some((operation) => operation.type === "text/mark" || operation.type === "text/block")) {
+      operations.some((operation) => operation.type === "text/mark" || operation.type === "text/block" ||
+        operation.type === "text/embed" || operation.type === "text/set")) {
       return this.visibleEquals(other);
     }
 
@@ -844,8 +1015,13 @@ export class TextState {
         break;
       }
       if (!equalsId(leftNext.value, rightNext.value)) return false;
-      if (this.valueFor(leftNext.value) !== other.valueFor(rightNext.value)) {
+      const value = this.valueFor(leftNext.value);
+      if (value !== other.valueFor(rightNext.value)) {
         return false;
+      }
+      if (value === EMBED_CHARACTER) {
+        const mine = this.embedOf(leftNext.value), theirs = other.embedOf(rightNext.value);
+        if (mine?.key !== theirs?.key || !jsonEquals(mine?.value ?? null, theirs?.value ?? null)) return false;
       }
     }
     if (!this.sameBlocks(other)) return false;
@@ -875,8 +1051,16 @@ export class TextState {
         previous = element.charCodeAt(element.length - 1);
       }
     }
+    const embeds: TextEmbedEntry[] = [];
+    if (this.embedsById.size > 0) {
+      for (const id of this.idList) {
+        const embed = this.embedOf(id);
+        if (embed !== undefined) embeds.push(Object.freeze({ id: ownId(id), key: embed.key, value: embed.value }));
+      }
+    }
     return Object.freeze({ idList, value: values.join(""),
       ...(boundaries.length === 0 ? {} : { surrogateBoundaries: Object.freeze(boundaries) }),
+      ...(embeds.length === 0 ? {} : { embeds: Object.freeze(embeds) }),
       ...(this.marks.length === 0 ? {} : { marks: Object.freeze(this.marks.map(ownMark)) }),
       ...(this.blockAttributes.size === 0 ? {} : { blocks: Object.freeze(this.blockList()
         .filter(({ attributes }) => attributes !== NO_ATTRIBUTES)
@@ -908,6 +1092,12 @@ export function freezeTextOperation<Path extends string>(
   operation: TextBlockOperation<Path>
 ): TextBlockOperation<Path>;
 export function freezeTextOperation<Path extends string>(
+  operation: TextEmbedOperation<Path>
+): TextEmbedOperation<Path>;
+export function freezeTextOperation<Path extends string>(
+  operation: TextSetOperation<Path>
+): TextSetOperation<Path>;
+export function freezeTextOperation<Path extends string>(
   operation: TextOperation<Path>
 ): TextOperation<Path>;
 export function freezeTextOperation<Path extends string>(
@@ -932,6 +1122,14 @@ export function freezeTextOperation<Path extends string>(
     if (value === undefined) throw new Error("Text block value must be JSON or null");
     return Object.freeze({ type: operation.type, path: operation.path, id: id === null ? null : ownId(id), key, value });
   }
+  if (operation.type === "text/embed" || operation.type === "text/set") {
+    const { key, value } = operation;
+    if (typeof key !== "string" || key.length === 0) throw new Error("Text embed key must be a nonempty string");
+    if (value === undefined || value === null) throw new Error("Text embed value must be JSON other than null");
+    if (operation.type === "text/set") return Object.freeze({ type: operation.type, path: operation.path, id: ownId(operation.id), key, value });
+    return Object.freeze({ type: operation.type, path: operation.path,
+      before: operation.before === null ? null : ownId(operation.before), id: ownId(operation.id), key, value });
+  }
 
   const ranges = Object.freeze(
     operation.ranges.map((range) =>
@@ -943,6 +1141,11 @@ export function freezeTextOperation<Path extends string>(
     path: operation.path,
     ranges,
   });
+}
+
+/** The value a `TextState.tokenFor` token stands for. */
+function valueOfToken(token: string): string {
+  return token.startsWith(EMBED_CHARACTER) ? EMBED_CHARACTER : token;
 }
 
 function compressIds(ids: readonly ElementId[]): TextIdRange[] {
@@ -969,14 +1172,15 @@ function* textOperationIds(operation: TextOperation): IterableIterator<Readonly<
     for (const _ of operation.value) yield { bunchId: operation.id.bunchId, counter: counter++ };
   } else if (operation.type === "text/delete") {
     for (const range of operation.ranges) yield* idsInRange(range.start, range.count);
-  }
+  } else if (operation.type === "text/embed" || operation.type === "text/set") yield operation.id;
 }
 
 /** Internal mutable API wrapper around a persistent TextState. */
-export class RuntimeText implements Text<MarkShape, BlockShape> {
+export class RuntimeText implements Text<MarkShape, BlockShape, EmbedShape> {
   private current: TextState;
   private readonly markConfigs: MarkShape;
   private readonly blockConfigs: BlockShape;
+  private readonly embedConfigs: EmbedShape;
   private readonly transact: (callback: () => void) => void;
   private readonly path: string;
   private readonly mutate: (operation: TextOperation) => void;
@@ -995,6 +1199,7 @@ export class RuntimeText implements Text<MarkShape, BlockShape> {
     beforeObserve: () => () => void,
     marks: MarkShape = {},
     blocks: BlockShape = {},
+    embeds: EmbedShape = {},
     transact: (callback: () => void) => void = (callback) => { callback(); }
   ) {
     this.mutate = mutate;
@@ -1002,6 +1207,7 @@ export class RuntimeText implements Text<MarkShape, BlockShape> {
     this.current = initialState;
     this.markConfigs = marks;
     this.blockConfigs = blocks;
+    this.embedConfigs = embeds;
     this.transact = transact;
 
     this.beforeMutation = beforeMutation;
@@ -1107,6 +1313,61 @@ export class RuntimeText implements Text<MarkShape, BlockShape> {
     this.mutate(operation);
   }
 
+  insertEmbed(index: number, key: string, value: EmbedJson): void {
+    requireNumber(index, "Index");
+    if (!Number.isSafeInteger(index) || index < 0 || index > this.length) {
+      throw new RangeError(`Index out of bounds: ${index} (length: ${this.length})`);
+    }
+    this.checkEmbed(key, value);
+    this.beforeMutation();
+    const before = index === 0 ? null : this.current.idAt(index - 1);
+    this.writeEmbed(before, this.idGenerator.generateAfter(before, 1), key, value);
+  }
+
+  setEmbed(index: number, value: EmbedJson): void {
+    requireNumber(index, "Index");
+    if (!Number.isSafeInteger(index) || index < 0 || index >= this.length) {
+      throw new RangeError(`Index out of bounds: ${index} (length: ${this.length})`);
+    }
+    const id = this.current.idAt(index);
+    const embed = this.current.embedOf(id);
+    if (embed === undefined) throw new TypeError(`Not an embed at ${this.path}[${index}]`);
+    this.checkEmbed(embed.key, value);
+    if (jsonEquals(embed.value, value)) return;
+    this.beforeMutation();
+    this.writeSet(id, embed.key, value);
+  }
+
+  embedAt(index: number): Readonly<Record<string, EmbedJson>> | undefined {
+    requireNumber(index, "Index");
+    if (!Number.isSafeInteger(index) || index < 0 || index >= this.length) {
+      throw new RangeError(`Index out of bounds: ${index} (length: ${this.length})`);
+    }
+    return this.current.embedAt(index);
+  }
+
+  /** Checks an embed's kind against the schema and its value against the kind's payload. */
+  private checkEmbed(key: string, value: JsonValue): void {
+    if (typeof key !== "string") throw new TypeError("Embed key must be a string");
+    const config = Object.hasOwn(this.embedConfigs, key) ? this.embedConfigs[key] : undefined;
+    if (config === undefined) throw new Error(`Unknown embed for ${this.path}: ${key}`);
+    if (value === null) throw new TypeError("Embed value must be JSON other than null");
+    validateJsonValue(value, [this.path, key]);
+    checkPayload(config.payload, value, [this.path, key]);
+  }
+
+  private writeEmbed(before: Readonly<ElementId> | null, id: Readonly<ElementId>, key: string, value: EmbedJson): void {
+    const operation = freezeTextOperation({ type: "text/embed", path: this.path, before, id, key, value });
+    this.current = this.current.embed(operation);
+    this.mutate(operation);
+  }
+
+  private writeSet(id: Readonly<ElementId>, key: string, value: EmbedJson): void {
+    const operation = freezeTextOperation({ type: "text/set", path: this.path, id, key, value });
+    this.current = this.current.set(operation);
+    this.mutate(operation);
+  }
+
   attributesAt(index: number): TextAttributes {
     requireNumber(index, "Index");
     if (!Number.isSafeInteger(index) || index < 0 || index >= this.length) {
@@ -1115,7 +1376,7 @@ export class RuntimeText implements Text<MarkShape, BlockShape> {
     return this.current.attributesAt(index);
   }
 
-  toDelta(index?: number, count?: number): readonly TextDeltaOp[] {
+  toDelta(index?: number, count?: number): readonly TextDeltaOp<MarkShape, EmbedShape>[] {
     if (index === undefined && count === undefined) return this.current.toDelta();
     const [from, length] = this.range(index ?? 0, count);
     return this.current.toDeltaRange(from, length);
@@ -1197,6 +1458,18 @@ export class RuntimeText implements Text<MarkShape, BlockShape> {
         this.current = this.current.insert(operation);
         this.mutate(operation);
         return operation.id;
+      },
+      /** Inserts an embed right after the `before` element, which may be a tombstone; returns its ID. */
+      insertEmbedAfter: (before: Readonly<ElementId> | null, key: string, value: EmbedJson): Readonly<ElementId> => {
+        this.beforeMutation();
+        const id = this.idGenerator.generateAfter(before, 1);
+        this.writeEmbed(before, id, key, value);
+        return id;
+      },
+      /** Sets the value of the embed `id`. */
+      set: (id: Readonly<ElementId>, key: string, value: EmbedJson): void => {
+        this.beforeMutation();
+        this.writeSet(id, key, value);
       },
       delete: (ids: readonly Readonly<ElementId>[]): void => {
         this.beforeMutation();

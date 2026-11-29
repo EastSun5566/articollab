@@ -19,6 +19,8 @@ import {
   type TextDeleteOperation,
   type TextInsertOperation,
   type TextBlockOperation,
+  type TextEmbedOperation,
+  type TextSetOperation,
   type TextMarkOperation,
   type TextOperation,
 } from "./text.ts";
@@ -48,6 +50,9 @@ import type {
   CounterMapSchema,
   CounterSchema,
   DocumentSchema,
+  BlockShape,
+  EmbedShape,
+  MarkShape,
   JsonValue,
   ListSchema,
   MapSchema,
@@ -92,6 +97,8 @@ export type Operation =
   | TextDeleteOperation
   | TextMarkOperation
   | TextBlockOperation
+  | TextEmbedOperation
+  | TextSetOperation
   | MapSetOperation
   | MapDeleteOperation
   | CounterAddOperation
@@ -103,8 +110,8 @@ type OperationFor<D, Path extends string> =
     ? ValueSetOperation<Path, T>
     : D extends ListSchema<infer T extends JsonValue>
       ? ListOperation<Path, T>
-      : D extends TextSchema<infer M, infer B>
-        ? TextOperation<Path, M, B>
+      : D extends TextSchema<infer M, infer B, infer E>
+        ? TextOperation<Path, M, B, E>
         : D extends MapSchema<infer T extends JsonValue>
           ? MapOperation<Path, T>
           : D extends CounterSchema
@@ -476,6 +483,13 @@ function sameOperations(
       case "text/block":
         return other.type === "text/block" && operation.key === other.key && jsonEquals(operation.value, other.value) &&
           sameAnchor(operation.id, other.id);
+      case "text/embed":
+        // An embed's value is visible, like a mark's.
+        return other.type === "text/embed" && sameAnchor(operation.before, other.before) && equalsId(operation.id, other.id) &&
+          operation.key === other.key && jsonEquals(operation.value, other.value);
+      case "text/set":
+        return other.type === "text/set" && equalsId(operation.id, other.id) && operation.key === other.key &&
+          jsonEquals(operation.value, other.value);
       case "map/set":
         return other.type === "map/set" && operation.key === other.key &&
           (allowValueChanges || Object.is(operation.value, other.value));
@@ -576,6 +590,8 @@ function freezeOperation(operation: Operation): Operation {
     case "text/delete":
     case "text/mark":
     case "text/block":
+    case "text/embed":
+    case "text/set":
       return freezeTextOperation(operation);
     case "map/set":
     case "map/delete":
@@ -604,8 +620,8 @@ type DocumentCollection<D> =
     ? Value<T>
     : D extends ListSchema<infer T extends JsonValue>
       ? List<T>
-      : D extends TextSchema<infer M, infer B>
-        ? Text<M, B>
+      : D extends TextSchema<infer M, infer B, infer E>
+        ? Text<M, B, E>
         : D extends MapSchema<infer T extends JsonValue>
           ? MapCollection<T>
           : D extends CounterSchema
@@ -743,7 +759,7 @@ export class ClientDocument<S extends SchemaShape> {
     };
 
     const publicState: Partial<
-      Record<keyof S, Value<JsonValue> | List<JsonValue> | Text | MapCollection<JsonValue> | Counter | CounterMap>
+      Record<keyof S, Value<JsonValue> | List<JsonValue> | Text<MarkShape, BlockShape, EmbedShape> | MapCollection<JsonValue> | Counter | CounterMap>
     > = {};
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The fixed schema’s own keys are the document paths.
     for (const path of Object.keys(schema.definition) as Array<
@@ -825,6 +841,7 @@ export class ClientDocument<S extends SchemaShape> {
           () => this.registerObserver("Text"),
           descriptor.marks,
           descriptor.blocks,
+          descriptor.embeds,
           (callback) => { this.transact(callback); }
         );
       }
@@ -1128,9 +1145,9 @@ export class ClientDocument<S extends SchemaShape> {
           keys.push(operation.key);
           mapComparisonKeys!.set(operation.path, keys);
         } else if (textComparisonOperations !== undefined &&
-          // A mark makes the Text compare in full; see TextState.visibleEqualsAt.
+          // A mark, paragraph attribute or embed makes the Text compare in full; see TextState.visibleEqualsAt.
           (operation.type === "text/insert" || operation.type === "text/delete" || operation.type === "text/mark" ||
-            operation.type === "text/block")) {
+            operation.type === "text/block" || operation.type === "text/embed" || operation.type === "text/set")) {
           const operations = textComparisonOperations.get(operation.path) ?? [];
           operations.push(operation);
           textComparisonOperations.set(operation.path, operations);
@@ -1230,7 +1247,7 @@ export class ClientDocument<S extends SchemaShape> {
     for (const operation of operations) {
       const runtime = this.collections.get(operation.path);
       switch (operation.type) {
-        case "text/insert": case "text/delete":
+        case "text/insert": case "text/delete": case "text/embed": case "text/set":
           if (runtime instanceof RuntimeText) runtime.track(operation);
           break;
         case "text/mark": case "text/block":
@@ -1309,6 +1326,13 @@ function checkOperationPayloads(definition: Readonly<SchemaShape>, operations: r
       const config = Object.hasOwn(blocks, operation.key) ? blocks[operation.key] : undefined;
       if (config === undefined) throw new Error(`Unknown block attribute for ${operation.path}: ${operation.key}`);
       if (operation.value !== null) checkPayload(config.payload, operation.value, [operation.path, operation.key]);
+      continue;
+    }
+    if ((operation.type === "text/embed" || operation.type === "text/set") && descriptor?.kind === "text") {
+      const embeds = descriptor.embeds ?? {};
+      const config = Object.hasOwn(embeds, operation.key) ? embeds[operation.key] : undefined;
+      if (config === undefined) throw new Error(`Unknown embed for ${operation.path}: ${operation.key}`);
+      checkPayload(config.payload, operation.value, [operation.path, operation.key]);
       continue;
     }
     const payload = descriptor === undefined || !("payload" in descriptor) ? undefined : descriptor.payload;

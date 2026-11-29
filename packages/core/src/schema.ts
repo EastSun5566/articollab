@@ -49,17 +49,28 @@ export interface BlockConfig<T extends JsonValue = JsonValue> {
 
 export type BlockShape = Readonly<Record<string, BlockConfig>>;
 
+export interface EmbedConfig<T extends JsonValue = JsonValue> {
+  /** Validates every embedded value, locally and on the server. */
+  readonly payload?: PayloadSchema<T>;
+}
+
+export type EmbedShape = Readonly<Record<string, EmbedConfig>>;
+
 declare const textMarkType: unique symbol;
 declare const textBlockType: unique symbol;
+declare const textEmbedType: unique symbol;
 
-export interface TextSchema<M extends MarkShape = {}, B extends BlockShape = {}> {
+export interface TextSchema<M extends MarkShape = {}, B extends BlockShape = {}, E extends EmbedShape = {}> {
   readonly kind: "text";
   readonly [textMarkType]?: M;
   readonly [textBlockType]?: B;
+  readonly [textEmbedType]?: E;
   /** The formatting marks this Text accepts, by key. */
   readonly marks?: M;
   /** The paragraph attributes this Text accepts, by key. */
   readonly blocks?: B;
+  /** The kinds of object this Text can hold as one element, such as an image, by key. */
+  readonly embeds?: E;
 }
 
 declare const mapValueType: unique symbol;
@@ -81,7 +92,7 @@ export interface CounterMapSchema {
   readonly kind: "counterMap";
 }
 
-export type CollectionSchema = ValueSchema | ListSchema | TextSchema<MarkShape, BlockShape> | MapSchema | CounterSchema | CounterMapSchema;
+export type CollectionSchema = ValueSchema | ListSchema | TextSchema<MarkShape, BlockShape, EmbedShape> | MapSchema | CounterSchema | CounterMapSchema;
 
 export type SchemaShape = Record<string, CollectionSchema>;
 
@@ -187,11 +198,16 @@ function markConfigs(marks: unknown): MarkShape {
 }
 
 function blockConfigs(blocks: unknown): BlockShape {
-  const configs = requireConfigs(blocks, "blocks");
+  return payloadConfigs(blocks, "blocks", "Block attribute");
+}
+
+/** Configs that are each `{ payload? }`: paragraph attributes and embeds. */
+function payloadConfigs(input: unknown, option: string, name: string): Readonly<Record<string, BlockConfig>> {
+  const configs = requireConfigs(input, option);
   const entries = Object.keys(configs).map((key) => {
-    if (key.length === 0) throw new Error("Block attribute keys must not be empty");
+    if (key.length === 0) throw new Error(`${name} keys must not be empty`);
     const config: unknown = configs[key];
-    if (typeof config !== "object" || config === null) throw new TypeError(`Block attribute ${key} must be an object`);
+    if (typeof config !== "object" || config === null) throw new TypeError(`${name} ${key} must be an object`);
     const { payload } = config as Partial<BlockConfig>;
     if (payload === undefined) return [key, Object.freeze({})] as const;
     requirePayloadSchema(payload);
@@ -203,18 +219,22 @@ function blockConfigs(blocks: unknown): BlockShape {
 /**
  * Defines an initially empty collaborative string. With `marks`, ranges of it can be formatted:
  * each mark key has an `expand` rule and an optional Standard Schema for its values. With
- * `blocks`, its paragraphs, separated by "\n", can have attributes such as a heading level.
+ * `blocks`, its paragraphs, separated by "\n", can have attributes such as a heading level. With
+ * `embeds`, one element can hold an object, such as an image, instead of a character.
  */
 export function text(): TextSchema;
-export function text<const M extends MarkShape = {}, const B extends BlockShape = {}>(
-  options: { readonly marks?: M; readonly blocks?: B }
-): TextSchema<M, B>;
-export function text(options?: { readonly marks?: MarkShape; readonly blocks?: BlockShape }): TextSchema<MarkShape, BlockShape> {
+export function text<const M extends MarkShape = {}, const B extends BlockShape = {}, const E extends EmbedShape = {}>(
+  options: { readonly marks?: M; readonly blocks?: B; readonly embeds?: E }
+): TextSchema<M, B, NoInfer<E>>; // Not from the context: a Text without embeds would take every kind.
+export function text(
+  options?: { readonly marks?: MarkShape; readonly blocks?: BlockShape; readonly embeds?: EmbedShape }
+): TextSchema<MarkShape, BlockShape, EmbedShape> {
   if (options === undefined) return Object.freeze({ kind: "text" });
   if (typeof options !== "object" || options === null) throw new TypeError("Text options must be an object");
   return Object.freeze({ kind: "text",
     ...(options.marks === undefined ? {} : { marks: markConfigs(options.marks) }),
     ...(options.blocks === undefined ? {} : { blocks: blockConfigs(options.blocks) }),
+    ...(options.embeds === undefined ? {} : { embeds: payloadConfigs(options.embeds, "embeds", "Embed") }),
   });
 }
 

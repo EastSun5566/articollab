@@ -49,7 +49,7 @@ export function assertClientBatchNamespace(
       }
       continue;
     }
-    if (operation.type !== "list/insert" && operation.type !== "text/insert") continue;
+    if (operation.type !== "list/insert" && operation.type !== "text/insert" && operation.type !== "text/embed") continue;
     if (localBunchSeq(operation.id.bunchId, expectedClientId, operation.path) === undefined) {
       throw new TypeError(`Invalid batch /operations/${index}/id/bunchId: expected this writer's canonical namespace for ${operation.path}`);
     }
