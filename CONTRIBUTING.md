@@ -83,7 +83,7 @@ GitHub Pages serves the static files in `docs/` after CI checks them. When writi
 - Put a limit next to the action it limits.
 - Leave out progress reports, test counts and release status.
 
-Install instructions list the scoped packages the example imports. Use the `beta` tag while these packages are in beta.
+Install instructions list the scoped packages the example imports, without a tag for a stable release. While the next release is a beta, add the `beta` tag to the packages that need it.
 
 ## Benchmarks
 

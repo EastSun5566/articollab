@@ -1049,9 +1049,10 @@ Import from `"@articollab/tiptap"`; it needs `@tiptap/core` 3 as a peer dependen
 - The server uses explicit writer sessions.
 - Examples show how an application can be built. They are not exported or shipped as production adapters. In particular, browser `documentId` envelopes and headers are example-only lineage markers, not core wire fields or authentication.
 - The [sync adapter](sync.md) provides HTTP and WebSocket transports with push, polling and retries, IndexedDB and file checkpoint stores, and file and Postgres server stores.
-- Not provided: snapshot fallback, schema migration, authentication, writer coordination, editor bindings, bulk List editing, or moving elements between Lists. The CodeMirror and ProseMirror editors in the repository are examples.
+- `@articollab/prosemirror` and `@articollab/tiptap` bind a Text to ProseMirror and Tiptap editors and draw other writers' selections. Other editors need their own binding; the CodeMirror editor in the repository is an example.
+- Not provided: snapshot fallback, schema migration, authentication, writer coordination, bulk List editing, or moving elements between Lists.
 - Tabs that open one store key with `slots` are separate writers. They exchange edits only through the server, never share undo history or unsent edits, and do not see each other's edits while offline.
-- Presence lives in one handler's memory, best-effort. It is not saved or shared between server instances, and there is no selection type or remote-caret rendering.
+- Presence lives in one handler's memory, best-effort. It is not saved or shared between server instances.
 - Not promised: same-ID server rollback or forks, power-loss durability, or cross-file transactions.
 - These gaps are not a roadmap.
 
