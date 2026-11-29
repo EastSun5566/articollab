@@ -539,6 +539,44 @@ describe("Postgres server store leases", () => {
 });
 
 describe("Postgres server store details", () => {
+  it("opens existing checkpoint and entry tables in both modes", async (t) => {
+    const database = new PGlite();
+    t.after(() => database.close());
+    await database.query("CREATE TABLE articollab_checkpoints (document text PRIMARY KEY, checkpoint json NOT NULL)");
+    await database.query("CREATE TABLE articollab_entries (document text NOT NULL, position bigint NOT NULL, " +
+      "entry json NOT NULL, PRIMARY KEY (document, position))");
+    await database.query("INSERT INTO articollab_checkpoints VALUES ('board', '{\"count\":1}')");
+    await database.query("INSERT INTO articollab_entries VALUES ('board', 0, '{\"count\":2}')");
+
+    const expected = { checkpoint: { count: 1 }, entries: [{ count: 2 }] };
+    const locked = await openPostgresServerStore({ client: database, document: "board" });
+    assert.deepEqual(await locked.load(), expected);
+    await locked.close();
+    assert.deepEqual((await database.query("SELECT to_regclass('articollab_leases') AS name")).rows, [{ name: null }]);
+
+    const leased = await openPostgresServerStore({ pool: database, document: "board" });
+    try { assert.deepEqual(await leased.load(), expected); }
+    finally { await leased.close(); }
+  });
+
+  it("rolls back the first table when creating the second fails, and permits reopening", async (t) => {
+    const database = new PGlite();
+    t.after(() => database.close());
+    // The enum reserves the name PostgreSQL needs for the second table's row type.
+    await database.query("CREATE TYPE articollab_entries AS ENUM ('other')");
+    const open = () => openPostgresServerStore({ pool: database, document: "board" });
+    await assert.rejects(open(), { code: "42710" });
+    const { rows } = await database.query("SELECT to_regclass('articollab_checkpoints') AS name");
+    assert.deepEqual(rows, [{ name: null }]);
+
+    await database.query("DROP TYPE articollab_entries");
+    const store = await open();
+    try {
+      await store.compact({ count: 1 });
+      assert.deepEqual(await store.load(), { checkpoint: { count: 1 }, entries: [] });
+    } finally { await store.close(); }
+  });
+
   it("keeps documents and table prefixes apart, and checks its options", async (t) => {
     const database = new PGlite();
     t.after(() => database.close());
@@ -657,6 +695,38 @@ describe("Postgres server store details", () => {
 
   // The advisory lock needs two connections, which PGlite does not have: set ARTICOLLAB_POSTGRES_URL.
   const url = process.env.ARTICOLLAB_POSTGRES_URL;
+  it("bootstraps a fresh table prefix across two pools and keeps documents apart",
+    { skip: url === undefined && "ARTICOLLAB_POSTGRES_URL is not set", timeout: 15_000 }, async (t) => {
+      const table = "bootstrap_" + crypto.randomUUID().replaceAll("-", "");
+      const first = new pg.Pool({ connectionString: url, max: 1 });
+      const second = new pg.Pool({ connectionString: url, max: 1 });
+      const stores: ServerStore[] = [];
+      t.after(async () => {
+        try {
+          await Promise.all(stores.map(async (store) => store.close()));
+          await first.query(`DROP TABLE IF EXISTS ${table}_leases, ${table}_entries, ${table}_checkpoints`);
+        } finally { await Promise.all([first.end(), second.end()]); }
+      });
+      await Promise.all([first.query("SELECT 1"), second.query("SELECT 1")]);
+      async function open(pool: pg.Pool, document: string) {
+        const store = await openPostgresServerStore({ pool, table, document });
+        stores.push(store);
+        return store;
+      }
+      const results = await Promise.allSettled([open(first, "a"), open(second, "b")]);
+      const [left, right] = results;
+      if (left.status === "rejected") throw left.reason;
+      if (right.status === "rejected") throw right.reason;
+      const [a, b] = [left.value, right.value];
+      await Promise.all([a.compact({ board: "a" }), b.compact({ board: "b" })]);
+      await Promise.all([a.append(["a-edit"]), b.append(["b-edit"])]);
+      assert.deepEqual(await b.load(), { checkpoint: { board: "b" }, entries: ["b-edit"] });
+      await assert.rejects(open(second, "a"), CheckpointLockedError);
+      await a.close();
+      const reopened = await open(second, "a");
+      assert.deepEqual(await reopened.load(), { checkpoint: { board: "a" }, entries: ["a-edit"] });
+    });
+
   it("locks a document across connections", { skip: url === undefined && "ARTICOLLAB_POSTGRES_URL is not set" }, async (t) => {
     const connect = async () => {
       const client = new pg.Client({ connectionString: url });
