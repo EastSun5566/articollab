@@ -10,9 +10,13 @@ Install the core and sync packages:
 pnpm add @articollab/core@beta @articollab/sync@beta
 ```
 
+If an API is missing after installing `@beta`, check the installed versions. A [minimum release age](https://pnpm.io/settings/dependency-resolution#minimumreleaseage) can delay installation of a new beta.
+
 ## Serve the routes
 
-Mount `createSyncHandler` under a path such as `/sync/` in your HTTP host. Supply your application's `authorizeWriter` and `saveServerCheckpoint` functions.
+Mount `createSyncHandler` under a path such as `/sync/` in your HTTP host. It takes a Fetch API `Request` and returns a `Response`. With `node:http`, use a [bridge that adapts requests and streams responses](https://github.com/EastSun5566/articollab/blob/main/examples/shared/fetch-bridge.ts).
+
+Supply your application's `authorizeWriter` and `saveServerCheckpoint` functions.
 
 ```ts
 import { createServer, defineDocument, list } from "@articollab/core";
@@ -62,7 +66,7 @@ export const handleSync = createSyncHandler(Board, persisted.server, {
 
 `openServer` restores the server from the store: its latest checkpoint, then every change saved after it. An empty store starts a new server. It takes the same options as `createServer`, such as `resolve` and `maxHistory`, except `checkpoint`. With `persist`, the handler saves at the same points as with `saveCheckpoint`: before it answers a write and before it pushes a commit. A failed save also answers 503 until you open the server again from the store.
 
-For Postgres, pass a pool (Articollab 0.12 or later):
+For Postgres, pass a pool (Articollab 0.12.0-beta.1 or later):
 
 ```ts
 import pg from "pg";
@@ -80,7 +84,9 @@ With `pool`, the store holds a lease on the document, renewed every third of `le
 
 Instead of a pool, you can pass `client`, one dedicated connection per open document. The store then holds an advisory lock on that connection's session. Do not open one document with both: a lease does not see an advisory lock. Stop every server that opens a document with `client` before you open it with `pool`.
 
-When you change the server outside the handler, for example with `server.closeClient()`, call `await handleSync.notify()`: it saves the change, then pushes any new commits. Without the handler, call `await persisted.flush()` after each change and before you tell anyone about it. Call `await persisted.close()` when the server stops. It finishes pending writes and waits for the store to release its lock. You can then reopen that document.
+When you change the server outside the handler, call `await handleSync.notify()` to push any new commits. With `persist`, this flushes the store before broadcasting. With `saveCheckpoint`, save the checkpoint yourself before calling `notify()`.
+
+Without the handler, call `await persisted.flush()` after each change and before you tell anyone about it. Call `await persisted.close()` when the server stops. It finishes pending writes and waits for the store to release its lock. You can then reopen that document.
 
 With a dedicated Postgres connection, close it after the store finishes closing. Use `finally` so a failed unlock also discards the connection.
 
@@ -96,7 +102,7 @@ To keep the log somewhere else, implement a [`ServerStore`](reference.md#server-
 
 ## Serve many documents
 
-`createSyncHost` serves every document of one schema from one handler (Articollab 0.12 or later). It opens a document when a request first needs it and unloads it when no one uses it:
+`createSyncHost` serves every document of one schema from one handler (Articollab 0.12.0-beta.1 or later). It opens a document when a request first needs it and unloads it when no one uses it:
 
 ```ts
 import { join } from "node:path";
@@ -203,8 +209,6 @@ sync.on("push", (state) => setLiveIndicator(state === "open")); // "off" | "conn
 ```
 
 If you use `EventSource` directly, fetch and apply `GET /commits` from the last applied sequence before reconnecting after an unexpected end. Apply that catch-up before opening another stream, especially after [the stream queue fills](reference.md#sync-adapter).
-
-When committing outside the handler, save the checkpoint before calling `await handleSync.notify()`.
 
 ## Use WebSocket
 
