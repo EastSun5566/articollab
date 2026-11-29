@@ -105,6 +105,7 @@ Two ProseMirror editors share one Text. Bold, italic, code and links are [marks]
 - Turn writer A **Offline**, edit a paragraph, then reload this tab while the host is still running. A reopens with the same writer ID and its saved edits. Turn **Offline** off to send them to writer B. Reload can recover edits once their IndexedDB write has finished. Within a browser profile, each writer can be open in one tab at a time. Restarting the host starts a fresh document in this example.
 - Add a link to `javascript:alert(1)`: the server drops it, and the writer sees it go.
 - Click **Image** to put an image in the text, an [embed](../docs/collections.md#embed-objects-in-text). Select it and click **Image** again to describe it: the other writer sees the new description on the same image. An image whose address is not `http:` or `https:` comes back empty from the server.
+- Click **Rule** in the middle of a paragraph: it splits there, and the rule is a line of its own in the Text.
 - Type with an input method such as Zhuyin while the other writer types: candidates stay in your editor, and only the confirmed text is sent, as its own undo step. <kbd>Esc</kbd> cancels without sending anything.
 
 ### Review a replacement
@@ -132,6 +133,7 @@ Two writers share one Text, each a React tree with a [Tiptap](https://tiptap.dev
 - Turn one writer **Offline**, quote a paragraph there and edit it in the other writer, then go back online.
 - Press **Undo** or <kbd>Ctrl</kbd>+<kbd>Z</kbd>: only your own edits come back.
 - Click **Image** to put an inline image in the text, then select it and click **Image** again to describe it.
+- Type `---` at the start of a paragraph, or click **Rule**, for a horizontal rule.
 
 [`app.js`](tiptap-react/app.js) adds the [`ArticollabText`](../docs/tiptap.md) extension from `@articollab/tiptap` and draws the other writers' carets; [`page.js`](tiptap-react/page.js) creates the sync clients outside React.
 

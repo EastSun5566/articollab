@@ -156,11 +156,20 @@ const editor = new Editor({
 });
 ```
 
-An embed's value is its node's attributes without those that are `null`, such as `{ src, alt }` for an image or `{ id, label, mentionSuggestionChar }` for a mention. `updateAttributes("image", { alt })` writes a new value of the same element. Without `inline: true` the Image extension's node is a block, and creating the editor throws `TypeError`.
+An embed's value is its node's attributes without those that are `null`, such as `{ src, alt }` for an image or `{ id, label, mentionSuggestionChar }` for a mention. `updateAttributes("image", { alt })` writes a new value of the same element.
+
+Block leaf nodes are embeds too, each on a line of its own. StarterKit's horizontal rule, which `setHorizontalRule()` or typing `---` inserts, takes one entry, and the Image extension without `inline: true` makes block images:
+
+```ts
+const Note = defineDocument({ body: text({ /* … */ embeds: { image: {}, rule: {} } }) });
+const mapping = { ...starterKitMapping, embeds: { image: { node: "image" }, rule: { node: "horizontalRule" } } };
+```
+
+See [ProseMirror](prosemirror.md#images-rules-and-other-leaf-nodes) for how such a line shows.
 
 ## Limits
 
-- An ordered list's `start` number, block images, tables, task lists and other extensions' block nodes are not stored. Inline nodes are stored as [embeds](#images-and-mentions) once you map them.
+- An ordered list's `start` number, tables, task lists and other block nodes that hold content are not stored. Leaf nodes, inline or block, are stored as [embeds](#images-and-mentions) once you map them.
 - A link stores only its `href`. Its `target` and `rel` come from the link extension's defaults.
 - Tiptap's link commands refuse addresses such as `javascript:`, but a writer can still send any mark. Check links on the [server](server-wire.md).
 

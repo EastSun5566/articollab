@@ -295,7 +295,7 @@ console.log(doc.state.body.embedAt(4)); // { image: { src: "https://example.com/
 - Each kind's `payload` schema checks its values, locally and on the server, like a mark's. An embed's value is any JSON but `null`.
 - A change event lists the embeds it inserted or changed in `embeds`, with their index after the event and their whole object. A new value alone changes no character, so its event has no `changes`.
 
-A `text()` without `embeds` is unchanged, and `toDelta()` inserts are strings. Undo puts a deleted embed back with its value and marks, and takes back a new value that no one has changed since.
+An embed alone on its line can stand for a block, such as a horizontal rule, when an [editor mapping](prosemirror.md#images-rules-and-other-leaf-nodes) says so; the Text holds it like any other embed. A `text()` without `embeds` is unchanged, and `toDelta()` inserts are strings. Undo puts a deleted embed back with its value and marks, and takes back a new value that no one has changed since.
 
 ## Validate payloads
 

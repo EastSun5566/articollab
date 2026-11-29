@@ -19,10 +19,10 @@ import { describeSync } from "../shared/sync-ui.js";
  *   readonly network: { readonly offline: boolean, set(offline: boolean): void } }} Writer
  */
 
-/** The Text takes headings 1 to 3 and indents up to 8: others come back within them. Inline images are its image embeds. */
+/** The Text takes headings 1 to 3 and indents up to 8: others come back within them. Inline images and horizontal rules are its embeds. */
 const mapping = { ...starterKitMapping, heading: { node: "heading", levels: [1, 2, 3] },
   ...(starterKitMapping.lists === undefined ? {} : { lists: { ...starterKitMapping.lists, maxIndent: 8 } }),
-  embeds: { image: { node: "image" } } };
+  embeds: { image: { node: "image" }, rule: { node: "horizontalRule" } } };
 const LANGUAGES = ["js", "ts", "py", "sh"];
 
 /** Toolbar buttons: name, label, title, what it runs and whether it is active. */
@@ -40,6 +40,7 @@ const TOOLS = [
   ["numbers", "1. List", "Numbered list (Ctrl+Shift+7)", (chain) => chain.toggleOrderedList(), (editor) => editor.isActive("orderedList")],
   ["quote", "Quote", "Quote (Ctrl+Shift+B)", (chain) => chain.toggleBlockquote(), (editor) => editor.isActive("blockquote")],
   ["codeBlock", "{ }", "Code block (Ctrl+Alt+C)", (chain) => chain.toggleCodeBlock(), (editor) => editor.isActive("codeBlock")],
+  ["rule", "Rule", "Horizontal rule (type ---)", (chain) => chain.setHorizontalRule(), (editor) => editor.isActive("horizontalRule")],
 ];
 
 /** Another writer's caret, labeled. @param {string} label */

@@ -3,10 +3,10 @@ import { after, describe, it } from "node:test";
 import { baseKeymap, lift, setBlockType, toggleMark, wrapIn } from "prosemirror-commands";
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirror-schema-list";
 import type { Node, Schema } from "prosemirror-model";
-import { Selection, TextSelection, type Command } from "prosemirror-state";
+import { EditorState, Selection, TextSelection, type Command } from "prosemirror-state";
 
 import { selectionCursors, textToDoc, type TextMapping } from "@articollab/prosemirror";
-import { editorSchema, imageMapping, json, network } from "./prosemirror-helpers.ts";
+import { editorSchema, json, network, ruleMapping } from "./prosemirror-helpers.ts";
 
 // Loaded after the helpers set up a DOM.
 const { getSchema } = await import("@tiptap/core");
@@ -21,7 +21,7 @@ let images = 0;
 
 /** The commands for a schema whose nodes and marks have these names. */
 function variant(schema: Schema, mapping: TextMapping, names: {
-  item: string; bullets: string; numbers: string; code: string; quote: string; br: string; strong: string; em: string;
+  item: string; bullets: string; numbers: string; code: string; quote: string; br: string; strong: string; em: string; hr: string;
 }, extra: readonly (readonly [string, Command])[] = []): Variant {
   const node = (name: string) => schema.nodes[name]!, mark = (name: string) => schema.marks[name]!;
   const commands: (readonly [string, Command])[] = [
@@ -54,6 +54,11 @@ function variant(schema: Schema, mapping: TextMapping, names: {
       dispatch?.(state.tr.replaceSelectionWith(node("image").create({ src })).scrollIntoView());
       return true;
     }],
+    // A horizontal rule, which the Text holds as an embed on a line of its own.
+    ["rule", (state, dispatch) => {
+      dispatch?.(state.tr.replaceSelectionWith(node(names.hr).create()).scrollIntoView());
+      return true;
+    }],
     // A new alt text for the first image from the selection on, or else the last one: a new value for its embed.
     ["image alt", (state, dispatch) => {
       const found: { node: Node; position: number }[] = [];
@@ -70,13 +75,13 @@ function variant(schema: Schema, mapping: TextMapping, names: {
 
 const tiptapSchema = getSchema([StarterKit.configure({ undoRedo: false, trailingNode: false }), Image.configure({ inline: true })]);
 const variants: Record<string, Variant> = {
-  ProseMirror: variant(editorSchema, imageMapping, {
+  ProseMirror: variant(editorSchema, ruleMapping, {
     item: "list_item", bullets: "bullet_list", numbers: "ordered_list", code: "code_block", quote: "blockquote", br: "hard_break",
-    strong: "strong", em: "em",
+    strong: "strong", em: "em", hr: "horizontal_rule",
   }),
-  Tiptap: variant(tiptapSchema, { ...starterKitMapping, embeds: { image: { node: "image" } } }, {
+  Tiptap: variant(tiptapSchema, { ...starterKitMapping, embeds: { image: { node: "image" }, rule: { node: "horizontalRule" } } }, {
     item: "listItem", bullets: "bulletList", numbers: "orderedList", code: "codeBlock", quote: "blockquote", br: "hardBreak",
-    strong: "bold", em: "italic",
+    strong: "bold", em: "italic", hr: "horizontalRule",
   }, [
     ["strike", toggleMark(tiptapSchema.marks.strike!)],
     ["underline", toggleMark(tiptapSchema.marks.underline!)],
@@ -166,7 +171,8 @@ function run(seed: number, steps: number, { schema, mapping, commands }: Variant
     writer.view.dispatch(writer.state.tr.setSelection(TextSelection.between(
       doc.resolve(Math.min(from.from, to.from)), doc.resolve(Math.max(from.from, to.from)))));
     const action = pick(5);
-    if (action === 4) {
+    // An input method composes in a paragraph's text, or over a selected inline image, never on a selected rule.
+    if (action === 4 && writer.state.selection.$from.parent.inlineContent && writer.state.selection.$to.parent.inlineContent) {
       const { from: at, to: end } = writer.state.selection;
       trace.push(`${step} compose`);
       writer.binding.startComposition(writer.state);
@@ -183,7 +189,13 @@ function run(seed: number, steps: number, { schema, mapping, commands }: Variant
     } else if (action <= 2) {
       const [name, command] = commands[pick(commands.length)]!;
       trace.push(`${step} ${name}`);
-      writer.run(command);
+      try { writer.run(command); } catch (error) {
+        // prosemirror-commands can throw for a rare document and selection, before it changes anything.
+        // Only a command that throws without the plugins too is ProseMirror's own.
+        const bare = EditorState.create({ doc: writer.state.doc, selection: writer.state.selection });
+        assert.throws(() => command(bare, () => {}), `${String(error)} ${context()}`);
+        trace.push("thrown by ProseMirror");
+      }
     } else if (pick(2) === 0) { trace.push(`${step} send`); writer.send(); } else { trace.push(`${step} receive`); writer.receive(); }
     rebuilt(writer);
   }

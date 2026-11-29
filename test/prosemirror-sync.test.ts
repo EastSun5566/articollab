@@ -3,13 +3,13 @@ import { after, describe, it } from "node:test";
 import { baseKeymap, setBlockType, toggleMark, wrapIn } from "prosemirror-commands";
 import { keymap } from "prosemirror-keymap";
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirror-schema-list";
-import { EditorState } from "prosemirror-state";
+import { EditorState, NodeSelection } from "prosemirror-state";
 
 import { createClient, createUndoManager } from "@articollab/core";
 import {
   basicMapping, isComposing, redo, resolveSelection, selectionCursors, setRemoteSelections, textSync, textToDoc, undo,
 } from "@articollab/prosemirror";
-import { editorSchema, end, imageMapping, json, network, Note } from "./prosemirror-helpers.ts";
+import { editorSchema, end, imageMapping, json, network, Note, ruleMapping } from "./prosemirror-helpers.ts";
 
 const nodes = editorSchema.nodes, marks = editorSchema.marks;
 const networks: ReturnType<typeof network>[] = [];
@@ -366,6 +366,96 @@ describe("ProseMirror sync of embeds", () => {
     assert.equal(a.run(undo(history!)), true);
     assert.deepEqual(plain(a.doc.state.body.embedAt(2)), { image: { alt: "a cat", src: cat.src } });
     showsImages(a);
+    sync();
+    assert.equal(json(b.state), json(a.state));
+  });
+});
+
+describe("ProseMirror sync of block embeds", () => {
+  const showsRules = (w: ReturnType<ReturnType<typeof network>["writer"]>) => {
+    assert.equal(json(w.state), JSON.stringify(textToDoc(w.doc.state.body, editorSchema, ruleMapping).toJSON()));
+  };
+  const names = (w: ReturnType<ReturnType<typeof network>["writer"]>) => w.state.doc.content.content.map((node) => node.type.name);
+  const insertRule = (w: ReturnType<ReturnType<typeof network>["writer"]>) => {
+    w.view.dispatch(w.state.tr.replaceSelectionWith(nodes.horizontal_rule!.create()));
+  };
+
+  it("writes a rule inserted in a paragraph as a line of its own, and deletes it and brings it back", () => {
+    const { writer, sync } = open();
+    let history: ReturnType<typeof createUndoManager> | undefined;
+    const a = writer((doc) => ({ mapping: ruleMapping, history: history = createUndoManager(doc, { captureTimeout: 0 }) }));
+    const b = writer({ mapping: ruleMapping });
+    a.type("ab");
+    a.select(2);
+    insertRule(a);
+    assert.deepEqual(names(a), ["paragraph", "horizontal_rule", "paragraph"]);
+    assert.equal(a.doc.state.body.toString(), "a\n\uFFFC\nb");
+    assert.deepEqual(plain(a.doc.state.body.embedAt(2)), { rule: {} });
+    showsRules(a);
+    sync();
+    assert.equal(json(b.state), json(a.state));
+
+    // Deleting the selected rule joins nothing: its line goes, with one line break.
+    a.view.dispatch(a.state.tr.setSelection(NodeSelection.create(a.state.doc, 3)));
+    a.run(baseKeymap.Backspace!);
+    assert.equal(a.doc.state.body.toString(), "a\nb");
+    assert.equal(a.run(undo(history!)), true);
+    assert.equal(a.doc.state.body.toString(), "a\n\uFFFC\nb");
+    assert.deepEqual(names(a), ["paragraph", "horizontal_rule", "paragraph"]);
+    sync();
+    assert.equal(json(b.state), json(a.state));
+
+    // Typing over the selected rule replaces it.
+    a.view.dispatch(a.state.tr.setSelection(NodeSelection.create(a.state.doc, 3)));
+    a.type("x");
+    assert.equal(a.doc.state.body.toString(), "a\nx\nb");
+    showsRules(a);
+  });
+
+  it("shows a rule from elsewhere, and one with text beside it as U+FFFC until the text goes", () => {
+    const { writer, sync } = open();
+    const a = writer({ mapping: ruleMapping }), b = writer({ mapping: ruleMapping });
+    a.type("one\ntwo\nthree"); sync();
+    // Another writer adds a rule through the Text: a line break and the embed.
+    b.doc.transact(() => { b.doc.state.body.insert(4, "\n"); b.doc.state.body.insertEmbed(4, "rule", {}); });
+    sync();
+    assert.deepEqual(names(a), ["paragraph", "horizontal_rule", "paragraph", "paragraph"]);
+    showsRules(a);
+    // Text typed into the rule's line, as a writer can at the same moment: one paragraph, the rule U+FFFC.
+    b.doc.state.body.insert(5, "x");
+    sync();
+    assert.deepEqual(names(a), ["paragraph", "paragraph", "paragraph", "paragraph"]);
+    assert.equal(a.state.doc.child(1).textContent, "\uFFFCx");
+    showsRules(a);
+    // Deleting the extra text shows the rule again.
+    a.select(7, 8);
+    a.run(baseKeymap.Backspace!);
+    assert.deepEqual(names(a), ["paragraph", "horizontal_rule", "paragraph", "paragraph"]);
+    showsRules(a);
+    sync();
+    assert.equal(json(b.state), json(a.state));
+  });
+
+  it("composes before and after a rule", () => {
+    const { writer, sync } = open();
+    const a = writer({ mapping: ruleMapping }), b = writer({ mapping: ruleMapping });
+    a.type("ab");
+    a.select(2);
+    insertRule(a);
+    sync();
+    // At the start of the paragraph after the rule, while the other writer types.
+    a.select(5);
+    a.compose(["ㄏ", "好"]);
+    b.select(2); b.type("!");
+    sync();
+    a.finish();
+    assert.equal(a.doc.state.body.toString(), "a!\n\uFFFC\n好b");
+    // At the end of the paragraph before it.
+    a.select(3);
+    a.compose(["ㄋ", "你"]);
+    a.finish();
+    assert.equal(a.doc.state.body.toString(), "a!你\n\uFFFC\n好b");
+    showsRules(a);
     sync();
     assert.equal(json(b.state), json(a.state));
   });

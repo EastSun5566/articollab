@@ -245,18 +245,29 @@ export class TextShape {
     for (const [key, { mark }] of Object.entries(mapping.marks)) {
       if (schema.marks[mark] === undefined) throw new TypeError(`The schema has no ${mark} mark for ${key}`);
     }
+    const blockEmbeds = new Set<string>();
     for (const [key, { node }] of Object.entries(mapping.embeds ?? {})) {
       const type = this.node(node);
-      if (!type.isInline || !type.isLeaf) {
-        throw new TypeError(`The ${node} node for the ${key} embed must be an inline leaf node, such as an image with inline: true`);
+      if (!type.isLeaf || type.isText) {
+        throw new TypeError(`The ${node} node for the ${key} embed must be a leaf node, such as an inline image or a horizontal rule`);
+      }
+      if (type.isBlock) {
+        const doc = mapping.doc ?? "doc";
+        if (this.node(doc).contentMatch.matchType(type) === null) {
+          throw new TypeError(`The ${node} node for the ${key} embed is a block that cannot go in the ${doc} node`);
+        }
+        blockEmbeds.add(key);
       }
       if (node === mapping.lineBreak?.node) throw new TypeError(`The ${node} node is both a line break and the ${key} embed`);
     }
     this.embedKeys = new Map(Object.entries(mapping.embeds ?? {}).map(([key, { node }]) => [node, key]));
+    this.blockEmbeds = blockEmbeds;
   }
 
   /** Embed keys by ProseMirror node name. */
   private readonly embedKeys: ReadonlyMap<string, string>;
+  /** The embed keys whose node is a block: a line holding just one such embed shows as that node. */
+  private readonly blockEmbeds: ReadonlySet<string>;
 
   private node(name: string): NodeType {
     const type = this.schema.nodes[name];
@@ -303,18 +314,30 @@ export class TextShape {
         if (run.text !== "") nodes.push(this.schema.text(run.text, marks));
         continue;
       }
-      const mapped = this.mapping.embeds?.[run.embed.key];
-      if (mapped === undefined) { nodes.push(this.schema.text(EMBED_CHARACTER, marks)); continue; }
-      const { value } = run.embed;
-      // By default an embed's value is its node's attributes.
-      const attrs = mapped.attrs === undefined ? (typeof value === "object" && value !== null && !Array.isArray(value) ? value : null) : mapped.attrs(value);
-      let node: Node;
-      // A value the node cannot take, such as an image without a required src, shows as U+FFFC like a kind the mapping lacks.
-      try { node = this.node(mapped.node).create(attrs, null, marks); } catch { node = this.schema.text(EMBED_CHARACTER, marks); }
-      nodes.push(node);
+      // A block embed in a line with more in it shows as U+FFFC, like a kind the mapping lacks.
+      const node = this.blockEmbeds.has(run.embed.key) ? undefined : this.embedNode(run.embed, marks);
+      nodes.push(node ?? this.schema.text(EMBED_CHARACTER, marks));
     }
     // Creating the textblock joins text next to a U+FFFC that shows an embed, as ProseMirror would.
     return nodes;
+  }
+
+  /**
+   * The node that shows an embed, or undefined for a kind the mapping lacks or a value its node
+   * cannot take, such as an image without a required src.
+   */
+  private embedNode({ key, value }: Embed, marks: readonly Mark[]): Node | undefined {
+    const mapped = this.mapping.embeds?.[key];
+    if (mapped === undefined) return undefined;
+    // By default an embed's value is its node's attributes.
+    const attrs = mapped.attrs === undefined ? (typeof value === "object" && value !== null && !Array.isArray(value) ? value : null) : mapped.attrs(value);
+    try { return this.node(mapped.node).create(attrs, null, marks); } catch { return undefined; }
+  }
+
+  /** The block embed a line holds as its only content, or undefined. */
+  private blockEmbedOf(line: Line): Embed | undefined {
+    const [run] = line.runs;
+    return line.runs.length === 1 && run !== undefined && "embed" in run && this.blockEmbeds.has(run.embed.key) ? run.embed : undefined;
   }
 
   /** The embed an inline node stands for, or undefined for a node the mapping does not list. */
@@ -382,7 +405,10 @@ export class TextShape {
     const coded = (line: Line) => codeBlock !== undefined && line.attributes.code != null;
     // Lines of one code block: the same language, when the mapping stores one.
     const language = (line: Line) => (codeBlock?.language === undefined || typeof line.attributes.code !== "string" ? true : line.attributes.code);
-    const listed = (line: Line) => lists !== undefined && (line.attributes.list === "bullet" || line.attributes.list === "ordered");
+    // A line holding just a block embed: its node, outside lists, with no other paragraph attributes than a quote.
+    const blockEmbed = (line: Line) => !coded(line) && this.blockEmbedOf(line) !== undefined;
+    const listed = (line: Line) => lists !== undefined && (line.attributes.list === "bullet" || line.attributes.list === "ordered") &&
+      !blockEmbed(line);
     for (let index = 0; index < lines.length;) {
       const line = lines[index]!;
       if (quoted(line)) {
@@ -396,6 +422,10 @@ export class TextShape {
         const attrs = codeBlock!.language === undefined ? null : { [codeBlock!.language]: value === true ? null : value };
         blocks.push(this.node(codeBlock!.node).create(attrs, code === "" ? [] : [this.schema.text(code)]));
         index = end;
+      } else if (blockEmbed(line)) {
+        // A value its node cannot take shows as U+FFFC in a paragraph.
+        blocks.push(this.embedNode(this.blockEmbedOf(line)!, Mark.none) ?? this.textblock(line, false));
+        index++;
       } else if (listed(line)) {
         const end = runEnd(index, (next) => listed(next) && !coded(next) && !quoted(next));
         blocks.push(...this.buildLists(lines.slice(index, end)));
@@ -454,6 +484,10 @@ export class TextShape {
           starts.push(start);
           start += part.length + 1;
         }
+      } else if (node.isBlock && node.isLeaf && this.embedFor(node) !== undefined) {
+        // A block embed is a line of its own, between the node's two sides, with only a quote.
+        lines.push({ runs: [{ embed: this.embedFor(node)!, marks: NONE }], attributes: sorted(attributes) });
+        starts.push(position);
       } else if (node.isTextblock) {
         if (context.list !== undefined) {
           attributes.list = context.list;

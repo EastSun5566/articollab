@@ -122,6 +122,17 @@ describe("Rich text example host", () => {
     assert.deepEqual(a.sync.doc.state.body.embedAt(6), { image: REMOVED_IMAGE });
   });
 
+  it("shares a horizontal rule as a line of its own, which the server keeps", async (t) => {
+    const { writer } = await host(t);
+    const a = await writer(), b = await writer();
+    a.view.dispatch(a.view.state.tr.insertText("abovebelow"));
+    a.view.dispatch(a.view.state.tr.setSelection(TextSelection.create(a.view.state.doc, 6)));
+    assert.equal(a.editor.run("rule"), true);
+    assert.equal(a.sync.doc.state.body.toString(), "above\n\uFFFC\nbelow");
+    await until(() => b.view.state.doc.childCount === 3 && b.view.state.doc.child(1).type.name === "horizontal_rule", "B to see the rule");
+    assert.deepEqual(b.sync.doc.state.body.embedAt(6), { rule: {} });
+  });
+
   it("imports without DOM, fetch or listening side effects", async () => {
     const modules = ["server.ts", "page.js", "editor.js", "schema.js", "proposal.ts", "proposal-panel.js"];
     const script = `

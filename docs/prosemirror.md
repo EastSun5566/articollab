@@ -158,7 +158,7 @@ const mapping: TextMapping = {
 
 Leave out what your schema does not have. Creating the editor state throws `TypeError` if the schema lacks a node or mark the mapping names. Nodes and marks the mapping does not name are not stored: an image or a horizontal rule disappears from the editor.
 
-### Images and other inline nodes
+### Images, rules and other leaf nodes
 
 `basicMapping` maps no embeds, so a Text without them keeps working as before. To store the basic schema's inline images, list `image` among the Text's embeds and in the mapping:
 
@@ -177,14 +177,27 @@ const plugin = textSync(doc, "body", { mapping });
 
 An image is one element of its line: it can carry marks, such as a link, and the caret moves over it like over a character. Changing a node in place, as `setNodeMarkup` does for an image's `alt`, writes one `text/set`, so the element, its marks and other writers' cursors around it stay.
 
-A node must be inline and a leaf: a block image or a horizontal rule cannot be an embed, and the mapping throws `TypeError`. An embed of a kind the mapping lacks, or on a line of a code block, shows as the character `"\uFFFC"`; editing around it keeps it, and deleting that character deletes it.
+A node must be a leaf, and the mapping throws `TypeError` otherwise. An embed of a kind the mapping lacks, or on a line of a code block, shows as the character `"\uFFFC"`; editing around it keeps it, and deleting that character deletes it.
+
+A block leaf node, such as a horizontal rule or a block image, is an embed alone on its line:
+
+```ts
+const Note = defineDocument({ body: text({ /* … */ embeds: { image: {}, rule: {} } }) });
+const mapping: TextMapping = { ...basicMapping, embeds: { image: { node: "image" }, rule: { node: "horizontal_rule" } } };
+```
+
+- Inserting a rule in the middle of a paragraph splits it, so the Text reads `"above\n\uFFFC\nbelow"`. Selecting the rule and deleting it removes the embed and one line break.
+- Whether an embed is a block is up to the mapping: the Text holds an embed like any other, and an editor without the rule in its mapping shows it as `"\uFFFC"`.
+- The node stands at the top level or in a quote; a list ends before it. Its line has no other paragraph attributes in the editor, and it shows no marks.
+- When a writer's text joins the embed's line, the line shows as a paragraph with the embed as `"\uFFFC"`, until that text is deleted.
+- The node must be allowed in the document node, or the mapping throws `TypeError`.
 
 ## Limits
 
 - One editor shows one Text, the whole of it.
 - Paragraph attributes the mapping does not use stay in the Text, but the editor cannot show or change them.
 - A line break in a paragraph's text, as `insertText("a\nb")` makes, starts a new paragraph.
-- Embeds are inline. A node that stands alone between paragraphs, such as a block image or a horizontal rule, is not stored.
+- Only leaf nodes can be embeds. A block that holds content, such as a table or a figure with a caption, is not stored.
 
 The [rich text editor example](https://github.com/EastSun5566/articollab/blob/main/examples/README.md#rich-text-editor) uses every part of the plugin. See the [reference](reference.md#prosemirror) for the exact rules.
 

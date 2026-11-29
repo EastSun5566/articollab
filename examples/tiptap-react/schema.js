@@ -21,7 +21,7 @@ function isImage(value) {
 /**
  * One shared rich text with the marks and paragraph attributes of Tiptap's StarterKit: a code
  * block's language is the value of `code`, and lists nest with `indent`. An inline image is one
- * element of the text.
+ * element of the text, and a horizontal rule one element on a line of its own.
  */
 export const Note = defineDocument({
   body: text({
@@ -38,7 +38,8 @@ export const Note = defineDocument({
       code: { payload: check(/** @returns {value is true | string} */ (value) => value === true || (typeof value === "string" && /^[a-z]{1,20}$/.test(value)),
         "Expected true or a language name") },
     },
-    embeds: { image: { payload: check(isImage, "Expected an image: a src, and an optional alt and title") } },
+    // A horizontal rule is an embed alone on its line.
+    embeds: { image: { payload: check(isImage, "Expected an image: a src, and an optional alt and title") }, rule: {} },
   }),
 });
 
@@ -59,7 +60,8 @@ export function keepSafeLinks({ batch }) {
   return batch.operations.flatMap((operation) => {
     if (operation.type === "text/mark" && operation.key === "link" && operation.value !== null &&
       !(typeof operation.value === "string" && /^https?:\/\//.test(operation.value))) return [];
-    if ((operation.type === "text/embed" || operation.type === "text/set") && !/^https?:\/\//.test(operation.value.src)) {
+    if ((operation.type === "text/embed" || operation.type === "text/set") && operation.key === "image" &&
+      !/^https?:\/\//.test(operation.value.src)) {
       return [{ ...operation, value: REMOVED_IMAGE }];
     }
     return [operation];
