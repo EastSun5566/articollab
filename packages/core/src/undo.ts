@@ -7,7 +7,7 @@ import { RuntimeCounter, RuntimeCounterMap, type CounterMapState } from "./count
 import { attachHistory, isTransacting, type ClientDocument, type LocalStep, type Value } from "./runtime.ts";
 import type { JsonValue, SchemaShape } from "./schema.ts";
 import type { CollectionState } from "./state.ts";
-import { RuntimeText, type TextIdRange, type TextState } from "./text.ts";
+import { RuntimeText, type EmbedJson, type TextIdRange, type TextState } from "./text.ts";
 import type { Cursor } from "./cursor.ts";
 import type { TextAttributes } from "./marks.ts";
 
@@ -64,6 +64,8 @@ interface PathStep {
   readonly marks: { readonly start: Cursor; readonly end: Cursor; readonly key: string }[];
   /** Paragraph attributes the step set, by the line break that starts the paragraph, or `null`. */
   readonly blocks: { readonly id: Readonly<ElementId> | null; readonly key: string }[];
+  /** Text embeds whose value the step set. */
+  readonly embeds: Readonly<ElementId>[];
   /** Counter paths: the net amount each key changed, summed over the step's batches ("" for a Counter). */
   readonly deltas: Map<string, number>;
 }
@@ -213,7 +215,7 @@ export function createUndoManager<S extends SchemaShape>(
       let entry = entries.get(operation.path);
       if (entry === undefined) {
         entry = { before: step.before.get(operation.path)!, after: step.after.get(operation.path)!,
-          keys: new Set(), ids: [], ranges: [], marks: [], blocks: [], deltas: new Map() };
+          keys: new Set(), ids: [], ranges: [], marks: [], blocks: [], embeds: [], deltas: new Map() };
         entries.set(operation.path, entry);
       }
       switch (operation.type) {
@@ -224,6 +226,8 @@ export function createUndoManager<S extends SchemaShape>(
         case "text/delete": entry.ranges.push(...operation.ranges); break;
         case "text/mark": entry.marks.push({ start: operation.start, end: operation.end, key: operation.key }); break;
         case "text/block": entry.blocks.push({ id: operation.id, key: operation.key }); break;
+        case "text/embed": entry.ranges.push({ start: operation.id, count: 1 }); break;
+        case "text/set": entry.embeds.push(operation.id); break;
         case "counter/add": entry.keys.add(""); break;
         case "counterMap/add": case "counterMap/delete": entry.keys.add(operation.key); break;
         case "value/set": break;
@@ -254,6 +258,7 @@ export function createUndoManager<S extends SchemaShape>(
       existing.ranges.push(...entry.ranges);
       existing.marks.push(...entry.marks);
       existing.blocks.push(...entry.blocks);
+      existing.embeds.push(...entry.embeds);
       for (const [key, delta] of entry.deltas) existing.deltas.set(key, (existing.deltas.get(key) ?? 0) + delta);
     }
   }
@@ -356,6 +361,7 @@ export function createUndoManager<S extends SchemaShape>(
     const inserted: Readonly<ElementId>[] = [];
     const deleted: {
       index: number; target: Readonly<ElementId>; value: string; attributes: TextAttributes; block: TextAttributes;
+      embed: { readonly key: string; readonly value: EmbedJson } | undefined;
     }[] = [];
     const seen = new Set<string>();
     for (const id of idsIn(entry.ranges)) {
@@ -365,13 +371,14 @@ export function createUndoManager<S extends SchemaShape>(
       if (!was && is && now.has(target)) inserted.push(target);
       else if (was && !is && !now.has(target) && now.knows(target)) {
         deleted.push({ index: now.knownIndexOf(target), target, value: before.valueFor(id), attributes: before.attributesOf(id),
-          block: before.valueFor(id) === "\n" ? before.blockAttributesOf(id) : NO_BLOCK });
+          block: before.valueFor(id) === "\n" ? before.blockAttributesOf(id) : NO_BLOCK, embed: before.embedOf(id) });
       }
     }
     // Marks first: later writes insert elements that exact mark ranges must not cover.
     const writes: (() => void)[] = [
       ...markReverts(entry, before, after, now, (id) => current(path, id), sourceOf(path), writer.mark),
       ...blockReverts(entry, before, after, now, (id) => current(path, id), writer.block),
+      ...embedReverts(entry, before, after, now, (id) => current(path, id), writer.set),
     ];
     if (inserted.length > 0) writes.push(() => { writer.delete(inserted); });
     // Each run of deleted elements with no other known element between them, tombstones included,
@@ -383,10 +390,19 @@ export function createUndoManager<S extends SchemaShape>(
       const run = deleted.slice(start, end);
       writes.push(() => {
         let anchor = run.at(-1)!.target;
-        // Insert piecewise where joining would merge separate surrogate halves into one code point.
+        // Insert piecewise where joining would merge separate surrogate halves into one code point,
+        // and each embed on its own.
         for (let piece = 0; piece < run.length;) {
+          const { embed } = run[piece]!;
+          if (embed !== undefined) {
+            const id = writer.insertEmbedAfter(anchor, embed.key, embed.value);
+            replace(elements, path, run[piece]!.target, id);
+            anchor = id;
+            piece++;
+            continue;
+          }
           let stop = piece + 1;
-          while (stop < run.length && !joinsSurrogates(run[stop - 1]!.value, run[stop]!.value)) stop++;
+          while (stop < run.length && run[stop]!.embed === undefined && !joinsSurrogates(run[stop - 1]!.value, run[stop]!.value)) stop++;
           const chunk = run.slice(piece, stop);
           const first = writer.insertAfter(anchor, chunk.map(({ value }) => value).join(""));
           chunk.forEach(({ target }, offset) =>
@@ -512,6 +528,26 @@ export function createUndoManager<S extends SchemaShape>(
       const was = before.blockAttributesOf(id)[key], is = after.blockAttributesOf(id)[key];
       if (sameEntry(was, is) || !sameEntry(now.blockAttributesOf(target)[key], is)) continue;
       writes.push(() => { block(target, key, was ?? null); });
+    }
+    return writes;
+  }
+
+  /** The writes that give each embed the step set its earlier value, where it still has the value the step left. */
+  function embedReverts(
+    entry: PathStep, before: TextState, after: TextState, now: TextState,
+    resolveId: (id: Readonly<ElementId>) => Readonly<ElementId>,
+    set: (id: Readonly<ElementId>, key: string, value: EmbedJson) => void
+  ): (() => void)[] {
+    const writes: (() => void)[] = [], seen = new Set<string>();
+    for (const id of entry.embeds) {
+      if (seen.has(idKey(id))) continue;
+      seen.add(idKey(id));
+      // An embed the step inserted or deleted goes or comes back whole.
+      const was = before.has(id) ? before.embedOf(id) : undefined, is = after.has(id) ? after.embedOf(id) : undefined;
+      if (was === undefined || is === undefined || jsonEquals(was.value, is.value)) continue;
+      const target = resolveId(id), value = now.has(target) ? now.embedOf(target) : undefined;
+      if (value === undefined || !jsonEquals(value.value, is.value)) continue;
+      writes.push(() => { set(target, was.key, was.value); });
     }
     return writes;
   }

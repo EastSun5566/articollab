@@ -73,8 +73,11 @@ function checkTarget(
   }
   const length = to - from;
   const runs = body.toDelta(from, Math.min(length, MAX_TEXT));
-  const current = runs.map(({ insert }) => insert).join("") + (length > MAX_TEXT ? "…" : "");
-  if (length > MAX_TEXT || current !== original) return { current, reason: "The selected text changed." };
+  // An image shows as U+FFFC, which typed text can also hold: a range with one never matches.
+  const current = runs.map(({ insert }) => (typeof insert === "string" ? insert : "\uFFFC")).join("") + (length > MAX_TEXT ? "…" : "");
+  if (length > MAX_TEXT || current !== original || runs.some(({ insert }) => typeof insert !== "string")) {
+    return { current, reason: "The selected text changed." };
+  }
   if (runs.some(({ attributes }) => attributes !== undefined && Object.keys(attributes).length > 0)) {
     return { current, reason: "The selected text now has formatting." };
   }

@@ -113,7 +113,7 @@ export const remoteRanges = StateField.define({
 });
 
 /** This example-only bridge also runs with EditorState alone in Node tests.
- * @param {{state: {body: import("@articollab/core").Text<import("./schema.js").NoteMarks, import("./schema.js").NoteBlocks>},
+ * @param {{state: {body: import("@articollab/core").Text<import("./schema.js").NoteMarks, import("./schema.js").NoteBlocks, {}>},
  *   transact: (callback: () => void) => void, readonly replayConflict: unknown}} doc
  * @param {{update: (transactions: readonly import("@codemirror/state").Transaction[]) => void,
  *   canEdit: () => boolean, onError: (error: unknown) => void,

@@ -21,6 +21,7 @@ import { MapState, type MapSnapshotData } from "./map.ts";
 import { CounterMapState, type CounterMapSnapshotData } from "./counter.ts";
 import {
   TextState,
+  type EmbedJson,
   type TextIdRange,
   type TextSnapshotData,
 } from "./text.ts";
@@ -225,6 +226,19 @@ function decodeBlockKey(input: unknown, descriptor: CollectionSchema, path: read
   return key;
 }
 
+function decodeEmbedKey(input: unknown, descriptor: CollectionSchema, path: readonly PathSegment[]): string {
+  const key = decodeString(input, path, "Embed key", true);
+  const embeds = descriptor.kind === "text" ? descriptor.embeds ?? {} : {};
+  if (!Object.hasOwn(embeds, key)) fail(path, `unknown embed key: ${key}`);
+  return key;
+}
+
+function decodeEmbedValue(input: unknown, path: readonly PathSegment[]): EmbedJson {
+  const value = decodeJsonValue(input, path);
+  if (value === null) fail(path, "Embed values must not be null");
+  return value;
+}
+
 /** The fields of a mark, for an operation or a snapshot; the key must be one of the Text's marks. */
 function decodeMarkFields(
   record: WireRecord, descriptor: CollectionSchema, path: readonly PathSegment[]
@@ -390,6 +404,29 @@ function decodeOperation<S extends SchemaShape>(
         key: decodeBlockKey(record.key, descriptor.descriptor, [...path, "key"]),
         value: record.value === null ? null : decodeJsonValue(record.value, [...path, "value"]),
       }) as DocumentOperation<S>; // oxlint-disable-line typescript/no-unsafe-type-assertion -- Path, collection kind and block key were checked above.
+    }
+    case "text/embed": {
+      requireExactFields(record, path, ["type", "path", "before", "id", "key", "value"]);
+      requireKind(descriptor.kind, "text", [...path, "path"]);
+      return Object.freeze({
+        type,
+        path: descriptor.path,
+        before: decodeOptionalElementId(record.before, [...path, "before"]),
+        id: decodeElementId(record.id, [...path, "id"]),
+        key: decodeEmbedKey(record.key, descriptor.descriptor, [...path, "key"]),
+        value: decodeEmbedValue(record.value, [...path, "value"]),
+      }) as DocumentOperation<S>; // oxlint-disable-line typescript/no-unsafe-type-assertion -- Path, collection kind and embed key were checked above.
+    }
+    case "text/set": {
+      requireExactFields(record, path, ["type", "path", "id", "key", "value"]);
+      requireKind(descriptor.kind, "text", [...path, "path"]);
+      return Object.freeze({
+        type,
+        path: descriptor.path,
+        id: decodeElementId(record.id, [...path, "id"]),
+        key: decodeEmbedKey(record.key, descriptor.descriptor, [...path, "key"]),
+        value: decodeEmbedValue(record.value, [...path, "value"]),
+      }) as DocumentOperation<S>; // oxlint-disable-line typescript/no-unsafe-type-assertion -- Path, collection kind and embed key were checked above.
     }
     case "map/set": {
       requireExactFields(record, path, ["type", "path", "key", "value"]);
@@ -645,8 +682,21 @@ function decodeSnapshotCollection(
 
   const hasBoundaries = Object.hasOwn(record, "surrogateBoundaries");
   const hasMarks = Object.hasOwn(record, "marks"), hasBlocks = Object.hasOwn(record, "blocks");
+  const hasEmbeds = Object.hasOwn(record, "embeds");
   requireExactFields(record, path, ["idList", "value",
-    ...(hasBoundaries ? ["surrogateBoundaries"] : []), ...(hasMarks ? ["marks"] : []), ...(hasBlocks ? ["blocks"] : [])]);
+    ...(hasBoundaries ? ["surrogateBoundaries"] : []), ...(hasMarks ? ["marks"] : []), ...(hasBlocks ? ["blocks"] : []),
+    ...(hasEmbeds ? ["embeds"] : [])]);
+  const embeds = hasEmbeds ? Object.freeze(decodeDenseArray(record.embeds, [...path, "embeds"], "Text snapshot embeds")
+    .map((entry, index) => {
+      const embedPath = [...path, "embeds", index];
+      const embed = decodeRecord(entry, embedPath, "Text snapshot embed");
+      requireExactFields(embed, embedPath, ["id", "key", "value"]);
+      return Object.freeze({
+        id: decodeElementId(embed.id, [...embedPath, "id"]),
+        key: decodeEmbedKey(embed.key, descriptor, [...embedPath, "key"]),
+        value: decodeEmbedValue(embed.value, [...embedPath, "value"]),
+      });
+    })) : undefined;
   const blocks = hasBlocks ? Object.freeze(decodeDenseArray(record.blocks, [...path, "blocks"], "Text snapshot blocks")
     .map((entry, index) => {
       const blockPath = [...path, "blocks", index];
@@ -684,6 +734,7 @@ function decodeSnapshotCollection(
     ...(boundaries === undefined ? {} : { surrogateBoundaries: boundaries }),
     ...(marks === undefined ? {} : { marks }),
     ...(blocks === undefined ? {} : { blocks }),
+    ...(embeds === undefined ? {} : { embeds }),
   });
   validateSnapshotCollection(kind, snapshot, path);
   return snapshot;
@@ -885,7 +936,8 @@ export function decodeClientCheckpoint<S extends SchemaShape>(
     }
     for (const [operationIndex, operation] of batch.operations.entries()) {
       const operationPath = [...batchPath, "operations", operationIndex];
-      if (operation.type === "list/insert" || operation.type === "text/insert" || operation.type === "list/move") {
+      if (operation.type === "list/insert" || operation.type === "text/insert" || operation.type === "text/embed" ||
+        operation.type === "list/move") {
         // A move allocates its new position ID the way an insertion allocates its element ID.
         const field = operation.type === "list/move" ? "position" : "id";
         const allocated = operation.type === "list/move" ? operation.position : operation.id;

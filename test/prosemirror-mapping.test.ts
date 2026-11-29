@@ -4,7 +4,7 @@ import { Schema } from "prosemirror-model";
 import { schema as basic } from "prosemirror-schema-basic";
 import { addListNodes } from "prosemirror-schema-list";
 
-import { createClient, defineDocument, text } from "@articollab/core";
+import { createClient, defineDocument, text, type JsonValue } from "@articollab/core";
 import { basicMapping, TextShape, textLines, type Line, type TextMapping } from "../packages/prosemirror/dist/mapping.js";
 
 export const editorSchema = new Schema({ nodes: addListNodes(basic.spec.nodes, "paragraph block*", "block"), marks: basic.spec.marks });
@@ -15,6 +15,8 @@ const Note = defineDocument({
     blocks: { heading: {}, list: {}, indent: {}, quote: {}, code: {} },
   }),
 });
+
+const Embedded = defineDocument({ body: text({ marks: { bold: { expand: "after" } }, blocks: { code: {} }, embeds: { image: {}, mention: {} } }) });
 
 const line = (content: string, attributes: Line["attributes"] = {}, marks: Line["runs"][number]["marks"] = {}): Line =>
   ({ runs: content === "" ? [] : [{ text: content, marks }], attributes });
@@ -175,5 +177,74 @@ describe("Custom mappings", () => {
     assert.throws(() => new TextShape(editorSchema, { ...basicMapping, paragraph: "para" }), /no para node/);
     assert.throws(() => new TextShape(editorSchema, { ...basicMapping, marks: { bold: { mark: "heavy" } } }), /no heavy mark for bold/);
     assert.throws(() => new TextShape(basic, basicMapping), /no list_item node/);
+  });
+});
+
+describe("Embeds", () => {
+  const images = new TextShape(editorSchema, { ...basicMapping, embeds: { image: { node: "image" } } });
+  const cat = { alt: "a cat", src: "https://example.com/cat.png" };
+  const embed = (key: string, value: JsonValue, marks: Line["attributes"] = {}) => ({ embed: { key, value }, marks });
+
+  it("shows an embed as its inline node, with its marks, and reads it back with positions", () => {
+    const lines: Line[] = [{ runs: [{ text: "a", marks: {} }, embed("image", cat, { link: "https://example.com" }), embed("image", { src: "x.png" }),
+      { text: "😀b", marks: {} }], attributes: { heading: 1 } }, line("next")];
+    const doc = images.doc(lines);
+    doc.check();
+    const paragraph = doc.child(0);
+    assert.equal(paragraph.child(1).type.name, "image");
+    assert.equal(paragraph.child(1).attrs.alt, "a cat");
+    assert.equal(paragraph.child(1).marks[0]?.type.name, "link");
+    assert.equal(paragraph.child(2).attrs.alt, null, "a missing attribute takes its default");
+    assert.deepEqual(plain(images.lines(doc)), plain(lines), "null attributes are left out of the value");
+    // <h1>a<img><img>😀b</h1><p>next</p>: an embed takes one element and one position.
+    const elements = [0, 1, 2, 3, 4, 5, 6, 10];
+    assert.deepEqual(elements.map((element) => images.positionAt(doc, element)), [1, 2, 3, 4, 6, 7, 9, 13]);
+    for (const element of elements) assert.equal(images.elementAt(doc, images.positionAt(doc, element)), element);
+  });
+
+  it("reads embeds from a Text, and shows those the mapping cannot as U+FFFC", () => {
+    const doc = createClient(Embedded, { clientId: "a", onBatch() {} });
+    const body = doc.state.body;
+    body.insert(0, "ab\ncode");
+    body.insertEmbed(1, "image", cat);
+    body.insertEmbed(2, "mention", { user: "kim" });
+    body.insertEmbed(6, "image", cat);
+    body.formatBlocks(5, 0, "code", true);
+    const lines = textLines(body);
+    assert.deepEqual(plain(lines), [
+      { runs: [{ text: "a", marks: {} }, embed("image", cat), embed("mention", { user: "kim" }), { text: "b", marks: {} }], attributes: {} },
+      { runs: [{ text: "c", marks: {} }, embed("image", cat), { text: "ode", marks: {} }], attributes: { code: true } },
+    ]);
+    assert.deepEqual(plain(textLines(body, 2, 3)), [
+      { runs: [embed("mention", { user: "kim" }), { text: "b", marks: {} }], attributes: {} }, { runs: [], attributes: { code: true } },
+    ]);
+    // A mention, which this mapping lacks, and an image in a code block show as the text U+FFFC.
+    const editor = images.doc(lines);
+    assert.equal(editor.child(0).textContent, "a￼b");
+    assert.equal(editor.child(0).childCount, 3);
+    assert.equal(editor.child(1).textContent, "c￼ode");
+    assert.deepEqual(plain(images.lines(editor)), [
+      { runs: [{ text: "a", marks: {} }, embed("image", cat), { text: "￼b", marks: {} }], attributes: {} },
+      { runs: [{ text: "c￼ode", marks: {} }], attributes: { code: true } },
+    ]);
+    // Lengths and positions still match the Text's.
+    assert.equal(images.layout(editor).length, body.length);
+  });
+
+  it("converts values with the mapping's functions, and refuses a node that is not an inline leaf", () => {
+    const own = new TextShape(editorSchema, { ...basicMapping, embeds: { image: { node: "image",
+      value: (node) => String(node.attrs.src), attrs: (value) => ({ src: value, alt: "picture" }) } } });
+    const doc = own.doc([{ runs: [embed("image", "https://example.com/a.png")], attributes: {} }]);
+    assert.equal(doc.child(0).child(0).attrs.alt, "picture");
+    assert.deepEqual(plain(own.lines(doc)), [{ runs: [embed("image", "https://example.com/a.png")], attributes: {} }]);
+    // A value the node cannot take, here an image without its required src, shows as U+FFFC.
+    const fallback = images.doc([{ runs: [{ text: "a", marks: {} }, embed("image", { alt: "no src" }), embed("image", "just a string")], attributes: {} }]);
+    fallback.check();
+    assert.equal(fallback.textContent, "a\uFFFC\uFFFC");
+    assert.throws(() => new TextShape(editorSchema, { ...basicMapping, embeds: { rule: { node: "horizontal_rule" } } }),
+      /The horizontal_rule node for the rule embed must be an inline leaf node/);
+    assert.throws(() => new TextShape(editorSchema, { ...basicMapping, embeds: { image: { node: "picture" } } }), /no picture node/);
+    assert.throws(() => new TextShape(editorSchema, { ...basicMapping, embeds: { br: { node: "hard_break" } } }),
+      /The hard_break node is both a line break and the br embed/);
   });
 });

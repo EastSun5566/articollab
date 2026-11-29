@@ -75,6 +75,21 @@ const server = createServer(Note, {
 
 The writer sees the dropped link disappear when its batch is acknowledged, and its `transform` event lists the mark under `dropped`. A mark names its range by two [cursors](collections.md#stable-positions-with-cursors), `start` and `end`; to change the range, keep the anchors and change only the `value`, or drop the mark.
 
+### Check embeds
+
+A [Text embed](collections.md#embed-objects-in-text) is inserted by a `text/embed` operation `{ path, before, id, key, value }` and given a new value by a `text/set` operation `{ path, id, key, value }`. Unlike a mark, an embed is an element: later operations in the batch, and in other writers' batches, can anchor next to it or format it. So a resolver should keep a `text/embed` and change its `value`, rather than drop it. This one empties images whose address is not `https:`:
+
+```ts
+const removed = { src: "", alt: "Image removed" };
+const server = createServer(Note, {
+  resolve: ({ batch }) => batch.operations.map((operation) =>
+    (operation.type === "text/embed" || operation.type === "text/set") && operation.key === "image" &&
+      !operation.value.src.startsWith("https://") ? { ...operation, value: removed } : operation),
+});
+```
+
+The writer sees the empty image once its batch is acknowledged, with a `transform` event. Dropping a `text/set` is safe: the embed keeps its earlier value.
+
 ## Decode at the transport boundary
 
 Import `decodeClientBatch` and `decodeServerCommit` from `"@articollab/core"`. With the `Score` server and client and a JSON message containing its original batch:

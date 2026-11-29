@@ -20,6 +20,8 @@ export {
   type TextSchema,
   type BlockConfig,
   type BlockShape,
+  type EmbedConfig,
+  type EmbedShape,
   type MarkConfig,
   type MarkExpand,
   type MarkShape,
@@ -81,6 +83,12 @@ export {
   type TextFormatChange,
   type TextAttributesOf,
   type TextDeltaOp,
+  type TextEmbed,
+  type TextEmbedChange,
+  type TextEmbedEntry,
+  type TextEmbedOperation,
+  type TextSetOperation,
+  EMBED_CHARACTER,
 } from "./text.ts";
 export type { TextMark, TextAttributes } from "./marks.ts";
 

@@ -5,7 +5,7 @@ export {
   type RemoteSelectionsOptions,
   type RemoteSelectionStatus,
 } from "./cursors.ts";
-export { basicMapping, type MarkMapping, type TextMapping } from "./mapping.ts";
+export { basicMapping, type EmbedMapping, type MarkMapping, type TextMapping } from "./mapping.ts";
 export {
   isComposing,
   redo,

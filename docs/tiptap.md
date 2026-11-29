@@ -133,9 +133,34 @@ sync.presence.on("change", () => {
 
 Share it on every transaction, not only when the selection moves: after a composition, the caret moves to the confirmed text in a transaction that can leave the selection's positions unchanged. See [ProseMirror](prosemirror.md#show-other-writers-selections) for how selections are drawn.
 
+## Images and mentions
+
+Tiptap's inline nodes can be [Text embeds](collections.md#embed-objects-in-text): one element of a line each. Configure the Image extension as inline, list the kinds among the Text's embeds, and add them to the mapping:
+
+```ts
+import { Image } from "@tiptap/extension-image";
+import { Mention } from "@tiptap/extension-mention";
+
+export const Note = defineDocument({
+  body: text({ marks: { /* … */ }, blocks: { /* … */ }, embeds: { image: {}, mention: {} } }),
+});
+
+const mapping = { ...starterKitMapping, embeds: { image: { node: "image" }, mention: { node: "mention" } } };
+const editor = new Editor({
+  extensions: [
+    StarterKit.configure({ undoRedo: false, trailingNode: false }),
+    Image.configure({ inline: true }),
+    Mention.configure({ suggestion }),
+    ArticollabText.configure({ document: doc, path: "body", history, mapping }),
+  ],
+});
+```
+
+An embed's value is its node's attributes without those that are `null`, such as `{ src, alt }` for an image or `{ id, label, mentionSuggestionChar }` for a mention. `updateAttributes("image", { alt })` writes a new value of the same element. Without `inline: true` the Image extension's node is a block, and creating the editor throws `TypeError`.
+
 ## Limits
 
-- An ordered list's `start` number, images, tables, task lists and other extensions' nodes are not stored. Map them with your own [mapping](prosemirror.md#map-your-own-schema) only where they fit a Text line.
+- An ordered list's `start` number, block images, tables, task lists and other extensions' block nodes are not stored. Inline nodes are stored as [embeds](#images-and-mentions) once you map them.
 - A link stores only its `href`. Its `target` and `rel` come from the link extension's defaults.
 - Tiptap's link commands refuse addresses such as `javascript:`, but a writer can still send any mark. Check links on the [server](server-wire.md).
 

@@ -12,6 +12,16 @@ export interface MarkMapping {
   readonly attrs?: (value: JsonValue) => Attrs | null;
 }
 
+/** One Text embed kind's ProseMirror node, which must be an inline leaf node, such as an inline image. */
+export interface EmbedMapping {
+  /** The ProseMirror node's name. */
+  readonly node: string;
+  /** The embed's value for a node; by default its attributes, without those that are `null`. */
+  readonly value?: (node: Node) => JsonValue;
+  /** The node's attributes for an embed's value; by default the value itself. */
+  readonly attrs?: (value: JsonValue) => Attrs | null;
+}
+
 /**
  * Which ProseMirror nodes and marks stand for a Text's lines, marks and paragraph attributes. A
  * paragraph's attributes use fixed keys: `heading` (a level), `code` (`true`, or a code block's
@@ -41,6 +51,12 @@ export interface TextMapping {
   readonly lists?: { readonly item: string; readonly bullet: string; readonly ordered: string; readonly maxIndent?: number };
   /** An inline node that breaks a line, such as a hard break: it starts another line with the same attributes. */
   readonly lineBreak?: { readonly node: string };
+  /**
+   * Inline leaf nodes by Text embed key. An embed of a kind not listed here, on a line of a code
+   * block, or with a value its node cannot take, shows as the text U+FFFC, which keeps it in the Text
+   * while the text around it is edited.
+   */
+  readonly embeds?: Readonly<Record<string, EmbedMapping>>;
 }
 
 /** The nodes and marks of `prosemirror-schema-basic` with `prosemirror-schema-list`'s lists. */
@@ -65,8 +81,13 @@ export const basicMapping: TextMapping = Object.freeze({
 
 /** Paragraph attributes or marks: JSON values by key, keys sorted. */
 export type Attributes = Readonly<Record<string, JsonValue>>;
-/** A run of equally marked text in one line. */
-interface Run { readonly text: string; readonly marks: Attributes }
+/** An embedded object: its kind and its value. */
+export interface Embed { readonly key: string; readonly value: JsonValue }
+/** A run of equally marked text in one line, or one embed. */
+type Run = { readonly text: string; readonly marks: Attributes } | { readonly embed: Embed; readonly marks: Attributes };
+
+/** What an embed reads as in the Text's string. */
+export const EMBED_CHARACTER = "\uFFFC";
 /** One paragraph of the Text: its text as runs, and its paragraph attributes. */
 export interface Line { readonly runs: readonly Run[]; readonly attributes: Attributes }
 
@@ -92,22 +113,37 @@ function codePointLength(text: string): number {
   return count;
 }
 
-/** A line's text. */
+/** A line's text, with U+FFFC for each embed. */
 function lineText(line: Line): string {
-  return line.runs.map(({ text }) => text).join("");
+  return line.runs.map((run) => ("text" in run ? run.text : EMBED_CHARACTER)).join("");
+}
+
+/** A run's length in Text elements. */
+function runLength(run: Run): number {
+  return "text" in run ? codePointLength(run.text) : 1;
 }
 
 /** A line's length in Text elements. */
 export function lineLength(line: Line): number {
   let length = 0;
-  for (const { text } of line.runs) length += codePointLength(text);
+  for (const run of line.runs) length += runLength(run);
   return length;
+}
+
+/** A Text delta's insert: a string, or an embed as `{ [key]: value }`. */
+type Insert = string | Readonly<Record<string, JsonValue>>;
+
+/** The embed of an object insert. */
+function embedOf(insert: Readonly<Record<string, JsonValue>>): Embed {
+  const [key] = Object.keys(insert);
+  if (key === undefined) throw new TypeError("An embed insert must have a key");
+  return { key, value: insert[key]! };
 }
 
 /** The Text lines of `count` elements from `index`, which must start and end at line boundaries. */
 export function textLines(
   body: {
-    toDelta(index?: number, count?: number): readonly { readonly insert: string; readonly attributes?: Attributes }[];
+    toDelta(index?: number, count?: number): readonly { readonly insert: Insert; readonly attributes?: Attributes }[];
     blocks(index?: number, count?: number): readonly { readonly attributes: Attributes }[];
   },
   index?: number,
@@ -118,13 +154,18 @@ export function textLines(
   const blocks = [...(ranged ? body.blocks(index, count) : body.blocks())];
   // A range ending just after a line break also holds the empty start of the next line, which
   // blocks() leaves out: a paragraph starts within a range only before its last element.
-  if (ranged && delta.at(-1)?.insert.endsWith("\n") === true) blocks.push(...body.blocks(index + delta.reduce((sum, run) => sum + codePointLength(run.insert), 0), 0));
+  const last = delta.at(-1)?.insert;
+  if (ranged && typeof last === "string" && last.endsWith("\n")) {
+    blocks.push(...body.blocks(index + delta.reduce((sum, run) => sum + (typeof run.insert === "string" ? codePointLength(run.insert) : 1), 0), 0));
+  }
   const lines: { runs: Run[]; attributes: Attributes }[] = blocks.map(({ attributes }) => ({ runs: [], attributes: sorted({ ...attributes }) }));
   let line = 0;
   for (const { insert, attributes } of delta) {
+    const marks = attributes === undefined ? NONE : sorted({ ...attributes });
+    if (typeof insert !== "string") { lines[line]?.runs.push({ embed: embedOf(insert), marks }); continue; }
     insert.split("\n").forEach((part, position) => {
       if (position > 0) line++;
-      if (part !== "") lines[line]?.runs.push({ text: part, marks: attributes === undefined ? NONE : sorted({ ...attributes }) });
+      if (part !== "") lines[line]?.runs.push({ text: part, marks });
     });
   }
   return lines.map((each) => ({ runs: mergeRuns(each.runs), attributes: each.attributes }));
@@ -134,8 +175,9 @@ function mergeRuns(runs: readonly Run[]): Run[] {
   const merged: Run[] = [];
   for (const run of runs) {
     const last = merged.at(-1);
-    if (last !== undefined && sameJson(last.marks, run.marks)) merged[merged.length - 1] = { text: last.text + run.text, marks: run.marks };
-    else merged.push(run);
+    if (last !== undefined && "text" in last && "text" in run && sameJson(last.marks, run.marks)) {
+      merged[merged.length - 1] = { text: last.text + run.text, marks: run.marks };
+    } else merged.push(run);
   }
   return merged;
 }
@@ -160,6 +202,9 @@ export interface Layout {
   readonly positions: readonly number[];
   /** The child indices of the nodes that have lines, in order. */
   readonly lined: readonly number[];
+  /** Where each node that has lines starts, in elements and as a position, in `lined` order. */
+  readonly linedElements: readonly number[];
+  readonly linedPositions: readonly number[];
   /** The text's length in elements. */
   readonly length: number;
 }
@@ -200,7 +245,18 @@ export class TextShape {
     for (const [key, { mark }] of Object.entries(mapping.marks)) {
       if (schema.marks[mark] === undefined) throw new TypeError(`The schema has no ${mark} mark for ${key}`);
     }
+    for (const [key, { node }] of Object.entries(mapping.embeds ?? {})) {
+      const type = this.node(node);
+      if (!type.isInline || !type.isLeaf) {
+        throw new TypeError(`The ${node} node for the ${key} embed must be an inline leaf node, such as an image with inline: true`);
+      }
+      if (node === mapping.lineBreak?.node) throw new TypeError(`The ${node} node is both a line break and the ${key} embed`);
+    }
+    this.embedKeys = new Map(Object.entries(mapping.embeds ?? {}).map(([key, { node }]) => [node, key]));
   }
+
+  /** Embed keys by ProseMirror node name. */
+  private readonly embedKeys: ReadonlyMap<string, string>;
 
   private node(name: string): NodeType {
     const type = this.schema.nodes[name];
@@ -240,7 +296,38 @@ export class TextShape {
   }
 
   private inline(line: Line): Node[] {
-    return line.runs.filter(({ text }) => text !== "").map(({ text, marks }) => this.schema.text(text, this.marksFor(marks)));
+    const nodes: Node[] = [];
+    for (const run of line.runs) {
+      const marks = this.marksFor(run.marks);
+      if ("text" in run) {
+        if (run.text !== "") nodes.push(this.schema.text(run.text, marks));
+        continue;
+      }
+      const mapped = this.mapping.embeds?.[run.embed.key];
+      if (mapped === undefined) { nodes.push(this.schema.text(EMBED_CHARACTER, marks)); continue; }
+      const { value } = run.embed;
+      // By default an embed's value is its node's attributes.
+      const attrs = mapped.attrs === undefined ? (typeof value === "object" && value !== null && !Array.isArray(value) ? value : null) : mapped.attrs(value);
+      let node: Node;
+      // A value the node cannot take, such as an image without a required src, shows as U+FFFC like a kind the mapping lacks.
+      try { node = this.node(mapped.node).create(attrs, null, marks); } catch { node = this.schema.text(EMBED_CHARACTER, marks); }
+      nodes.push(node);
+    }
+    // Creating the textblock joins text next to a U+FFFC that shows an embed, as ProseMirror would.
+    return nodes;
+  }
+
+  /** The embed an inline node stands for, or undefined for a node the mapping does not list. */
+  private embedFor(node: Node): Embed | undefined {
+    const key = this.embedKeys.get(node.type.name);
+    if (key === undefined) return undefined;
+    const { value } = this.mapping.embeds![key]!;
+    if (value !== undefined) return { key, value: value(node) };
+    // Node attributes hold JSON values in a schema for collaboration.
+    const attrs: Readonly<Record<string, JsonValue | undefined>> = node.attrs;
+    const own: Record<string, JsonValue> = {};
+    for (const [name, each] of Object.entries(attrs)) if (each !== null && each !== undefined) own[name] = each;
+    return { key, value: sorted(own) };
   }
 
   private textblock(line: Line, inList: boolean): Node {
@@ -387,8 +474,12 @@ export class TextShape {
             start = position + 1 + at + child.nodeSize;
             return;
           }
-          if (!child.isText) return;
           const marks = this.textMarks(child);
+          if (!child.isText) {
+            const embed = this.embedFor(child);
+            if (embed !== undefined) runs.push({ embed, marks });
+            return;
+          }
           for (const [index, part] of (child.text ?? "").split("\n").entries()) {
             if (index > 0) {
               lines.push({ runs, attributes: own });
@@ -398,7 +489,7 @@ export class TextShape {
             }
             if (part === "") continue;
             const last = runs.at(-1);
-            if (last !== undefined && sameJson(last.marks, marks)) runs[runs.length - 1] = { text: last.text + part, marks };
+            if (last !== undefined && "text" in last && sameJson(last.marks, marks)) runs[runs.length - 1] = { text: last.text + part, marks };
             else runs.push({ text: part, marks });
           }
         });
@@ -446,7 +537,9 @@ export class TextShape {
         lined.push(index);
         element = start + info.length;
       });
-      layout = Object.freeze({ elements: Object.freeze(elements), positions: Object.freeze(positions), lined: Object.freeze(lined), length: element });
+      layout = Object.freeze({ elements: Object.freeze(elements), positions: Object.freeze(positions), lined: Object.freeze(lined),
+        linedElements: Object.freeze(lined.map((index) => elements[index]!)), linedPositions: Object.freeze(lined.map((index) => positions[index]!)),
+        length: element });
       this.layouts.set(doc, layout);
     }
     return layout;
@@ -455,8 +548,7 @@ export class TextShape {
   /** The child index of the node with lines that holds Text element gap `element`. */
   childAtElement(doc: Node, element: number): number {
     const layout = this.layout(doc);
-    const starts = layout.lined.map((index) => layout.elements[index]!);
-    return layout.lined[lastAtMost(starts, element)] ?? 0;
+    return layout.lined[lastAtMost(layout.linedElements, element)] ?? 0;
   }
 
   /** The document position of Text element gap `element`. */
@@ -468,6 +560,7 @@ export class TextShape {
     let offset = element - layout.elements[child]!, line = 0;
     while (line < info.lines.length - 1 && offset > info.lengths[line]!) { offset -= info.lengths[line]! + 1; line++; }
     offset = Math.max(0, Math.min(offset, info.lengths[line]!));
+    // An embed takes one element and one position, as does the U+FFFC that can show it.
     let units = 0, seen = 0;
     for (const point of lineText(info.lines[line]!)) {
       if (seen++ === offset) break;
@@ -480,8 +573,7 @@ export class TextShape {
   elementAt(doc: Node, position: number): number {
     const layout = this.layout(doc);
     if (layout.lined.length === 0) return 0;
-    const lined = layout.lined.map((index) => layout.positions[index]!);
-    const at = lastAtMost(lined, position);
+    const at = lastAtMost(layout.linedPositions, position);
     const child = layout.lined[at]!;
     const info = this.nodeInfo(doc.child(child));
     const relative = position - layout.positions[child]!;

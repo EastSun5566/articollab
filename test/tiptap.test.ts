@@ -2,13 +2,17 @@ import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
 import { Window } from "happy-dom";
 
-import { createClient, createServer, createUndoManager, type ClientBatch, type DocumentOperation, type UndoManager } from "@articollab/core";
+import {
+  createClient, createServer, createUndoManager, type ClientBatch, type ClientDocument, type DocumentOperation, type UndoManager,
+} from "@articollab/core";
 
 // A DOM for Tiptap's editor view, which reads it when it is first imported.
 const window = new Window();
 Object.assign(globalThis, { window, document: window.document, KeyboardEvent: window.KeyboardEvent });
 const { Editor } = await import("@tiptap/core");
 const { StarterKit } = await import("@tiptap/starter-kit");
+const { Image } = await import("@tiptap/extension-image");
+const { Mention } = await import("@tiptap/extension-mention");
 const { ArticollabText, selectionCursors, setRemoteSelections, starterKitMapping, textToDoc } = await import("@articollab/tiptap");
 const { TextShape } = await import("../packages/prosemirror/dist/mapping.js");
 
@@ -19,6 +23,7 @@ const TiptapNote = defineDocument({
     marks: { bold: { expand: "after" }, italic: { expand: "after" }, strike: { expand: "after" }, underline: { expand: "after" },
       code: { expand: "after" }, link: { expand: "none" } },
     blocks: { heading: {}, list: {}, indent: {}, quote: {}, code: {} },
+    embeds: { image: {}, mention: {} },
   }),
 });
 type Batch = ClientBatch<DocumentOperation<typeof TiptapNote.definition>>;
@@ -176,6 +181,35 @@ describe("Tiptap", () => {
     editor.commands.selectAll();
     editor.commands.toggleItalic(); // Not in the mapping: the Text keeps no italic mark.
     assert.deepEqual(plain(doc.state.body.toDelta()), [{ insert: "x" }]);
+  });
+
+  it("stores inline images and mentions as embeds", () => {
+    const { writer, sync } = network();
+    const mapping = { ...starterKitMapping, embeds: { image: { node: "image" }, mention: { node: "mention" } } };
+    const extensions = (doc: ClientDocument<typeof TiptapNote.definition>) => [kit, Image.configure({ inline: true }),
+      Mention.configure({ suggestion: { char: "@" } }), ArticollabText.configure({ document: doc, path: "body", mapping })];
+    const make = () => {
+      const each = writer();
+      each.editor.destroy();
+      const editor = new Editor({ extensions: extensions(each.doc) });
+      editors.push(editor);
+      return { ...each, editor };
+    };
+    const a = make(), b = make();
+    a.editor.commands.insertContent("Hi ");
+    a.editor.commands.insertContent({ type: "mention", attrs: { id: "kim", label: "Kim" } });
+    a.editor.commands.insertContent(" ");
+    a.editor.commands.setImage({ src: "https://example.com/cat.png", alt: "a cat" });
+    assert.deepEqual(plain(a.doc.state.body.toDelta()), [
+      { insert: "Hi " }, { insert: { mention: { id: "kim", label: "Kim", mentionSuggestionChar: "@" } } }, { insert: " " },
+      { insert: { image: { alt: "a cat", src: "https://example.com/cat.png" } } },
+    ]);
+    sync();
+    assert.equal(json(b.editor), json(a.editor));
+    assert.equal(json(a.editor), JSON.stringify(textToDoc(a.doc.state.body, a.editor.schema, mapping).toJSON()));
+    // A block image cannot be an embed.
+    assert.throws(() => new Editor({ extensions: [kit, Image, ArticollabText.configure({ document: a.doc, path: "body", mapping })] }),
+      /The image node for the image embed must be an inline leaf node/);
   });
 
   it("refuses StarterKit's undoRedo and trailingNode, a missing document, and a path that is not a Text", () => {

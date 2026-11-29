@@ -153,14 +153,37 @@ const mapping: TextMapping = {
 | `blockquote` | A node around paragraphs, for `quote: true`. |
 | `lists` | `item`, `bullet` and `ordered` nodes, for `list` and `indent`. Each item holds one paragraph and its nested lists. `maxIndent` flattens deeper nesting. |
 | `lineBreak` | An inline node, such as a hard break, that ends a line: the text after it is a new paragraph with the same attributes. So <kbd>Shift</kbd>+<kbd>Enter</kbd> works like <kbd>Enter</kbd>. |
+| `embeds` | One entry per [Text embed](collections.md#embed-objects-in-text) key: an inline leaf node, such as an inline image or a mention, and optionally `value(node)` and `attrs(value)`. By default the value is the node's attributes without those that are `null`. |
 
 Leave out what your schema does not have. Creating the editor state throws `TypeError` if the schema lacks a node or mark the mapping names. Nodes and marks the mapping does not name are not stored: an image or a horizontal rule disappears from the editor.
+
+### Images and other inline nodes
+
+`basicMapping` maps no embeds, so a Text without them keeps working as before. To store the basic schema's inline images, list `image` among the Text's embeds and in the mapping:
+
+```ts
+const Note = defineDocument({
+  body: text({
+    marks: { /* … */ },
+    blocks: { /* … */ },
+    embeds: { image: { payload: z.object({ src: z.string(), alt: z.string().optional(), title: z.string().optional() }) } },
+  }),
+});
+
+const mapping: TextMapping = { ...basicMapping, embeds: { image: { node: "image" } } };
+const plugin = textSync(doc, "body", { mapping });
+```
+
+An image is one element of its line: it can carry marks, such as a link, and the caret moves over it like over a character. Changing a node in place, as `setNodeMarkup` does for an image's `alt`, writes one `text/set`, so the element, its marks and other writers' cursors around it stay.
+
+A node must be inline and a leaf: a block image or a horizontal rule cannot be an embed, and the mapping throws `TypeError`. An embed of a kind the mapping lacks, or on a line of a code block, shows as the character `"\uFFFC"`; editing around it keeps it, and deleting that character deletes it.
 
 ## Limits
 
 - One editor shows one Text, the whole of it.
 - Paragraph attributes the mapping does not use stay in the Text, but the editor cannot show or change them.
 - A line break in a paragraph's text, as `insertText("a\nb")` makes, starts a new paragraph.
+- Embeds are inline. A node that stands alone between paragraphs, such as a block image or a horizontal rule, is not stored.
 
 The [rich text editor example](https://github.com/EastSun5566/articollab/blob/main/examples/README.md#rich-text-editor) uses every part of the plugin. See the [reference](reference.md#prosemirror) for the exact rules.
 

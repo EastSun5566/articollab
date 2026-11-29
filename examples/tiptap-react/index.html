@@ -54,6 +54,8 @@
     .rich-text pre { margin: 0 0 .5rem; padding: .6rem .8rem; background: #eef2f7; border-radius: .25rem; font: .9rem/1.5 ui-monospace, monospace; }
     .rich-text code { background: #eef2f7; border-radius: .2rem; padding: 0 .2rem; font: .9em ui-monospace, monospace; }
     .rich-text a { color: #205faa; }
+    .rich-text img { max-width: 12rem; max-height: 8rem; vertical-align: text-bottom; }
+    .rich-text img.ProseMirror-selectednode { outline: 2px solid #205faa; }
     .remote-selection { background: #f5d9bd; }
     .remote-caret { position: relative; border-left: 2px solid #b35400; margin: 0 -1px; }
     .remote-caret::after { content: attr(data-label); position: absolute; z-index: 1; left: -2px; bottom: 100%; padding: 0 .3rem;
@@ -79,6 +81,7 @@
       "@tiptap/core/jsx-runtime": "https://esm.sh/@tiptap/core@3.35.1/jsx-runtime",
       "@tiptap/react": "https://esm.sh/@tiptap/react@3.35.1?external=react,react-dom,@tiptap/core",
       "@tiptap/starter-kit": "https://esm.sh/@tiptap/starter-kit@3.35.1?external=@tiptap/core",
+      "@tiptap/extension-image": "https://esm.sh/@tiptap/extension-image@3.35.1?external=@tiptap/core",
       "prosemirror-model": "https://esm.sh/prosemirror-model@1.25.13",
       "prosemirror-state": "https://esm.sh/prosemirror-state@1.4.4",
       "prosemirror-view": "https://esm.sh/prosemirror-view@1.44.0"
@@ -91,8 +94,9 @@
       <h1>Two writers, one Tiptap document.</h1>
       <p>Each writer is a React tree with a Tiptap editor on the same Articollab Text. Format with the toolbar or the usual
         shortcuts, pick a language for a code block, press <kbd>Shift</kbd>+<kbd>Enter</kbd> for a new line, and turn a
-        writer <strong>Offline</strong> to keep editing until it reconnects. Undo takes back only your own edits, and the
-        server drops links that are not <code>http:</code> or <code>https:</code>. React and Tiptap load from esm.sh.</p>
+        writer <strong>Offline</strong> to keep editing until it reconnects. <strong>Image</strong> puts an image in the
+        text, or describes the selected one. Undo takes back only your own edits, and the server drops links, and empties
+        images, that are not <code>http:</code> or <code>https:</code>. React and Tiptap load from esm.sh.</p>
     </header>
     <div id="app"></div>
   </main>

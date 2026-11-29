@@ -48,10 +48,11 @@ async function json(path: string): Promise<Record<string, unknown>> {
 const runtimeFixture = `
 import assert from "node:assert/strict";
 import {
+  EMBED_CHARACTER,
   assertClientBatchNamespace,
   createClient, createServer, createUndoManager, defineDocument, list, map, text, value, PayloadValidationError,
   decodeClientBatch, decodeServerCommit, decodeClientCheckpoint, decodeServerCheckpoint, decodeCursor, counter, counterMap,
-  CollectionConflictError,
+  CollectionConflictError, decodeSnapshot,
 } from "@articollab/core";
 import {
   CheckpointLockedError, connectSync, createHttpTransport, createSyncHandler, createSyncHost, createWebSocketTransport, openIndexedDbStore, openServer, SyncRequestError,
@@ -503,6 +504,25 @@ tallyA.state.likes.add(1);
 tallyServer.receive(decodeClientBatch(Tally, roundTrip(tallyBatches.pop())));
 assert.throws(() => tallyServer.receive(decodeClientBatch(Tally, roundTrip(overflowing))),
   (error) => error instanceof CollectionConflictError && error.name === "CollectionConflictError");
+
+// Text embeds cross the wire and snapshots, and read as U+FFFC in the string.
+const Embedded = defineDocument({ body: text({ embeds: { image: {} } }) });
+const embedServer = createServer(Embedded);
+const embedBatches = [];
+const embedA = createClient(Embedded, { clientId: embedServer.openClient(), onBatch: (batch) => embedBatches.push(batch) });
+const embedB = createClient(Embedded, { clientId: embedServer.openClient(), onBatch: (batch) => embedBatches.push(batch) });
+embedA.state.body.insert(0, "ab");
+embedA.state.body.insertEmbed(1, "image", { src: "a.png" });
+embedA.state.body.setEmbed(1, { src: "b.png" });
+for (const batch of embedBatches.splice(0)) {
+  const commit = roundTrip(embedServer.receive(decodeClientBatch(Embedded, roundTrip(batch))).commit);
+  for (const doc of [embedA, embedB]) doc.receive(decodeServerCommit(Embedded, commit));
+}
+assert.equal(embedB.state.body.toString(), "a" + EMBED_CHARACTER + "b");
+assert.deepEqual(roundTrip(embedB.state.body.toDelta()), [{ insert: "a" }, { insert: { image: { src: "b.png" } } }, { insert: "b" }]);
+const embedReader = createClient(Embedded, { clientId: "reader", onBatch() {},
+  snapshot: decodeSnapshot(Embedded, roundTrip(embedServer.snapshot())) });
+assert.deepEqual(embedReader.state.body.embedAt(1), { image: { src: "b.png" } });
 `;
 
 const typesFixture = `
@@ -518,7 +538,7 @@ import {
   type ListSnapshotData, type ListSetOperation, type ListMoveOperation, type ListMoveEntry, type TextSnapshotData, type ClientCheckpoint, type ServerCheckpoint,
   type CreateServerOptions, type ClientBatch, type ServerCommit, type ServerClientSession, type DiscardEvent, type TransformEvent,
   createUndoManager, type UndoManager, type UndoManagerOptions, type BatchOutcome, type TrackedChange,
-  PayloadValidationError, type StandardSchemaV1, type PayloadOf, type ServerLogEntry,
+  PayloadValidationError, type StandardSchemaV1, type PayloadOf, type ServerLogEntry, type JsonValue,
 } from "@articollab/core";
 import {
   connectSync, createSyncHandler, type SyncClient, type SyncHandler, type SyncPushState, type SyncStatus,
@@ -877,6 +897,25 @@ type HostDocument = Expect<Equal<Parameters<SyncHostOptions<Shape>["open"]> exte
 const hostedItems: Promise<readonly string[]> = typedHost.use("known", (hosted) => hosted.snapshot().data.items.values);
 // @ts-expect-error A host takes no saveCheckpoint: each document saves through its own store.
 void createSyncHost(Board, { open: async () => undefined, saveCheckpoint: () => {} });
+const imageSchema: StandardSchemaV1<{ src: string }> = {
+  "~standard": { version: 1, vendor: "test", validate: (value) => ({ value: value as { src: string } }) },
+};
+const Embedded = defineDocument({ body: text({ embeds: { image: { payload: imageSchema }, mention: {} } }) });
+const embedded = createClient(Embedded, { clientId: "e", onBatch() {} });
+embedded.state.body.insertEmbed(0, "image", { src: "https://example.com/a.png" });
+embedded.state.body.insertEmbed(0, "mention", { user: "kim" });
+// @ts-expect-error Only the schema's embeds.
+embedded.state.body.insertEmbed(0, "video", {});
+// @ts-expect-error An image's value is its payload's type.
+embedded.state.body.insertEmbed(0, "image", { href: "x" });
+// @ts-expect-error An embed is never null.
+embedded.state.body.insertEmbed(0, "mention", null);
+type EmbeddedInsert = Expect<Equal<ReturnType<typeof embedded.state.body.toDelta>[number]["insert"],
+  string | { readonly image: { src: string } } | { readonly mention: NonNullable<JsonValue> }>>;
+type PlainInsert = Expect<Equal<ReturnType<typeof doc.state.body.toDelta>[number]["insert"], string>>;
+type EmbedOperation = Extract<DocumentOperation<typeof Embedded.definition>, { type: "text/embed" }>["key"];
+type EmbedKeys = Expect<Equal<EmbedOperation, "image" | "mention">>;
+type NoEmbedOperations = Expect<Equal<Extract<DocumentOperation<Shape>, { type: "text/embed" | "text/set" }>, never>>;
 `;
 
 const editorFixture = String.raw`

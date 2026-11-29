@@ -40,9 +40,9 @@ function selectedText(writer) {
     throw new Error("Select nonempty text of at most 512 characters.");
   }
   const runs = body.toDelta(from, to - from);
-  const original = runs.map(({ insert }) => insert).join("");
-  if (/[\r\n\u2028\u2029]/u.test(original) || runs.some(({ attributes }) =>
-    attributes !== undefined && Object.keys(attributes).length > 0)) {
+  const original = runs.map(({ insert }) => (typeof insert === "string" ? insert : "")).join("");
+  if (/[\r\n\u2028\u2029]/u.test(original) || runs.some(({ insert, attributes }) => typeof insert !== "string" ||
+    (attributes !== undefined && Object.keys(attributes).length > 0))) {
     throw new Error("Select plain text within one paragraph.");
   }
   return { original, start: body.cursorAt(from, "right"), end: body.cursorAt(to, "left") };

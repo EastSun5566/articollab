@@ -2,19 +2,22 @@ import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
 import { baseKeymap, lift, setBlockType, toggleMark, wrapIn } from "prosemirror-commands";
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirror-schema-list";
-import type { Schema } from "prosemirror-model";
+import type { Node, Schema } from "prosemirror-model";
 import { Selection, TextSelection, type Command } from "prosemirror-state";
 
-import { basicMapping, selectionCursors, textToDoc, type TextMapping } from "@articollab/prosemirror";
-import { editorSchema, json, network } from "./prosemirror-helpers.ts";
+import { selectionCursors, textToDoc, type TextMapping } from "@articollab/prosemirror";
+import { editorSchema, imageMapping, json, network } from "./prosemirror-helpers.ts";
 
 // Loaded after the helpers set up a DOM.
 const { getSchema } = await import("@tiptap/core");
 const { StarterKit } = await import("@tiptap/starter-kit");
+const { Image } = await import("@tiptap/extension-image");
 const { starterKitMapping } = await import("@articollab/tiptap");
 
 /** An editor schema with its mapping, and the commands a writer runs at random. */
 interface Variant { readonly schema: Schema; readonly mapping: TextMapping; readonly commands: readonly (readonly [string, Command])[] }
+
+let images = 0;
 
 /** The commands for a schema whose nodes and marks have these names. */
 function variant(schema: Schema, mapping: TextMapping, names: {
@@ -44,18 +47,34 @@ function variant(schema: Schema, mapping: TextMapping, names: {
       dispatch?.(state.tr.replaceSelectionWith(node(names.br).create()).scrollIntoView());
       return true;
     }],
+    // An inline image, which the Text holds as an embed.
+    ["image", (state, dispatch) => {
+      if (!state.selection.$from.parent.type.contentMatch.matchType(node("image"))) return false;
+      const src = `https://example.com/${++images}.png`;
+      dispatch?.(state.tr.replaceSelectionWith(node("image").create({ src })).scrollIntoView());
+      return true;
+    }],
+    // A new alt text for the first image from the selection on, or else the last one: a new value for its embed.
+    ["image alt", (state, dispatch) => {
+      const found: { node: Node; position: number }[] = [];
+      state.doc.descendants((each, position) => { if (each.type.name === "image") found.push({ node: each, position }); });
+      const image = found.find(({ position }) => position >= state.selection.from) ?? found.at(-1);
+      if (image === undefined) return false;
+      dispatch?.(state.tr.setNodeMarkup(image.position, null, { ...image.node.attrs, alt: `alt ${++images}` }));
+      return true;
+    }],
     ...extra,
   ];
   return { schema, mapping, commands };
 }
 
-const tiptapSchema = getSchema([StarterKit.configure({ undoRedo: false, trailingNode: false })]);
+const tiptapSchema = getSchema([StarterKit.configure({ undoRedo: false, trailingNode: false }), Image.configure({ inline: true })]);
 const variants: Record<string, Variant> = {
-  ProseMirror: variant(editorSchema, basicMapping, {
+  ProseMirror: variant(editorSchema, imageMapping, {
     item: "list_item", bullets: "bullet_list", numbers: "ordered_list", code: "code_block", quote: "blockquote", br: "hard_break",
     strong: "strong", em: "em",
   }),
-  Tiptap: variant(tiptapSchema, starterKitMapping, {
+  Tiptap: variant(tiptapSchema, { ...starterKitMapping, embeds: { image: { node: "image" } } }, {
     item: "listItem", bullets: "bulletList", numbers: "orderedList", code: "codeBlock", quote: "blockquote", br: "hardBreak",
     strong: "bold", em: "italic",
   }, [

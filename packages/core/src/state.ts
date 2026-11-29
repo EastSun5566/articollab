@@ -106,6 +106,18 @@ export function applyOperations(
         }
         states.set(operation.path, current.block(operation));
         break;
+      case "text/embed":
+        if (!(current instanceof TextState)) {
+          throw wrongCollectionKind(operation.path);
+        }
+        states.set(operation.path, current.embed(operation));
+        break;
+      case "text/set":
+        if (!(current instanceof TextState)) {
+          throw wrongCollectionKind(operation.path);
+        }
+        states.set(operation.path, current.set(operation));
+        break;
       case "map/set":
         if (!(current instanceof MapState)) {
           throw wrongCollectionKind(operation.path);

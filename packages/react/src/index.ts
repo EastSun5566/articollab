@@ -3,6 +3,7 @@ import { useRef, useSyncExternalStore } from "react";
 import type {
   BlockShape,
   ClientDocument,
+  EmbedShape,
   CounterMapSchema,
   CounterSchema,
   DocumentState,
@@ -122,7 +123,10 @@ function useSource<T>(source: Source<T>): T {
   return useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
 }
 
-type ChangeEvent = { readonly changes: readonly unknown[]; readonly formats?: readonly unknown[]; readonly blocks?: readonly unknown[] };
+type ChangeEvent = {
+  readonly changes: readonly unknown[]; readonly formats?: readonly unknown[]; readonly blocks?: readonly unknown[];
+  readonly embeds?: readonly unknown[];
+};
 
 /** The collection at `path`, or a TypeError for a path the schema does not have. */
 function collectionAt(doc: ClientDocument<SchemaShape>, path: string) {
@@ -180,19 +184,20 @@ function textAt(doc: ClientDocument<SchemaShape>, path: string) {
 }
 
 type TextAt<S extends SchemaShape> = { [K in keyof S & string]: S[K] extends TextSchema ? K : never }[keyof S & string];
-type MarksOf<D> = D extends TextSchema<infer M extends MarkShape, BlockShape> ? M : never;
-type BlocksOf<D> = D extends TextSchema<MarkShape, infer B extends BlockShape> ? B : never;
+type MarksOf<D> = D extends TextSchema<infer M extends MarkShape, BlockShape, EmbedShape> ? M : never;
+type BlocksOf<D> = D extends TextSchema<MarkShape, infer B extends BlockShape, EmbedShape> ? B : never;
+type EmbedsOf<D> = D extends TextSchema<MarkShape, BlockShape, infer E extends EmbedShape> ? E : never;
 
-/** The Text at `path` as runs of equal marks, like `toDelta()`, re-rendering when its text or marks change. */
+/** The Text at `path` as runs of equal marks, like `toDelta()`, re-rendering when its text, marks or embeds change. */
 export function useTextDelta<S extends SchemaShape, K extends TextAt<S>>(
   doc: ClientDocument<S>, path: K,
-): readonly TextDeltaOp<MarksOf<S[K]>>[] {
+): readonly TextDeltaOp<MarksOf<S[K]>, EmbedsOf<S[K]>>[] {
   const text = textAt(wide(doc), path);
-  const source = shared(text, "delta", () => cachedSource<readonly TextDeltaOp[], ChangeEvent>(
+  const source = shared(text, "delta", () => cachedSource<readonly TextDeltaOp<MarkShape, EmbedShape>[], ChangeEvent>(
     (listener) => text.observe(listener), () => text.toDelta(), jsonEqual,
-    (event) => event.changes.length > 0 || (event.formats?.length ?? 0) > 0));
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- toDelta() runs carry the schema's marks.
-  return useSource(source) as readonly TextDeltaOp<MarksOf<S[K]>>[];
+    (event) => event.changes.length > 0 || (event.formats?.length ?? 0) > 0 || (event.embeds?.length ?? 0) > 0));
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- toDelta() runs carry the schema's marks and embeds.
+  return useSource(source) as readonly TextDeltaOp<MarksOf<S[K]>, EmbedsOf<S[K]>>[];
 }
 
 /** The Text at `path` as paragraphs, like `blocks()`, re-rendering when its paragraphs or their attributes change. */
