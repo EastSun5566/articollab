@@ -40,7 +40,9 @@ function defaultCaret(label: string): HTMLElement {
 
 /**
  * A plugin that draws other writers' selections, placed from their cursors whenever the editor shows
- * a change from the Text, and moved with local edits in between. Needs `textSync` before it.
+ * a change from the Text, and moved with local edits in between. Needs `textSync` before it. While an
+ * input method composes it draws none: a caret next to the composed text makes Chrome keep the first
+ * candidate. They come back when the editor shows the Text after the composition.
  */
 export function remoteSelections(options: RemoteSelectionsOptions = {}): Plugin<RemoteState> {
   const selectionClass = options.selectionClass ?? "articollab-selection", caret = options.caret ?? defaultCaret;
@@ -63,12 +65,22 @@ export function remoteSelections(options: RemoteSelectionsOptions = {}): Plugin<
       apply(tr: Transaction, value, oldState) {
         const next: unknown = tr.getMeta(remoteKey);
         const selections = Array.isArray(next) ? (next as readonly RemoteSelection[]) : value.selections;
+        if (bindingOf(oldState)?.composing === true) return { selections, decorations: DecorationSet.empty };
         // Cursors match the Text, and the editor shows it again only after a change from it.
         if (next !== undefined || isFromText(tr)) return { selections, decorations: draw(tr, oldState, selections) };
         return tr.docChanged ? { selections, decorations: value.decorations.map(tr.mapping, tr.doc) } : value;
       },
     },
-    props: { decorations: (state) => remoteKey.getState(state)?.decorations },
+    props: {
+      decorations: (state) => remoteKey.getState(state)?.decorations,
+      handleDOMEvents: {
+        // textSync, before this plugin, has started the composition: remove what is drawn before any text is composed.
+        compositionstart(view) {
+          if (remoteKey.getState(view.state)?.decorations !== DecorationSet.empty) view.dispatch(view.state.tr.setMeta(remoteKey, "composing"));
+          return false;
+        },
+      },
+    },
   });
 }
 

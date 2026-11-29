@@ -68,3 +68,52 @@ it("keeps IME candidates local and synchronizes only confirmed text", { timeout:
   assert.equal(afterCancel.length, 1);
   assert.deepEqual(afterCancel[0]?.source, { clientId: "client-1", seq: 2 });
 });
+
+it("composes where another writer's caret is without leaving a candidate behind", { timeout: 30_000 }, async (t) => {
+  const server = createServer(Note, { resolve: keepSafeLinks });
+  const host = await startRichEditorServer(server);
+  t.after(() => host.close());
+  const browser = await chromium.launch({ timeout: 10_000 });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  await page.goto(host.url);
+  await page.getByRole("heading", { name: "Writer A Live", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Writer B Live", exact: true }).waitFor();
+  const writerA = page.locator('[aria-label="Writer A text"]'), writerB = page.locator('[aria-label="Writer B text"]');
+  await writerA.click();
+  await page.keyboard.type("abc def");
+  await page.waitForFunction(() => document.querySelector('[aria-label="Writer B text"]')?.textContent === "abc def");
+
+  // B's caret after "abc ", which A draws as a widget right where A then composes.
+  /** Clicks a writer's text just after "abc ". */
+  const clickAfterSpace = async (writer: typeof writerA) => {
+    const point = await writer.evaluate((element) => {
+      // The first text node: another writer's caret can come before it.
+      const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode()!, range = document.createRange();
+      range.setStart(text, 4);
+      range.setEnd(text, 4);
+      const { left, top, height } = range.getBoundingClientRect();
+      return { x: left, y: top + height / 2 };
+    });
+    await page.mouse.click(point.x, point.y);
+  };
+  await clickAfterSpace(writerA);
+  await clickAfterSpace(writerB);
+  await writerA.locator(".remote-caret").waitFor();
+  await writerA.focus();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: "ㄏ", selectionStart: 1, selectionEnd: 1 });
+  assert.equal(await writerA.locator(".remote-caret").count(), 0, "no other writer's caret while composing");
+  await cdp.send("Input.imeSetComposition", { text: "ㄏㄠ", selectionStart: 2, selectionEnd: 2 });
+  await cdp.send("Input.insertText", { text: "好" });
+  const ready = await page.waitForFunction(() =>
+    document.querySelector('[aria-label="Writer A text"]')?.textContent === "abc 好def" &&
+    document.querySelector('[aria-label="Writer B text"]')?.textContent === "abc 好def");
+  await ready.dispose();
+  const inserted = (server.commitsSince(0) ?? []).flatMap(({ operations }) => operations)
+    .flatMap((operation) => (operation.type === "text/insert" ? [operation.value] : []));
+  assert.deepEqual(inserted.slice(-1), ["好"]);
+  // B's caret comes back once the composition is written.
+  await writerA.locator(".remote-caret").waitFor();
+});

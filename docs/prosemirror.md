@@ -117,6 +117,7 @@ sync.presence.on("change", () => {
 - `selectionCursors(state)` returns the selection as two [cursors](collections.md#stable-positions-with-cursors), or `undefined` while composing. Share it again when a composition ends: the caret moves to the confirmed text even when the editor's selection looks unchanged. Validate cursors from other writers with `decodeCursor()` before you draw them.
 - `setRemoteSelections(view, selections)` returns `{ label, resolved }` for each one. `resolved` is `false` while its text has not reached this writer; it is drawn once it has.
 - Selections are drawn as a `span` with the class `articollab-selection` and a caret `span.articollab-caret` with `data-label`. Pass `selectionClass` or a `caret(label)` function to change them.
+- While this writer composes with an input method, the others' selections are hidden, and they come back once the composition is written. A caret drawn right where the composition is would otherwise make Chrome keep the first candidate.
 
 ## When the writer cannot edit
 
