@@ -9,6 +9,7 @@ import { createBrowserAssetHandler } from "../shared/assets.ts";
 import { toNodeListener } from "../shared/fetch-bridge.ts";
 import { addCard, Board, type Column, type Shape } from "./board.js";
 import { resolveBoard } from "./policy.ts";
+import { createMoveProposalHandler } from "./proposal.ts";
 
 export const SEED_CARDS: readonly { id: string; column: Column; title: string }[] = [
   { id: "seed-sketch", column: "todo", title: "Sketch the release notes" },
@@ -37,15 +38,18 @@ export async function startKanbanServer(server = createBoardServer()) {
     ["/", { file: join(directory, "index.html"), type: "text/html; charset=utf-8" }],
     ["/shared/sync-ui.js", { file: join(directory, "../shared/sync-ui.js"), type: "text/javascript; charset=utf-8" }],
     ["/shared/writer-store.js", { file: join(directory, "../shared/writer-store.js"), type: "text/javascript; charset=utf-8" }],
-    ...["page", "board"].map((name) => [`/kanban/${name}.js`,
+    ...["page", "board", "proposal-panel"].map((name) => [`/kanban/${name}.js`,
       { file: join(directory, `${name}.js`), type: "text/javascript; charset=utf-8" }] as const),
   ]));
   // Rejections let a writer discard pending work that the server can no longer apply.
-  const sync = toNodeListener(createSyncHandler(Board, server, { allowRejections: true }));
+  const handler = createSyncHandler(Board, server, { allowRejections: true });
+  const sync = toNodeListener(handler);
+  const proposals = toNodeListener(createMoveProposalHandler(server, documentId, () => handler.notify()));
 
   const http = createHttpServer((request, response) => {
     const path = (request.url ?? "/").split("?", 1)[0]!;
     if (path.startsWith("/sync/")) { sync(request, response); return; }
+    if (path === "/proposal" || path === "/proposal/approve") { proposals(request, response); return; }
     // A new ID per start: pages key saved checkpoints by it, so they never restore one into a new document.
     if (path === "/document" && request.method === "GET") {
       request.resume();

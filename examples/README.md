@@ -69,6 +69,14 @@ Two writers share a three-column board. Cards live in one `order` List; `columns
 
 The server policy is in [`policy.ts`](kanban/policy.ts) and the board helpers in [`board.js`](kanban/board.js).
 
+### Review a card move
+
+1. In Writer A, select a card in **To do**, choose **Doing** in the move proposal panel, then click **Propose move**. The card stays in place.
+2. Reload and click **Approve**. If **Doing** has fewer than two cards, both boards show the card at the end of that column.
+3. Try again with a different card while **Doing** has two cards. Approval keeps the proposal with the reason. Select that card in Writer B, choose **Done**, click **Revise**, then approve the revision.
+
+The two-card limit applies to proposal approval. Direct moves, additions and undo work as usual. Reloading the page keeps the proposal while the host is running.
+
 ## Text editor
 
 ```sh

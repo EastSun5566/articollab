@@ -31,6 +31,7 @@
     .card.drop-before { box-shadow: 0 -3px 0 #205faa; }
     .cards.drop-end { box-shadow: inset 0 -3px 0 #205faa; }
     .head { display: flex; justify-content: space-between; align-items: flex-start; gap: .3rem; }
+    .head .title { background: none; border: 0; padding: 0; text-align: start; overflow-wrap: anywhere; min-width: 0; }
     .vote { flex: none; padding: .05rem .4rem; font-size: .8rem; }
     .actions { display: flex; flex-wrap: wrap; gap: .2rem; margin-top: .3rem; }
     .actions button { padding: .05rem .4rem; font-size: .8rem; }
@@ -42,9 +43,12 @@
     .controls { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
     .controls label { display: inline-flex; align-items: center; gap: .35rem; padding: .45rem .25rem; cursor: pointer; }
     button { font: inherit; padding: .3rem .6rem; border: 1px solid #c9d4e0; border-radius: .25rem; background: white; color: inherit; cursor: pointer; }
-    button:focus-visible, input:focus-visible { outline: 2px solid #205faa; outline-offset: 2px; }
+    button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #205faa; outline-offset: 2px; }
     button:disabled { opacity: .55; cursor: default; }
     .notices { list-style: none; padding: 0; margin: 0; }
+    .proposal { margin-top: 1.5rem; padding: 1rem; border: 1px solid #c9d4e0; background: white; }
+    .proposal form:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+    .proposal select { font: inherit; padding: .3rem; }
     .notices li { background: #fdf0e1; border: 1px solid #e3b98a; border-radius: .3rem; padding: .45rem .6rem; margin-top: .4rem; }
     .badge { font-size: .8rem; font-weight: 600; vertical-align: middle; padding: .15rem .55rem; border-radius: 999px;
       border: 1px solid currentColor; }

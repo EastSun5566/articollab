@@ -3,6 +3,7 @@ import { createUndoManager } from "@articollab/core";
 import { connectSync, createHttpTransport } from "@articollab/sync";
 import { createOfflineSwitch, describeSync } from "../shared/sync-ui.js";
 import { clearWriterStores, openWriterStore, readDocumentId } from "../shared/writer-store.js";
+import { mountMoveProposal } from "./proposal-panel.js";
 import {
   addCard, Board, cardFor, cardsIn, COLUMNS, createSelection, deleteCard, findCard, moveCard, onDroppedEdits, renameCard,
   voteCard,
@@ -44,7 +45,9 @@ function renderCard(card, votes) {
     actions.append(button);
   }
   const head = element("span", "head");
-  head.append(element("span", "title"), vote);
+  const select = element("button", "title");
+  select.type = "button";
+  head.append(select, vote);
   item.append(head, actions);
   updateCard(item, card);
   updateVotes(item, votes);
@@ -102,6 +105,8 @@ export async function mountKanban(root, url) {
   root.append(status, clear, writers);
   /** @type {(() => void)[]} */
   const stops = [];
+  /** @type {Map<string, ReturnType<typeof mountWriter>>} */
+  const proposalWriters = new Map();
   let destroyed = false;
   /** @type {string | undefined} */
   let documentId;
@@ -140,11 +145,14 @@ export async function mountKanban(root, url) {
         throw error;
       }
       if (destroyed) { sync.close(); break; }
-      stops.push(mountWriter(writers, name, sync, network, store.slot, sync.doc.checkpoint().pendingBatches.length));
+      const writer = mountWriter(writers, name, sync, network, store.slot, sync.doc.checkpoint().pendingBatches.length);
+      proposalWriters.set(label, writer);
+      stops.push(() => writer.close());
     }
     if (!destroyed) {
       status.textContent = locked === LABELS.length ? `Both writers are open in ${SLOTS} other tabs.`
         : "Ready.";
+      if (proposalWriters.size > 0) stops.push(mountMoveProposal(root, url, documentId, proposalWriters, COLUMN_NAMES));
     }
   } catch (error) {
     status.textContent = "Stopped: " + describeError(error);
@@ -160,7 +168,6 @@ export async function mountKanban(root, url) {
  * @param {ReturnType<typeof createOfflineSwitch>} network
  * @param {number} slot The store slot this tab took for the writer.
  * @param {number} [restored] Pending batches restored from the store, for a notice.
- * @returns {() => void} Stops the writer and removes its listeners.
  */
 function mountWriter(parent, name, sync, network, slot, restored = 0) {
   const doc = sync.doc;
@@ -475,22 +482,26 @@ function mountWriter(parent, name, sync, network, slot, restored = 0) {
   refresh();
   if (restored > 0) notify(`Restored ${restored} unsent ${restored === 1 ? "edit" : "edits"} from before a reload or from a closed tab; they are sent once this writer is online.`);
 
-  return () => {
-    stopped = true;
-    sync.close();
-    for (const cleanup of cleanups) cleanup();
-    stopChange(); stopDropped(); stopHistory(); history.destroy(); stopStatus(); stopPush();
-    clearTimeout(refreshing);
-    columns.removeEventListener("click", onClick);
-    undoButton.removeEventListener("click", onUndo);
-    redoButton.removeEventListener("click", onRedo);
-    section.removeEventListener("keydown", onKeyDown);
-    columns.removeEventListener("dragstart", onDragStart);
-    columns.removeEventListener("dragover", onDragOver);
-    columns.removeEventListener("drop", onDrop);
-    columns.removeEventListener("dragend", onDragEnd);
-    editor.removeEventListener("submit", onRename);
-    offline.removeEventListener("change", onOffline);
-    discard.removeEventListener("click", onDiscard);
+  return {
+    fetch: network.fetch,
+    selected: () => selection.cardId === undefined ? undefined : findCard(doc, selection.cardId),
+    close() {
+      stopped = true;
+      sync.close();
+      for (const cleanup of cleanups) cleanup();
+      stopChange(); stopDropped(); stopHistory(); history.destroy(); stopStatus(); stopPush();
+      clearTimeout(refreshing);
+      columns.removeEventListener("click", onClick);
+      undoButton.removeEventListener("click", onUndo);
+      redoButton.removeEventListener("click", onRedo);
+      section.removeEventListener("keydown", onKeyDown);
+      columns.removeEventListener("dragstart", onDragStart);
+      columns.removeEventListener("dragover", onDragOver);
+      columns.removeEventListener("drop", onDrop);
+      columns.removeEventListener("dragend", onDragEnd);
+      editor.removeEventListener("submit", onRename);
+      offline.removeEventListener("change", onOffline);
+      discard.removeEventListener("click", onDiscard);
+    },
   };
 }
