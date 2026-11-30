@@ -102,6 +102,6 @@ it("bounds registry reads without retrying publication or hiding errors", async 
   await assert.rejects(run([timedOut], 1, 0), (error: unknown) => error === timedOut);
   const publishJob = workflow.match(/^  publish:\n[\s\S]*?timeout-minutes: (\d+)/m);
   assert.ok(publishJob);
-  // Allow five packages to use all 24 reads and 23 waits, with time left for build and pack.
-  assert.ok(Number(publishJob[1]) * 60 > 5 * (24 + 23) * 15);
+  // Allow six packages to use all 24 reads and 23 waits, with time left for build and pack.
+  assert.ok(Number(publishJob[1]) * 60 > 6 * (24 + 23) * 15);
 });

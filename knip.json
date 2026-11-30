@@ -89,6 +89,14 @@
         "src/**/*.ts"
       ]
     },
+    "packages/codemirror": {
+      "entry": [
+        "src/index.ts"
+      ],
+      "project": [
+        "src/**/*.ts"
+      ]
+    },
     "packages/prosemirror": {
       "entry": [
         "src/index.ts"

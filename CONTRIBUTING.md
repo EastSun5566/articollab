@@ -27,7 +27,7 @@ git diff --check
 ```
 
 - `pnpm test` builds once, then runs the suites. When you run one file with `node --test`, build first yourself: it does not rebuild `dist`.
-- `pnpm test:package` packs all five packages and checks their dependency graphs, runtime and types in temporary projects. It publishes nothing.
+- `pnpm test:package` packs all six packages and checks their dependency graphs, runtime and types in temporary projects. It publishes nothing.
 - Lint warnings, unused lint exceptions and Knip findings all fail. Keep any lint exception next to the line it covers, with a reason.
 - Knip also checks exports. Public entrypoint exports are API even if nothing in the repository calls them.
 
@@ -136,7 +136,7 @@ After the packages exist, configure trusted publishing for each one. For example
 npm trust github @articollab/core --repo EastSun5566/articollab --file release.yml --allow-publish
 ```
 
-Use the same repository and filename for Sync, React, ProseMirror and Tiptap. See [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
+Use the same repository and filename for Sync, React, ProseMirror, Tiptap and CodeMirror. See [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
 
 ### Publish with a tag
 
@@ -148,7 +148,7 @@ Use the same repository and filename for Sync, React, ProseMirror and Tiptap. Se
    pnpm release --release-as <version> --skip.commit --skip.tag
    ```
 
-   The tool reads the version from `packages/core/package.json` and updates all five package manifests and the root CHANGELOG. The generated CHANGELOG lists only commits marked as breaking (`!` or `BREAKING CHANGE:`) under BREAKING CHANGES. Add any other breaking change by hand, and fix entries whose wording is out of date. Drop fixes to features that are new in this release: users of the previous release never had those bugs.
+   The tool reads the version from `packages/core/package.json` and updates all six package manifests and the root CHANGELOG. The generated CHANGELOG lists only commits marked as breaking (`!` or `BREAKING CHANGE:`) under BREAKING CHANGES. Add any other breaking change by hand, and fix entries whose wording is out of date. Drop fixes to features that are new in this release: users of the previous release never had those bugs.
 4. **Commit and tag, signed.**
 
    ```sh

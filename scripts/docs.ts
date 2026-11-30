@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const site = join(root, "docs");
 const prefix = "/articollab/";
 const pages = ["README.md", "quick-start.md", "concepts.md", "collections.md",
-  "transactions.md", "server-wire.md", "recovery.md", "sync.md", "react.md", "prosemirror.md", "tiptap.md", "reference.md", "upgrading.md", "faq.md"];
+  "transactions.md", "server-wire.md", "recovery.md", "sync.md", "react.md", "prosemirror.md", "tiptap.md", "codemirror.md", "reference.md", "upgrading.md", "faq.md"];
 const files = ["index.html", "_sidebar.md", ".nojekyll", ...pages];
 const execute = promisify(execFile);
 
@@ -33,7 +33,7 @@ function headingId(heading: string): string {
 export async function checkDocs(): Promise<void> {
   for (const name of ["README.md", "CONTRIBUTING.md", "examples/README.md",
     "packages/core/README.md", "packages/sync/README.md", "packages/react/README.md",
-    "packages/prosemirror/README.md", "packages/tiptap/README.md"]) {
+    "packages/prosemirror/README.md", "packages/tiptap/README.md", "packages/codemirror/README.md"]) {
     const filename = join(root, name);
     const markdown = await readFile(filename, "utf8");
     for (const match of withoutCode(markdown).matchAll(/\[[^\]]*\]\(([^)]+)\)/g)) {

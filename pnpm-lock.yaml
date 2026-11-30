@@ -166,6 +166,9 @@ importers:
 
   .:
     devDependencies:
+      '@articollab/codemirror':
+        specifier: workspace:*
+        version: link:packages/codemirror
       '@articollab/core':
         specifier: workspace:*
         version: link:packages/core
@@ -181,6 +184,12 @@ importers:
       '@articollab/tiptap':
         specifier: workspace:*
         version: link:packages/tiptap
+      '@codemirror/state':
+        specifier: ^6.7.6
+        version: 6.7.6
+      '@codemirror/view':
+        specifier: ^6.43.15
+        version: 6.43.15
       '@electric-sql/pglite':
         specifier: ^0.6.0
         version: 0.6.0
@@ -445,6 +454,19 @@ importers:
       happy-dom:
         specifier: ^21.0.4
         version: 21.0.4
+
+  packages/codemirror:
+    dependencies:
+      '@articollab/core':
+        specifier: workspace:*
+        version: link:../core
+    devDependencies:
+      '@codemirror/state':
+        specifier: ^6.7.6
+        version: 6.7.6
+      '@codemirror/view':
+        specifier: ^6.43.15
+        version: 6.43.15
 
   packages/core:
     dependencies:

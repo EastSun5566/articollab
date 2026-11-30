@@ -1,0 +1,23 @@
+export { remoteSelections, setRemoteSelections, type RemoteSelectionsOptions } from "./cursors.ts";
+export {
+  isComposing,
+  redo,
+  resolveSelection,
+  selectionCursors,
+  selectionIndices,
+  textFormatting,
+  textSync,
+  undo,
+  type Attributes,
+  type CursorSelection,
+  type Embed,
+  type EmbedAt,
+  type LineAttributes,
+  type MarkRange,
+  type RemoteSelection,
+  type RemoteSelectionStatus,
+  type TextDecorations,
+  type TextFormatting,
+  type TextPath,
+  type TextSyncOptions,
+} from "./sync.ts";

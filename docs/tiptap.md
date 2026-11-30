@@ -177,4 +177,4 @@ See [ProseMirror](prosemirror.md#images-rules-and-other-leaf-nodes) for how such
 
 The [Tiptap in React example](https://github.com/EastSun5566/articollab/blob/main/examples/README.md#tiptap-in-react) uses every part of the extension. See the [reference](reference.md#tiptap) for the exact rules.
 
-[Previous: ProseMirror](prosemirror.md) · [Next: Core reference](reference.md)
+[Previous: ProseMirror](prosemirror.md) · [Next: CodeMirror](codemirror.md)

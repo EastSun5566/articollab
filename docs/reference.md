@@ -1047,16 +1047,56 @@ Import from `"@articollab/tiptap"`; it needs `@tiptap/core` 3 as a peer dependen
 - Keys: <kbd>Mod</kbd>+<kbd>Z</kbd> runs `undo`; <kbd>Shift</kbd>+<kbd>Mod</kbd>+<kbd>Z</kbd> and <kbd>Mod</kbd>+<kbd>Y</kbd> run `redo`.
 - `starterKitMapping` stores a link's `href` only; building a link from the Text sets only `href`.
 
+## CodeMirror
+
+Import from `"@articollab/codemirror"`; it needs `@codemirror/state` and `@codemirror/view` 6 as peer dependencies.
+
+| API | Purpose |
+| --- | --- |
+| `textSync(doc, path, options?)` | Extensions that keep the editor and the Text at `path` in step. Options: `history`, `canEdit`, `onError`, `onUnsentComposition`, `decorate`. |
+| `textFormatting(state)` | The Text's `marks`, `lines` and `embeds` in UTF-16 offsets; empty without `textSync`. |
+| `selectionIndices(state)` | The main selection as Text indices `{ start, end }`. |
+| `undo(history)`, `redo(history)` | Commands for an undo manager. |
+| `isComposing(view)` | Whether an input method composition is open. |
+| `selectionCursors(state)`, `resolveSelection(state, cursors)` | The selection as `CursorSelection` cursors, and another writer's cursors as offsets in this editor. |
+| `remoteSelections(options?)`, `setRemoteSelections(view, selections)` | Extensions that draw other writers' selections, and the function that sets them. |
+| `TextPath<S>`, `TextSyncOptions`, `TextDecorations`, `TextFormatting`, `MarkRange`, `LineAttributes`, `EmbedAt`, `Attributes`, `Embed`, `CursorSelection`, `RemoteSelection`, `RemoteSelectionStatus`, `RemoteSelectionsOptions` | Types. |
+
+**Local changes**
+- After each editor update, each transaction that changes the document is written in one `doc.transact()`: each changed range, widened to whole elements, as a delete and an insert, in descending order. A range whose text is the same afterwards is left out.
+- A transaction filter refuses a change to the document while `canEdit()` returns `false`, while `doc.replayConflict` is set, after an error, or before the editor has been replaced with the Text. Selection changes always apply.
+- `textSync` throws `TypeError` for a path that is not a Text. Adding one `textSync()` to two editors at once fails to start in the second; CodeMirror reports that through `EditorView.exceptionSink`.
+
+**Changes from elsewhere**
+- Each `observe()` event is shown in one transaction annotated `Transaction.remote` and left out of CodeMirror history; ranges whose text did not change are left out.
+- An error while writing or showing a change calls `onError` once; then the extension refuses local changes and stops showing others.
+
+**Formatting**
+- `textFormatting` keeps runs with marks, lines with paragraph attributes, and embeds. Edits map them: text inserted at a run's edge is outside it until the Text's change event says otherwise, and an embed or a line whose `"\uFFFC"` or `"\n"` is deleted loses its entry.
+- For each change, the marks of the inserted runs, each inserted embed and each paragraph after an inserted `"\n"` are read from the Text, along with what the event lists, so text a rebase put back keeps its formatting.
+- The formatting of this writer's own edits is applied after the editor's update, before any later change from elsewhere.
+- `decorate` builds decorations from it: `mark(attributes)` over each run, `line(attributes)` at each line's start, `embed(embed)` over the embed's character.
+
+**Compositions**
+- A composition starts at `compositionstart`, or at the first change while CodeMirror is composing. Until it ends, its transactions change only the editor, and changes from elsewhere wait.
+- It ends a task after `compositionend`, so the browser's final text, which CodeMirror can read after that event, is part of it; or at the next key or composition. <kbd>Esc</kbd> during it cancels it.
+- The confirmed replacement is written once into the Text as it is now; the changes that arrived meanwhile are shown before it. A composition that is not written calls `onUnsentComposition` with its text. `history.stopCapturing()` runs before and after one that is.
+
+**Selections**
+- `selectionCursors()` and `selectionIndices()` return `undefined` while composing or without `textSync`. A caret is one cursor bound left; a range binds its start right and its end left.
+- `resolveSelection()` returns `undefined` while composing, without `textSync`, or while a cursor's anchor is unknown here. A selection whose text was deleted collapses instead of inverting.
+- `remoteSelections()` places selections from their cursors when they are set and after each change, and maps them through edits in between. It draws none while a composition is open. `setRemoteSelections` throws `TypeError` without both extensions.
+
 ## Boundaries
 
 - The server uses explicit writer sessions.
 - Examples show how an application can be built. They are not exported or shipped as production adapters. In particular, browser `documentId` envelopes and headers are example-only lineage markers, not core wire fields or authentication.
 - The [sync adapter](sync.md) provides HTTP and WebSocket transports with push, polling and retries, IndexedDB and file checkpoint stores, and file and Postgres server stores.
-- `@articollab/prosemirror` and `@articollab/tiptap` bind a Text to ProseMirror and Tiptap editors and draw other writers' selections. Other editors need their own binding; the CodeMirror editor in the repository is an example.
+- `@articollab/prosemirror`, `@articollab/tiptap` and `@articollab/codemirror` bind a Text to ProseMirror, Tiptap and CodeMirror editors and draw other writers' selections. Other editors need their own binding.
 - Not provided: snapshot fallback, schema migration, authentication, writer coordination, bulk List editing, or moving elements between Lists.
 - Tabs that open one store key with `slots` are separate writers. They exchange edits only through the server, never share undo history or unsent edits, and do not see each other's edits while offline.
 - Presence lives in one handler's memory, best-effort. It is not saved or shared between server instances.
 - Not promised: same-ID server rollback or forks, power-loss durability, or cross-file transactions.
 - These gaps are not a roadmap.
 
-[Previous: Tiptap](tiptap.md) · [Next: Upgrading](upgrading.md)
+[Previous: CodeMirror](codemirror.md) · [Next: Upgrading](upgrading.md)
