@@ -10,7 +10,7 @@ Install the core and sync packages:
 pnpm add @articollab/core @articollab/sync
 ```
 
-The next release adds `toNodeListener`, `toFetchRequest`, and the `registered` hook. If you use 0.12.0, follow the [0.12.0 Sync guide](https://github.com/EastSun5566/articollab/blob/v0.12.0/docs/sync.md).
+Articollab 0.13 added `toNodeListener`, `toFetchRequest`, and the `registered` hook. If you use 0.12, follow the [0.12.0 Sync guide](https://github.com/EastSun5566/articollab/blob/v0.12.0/docs/sync.md).
 
 ## Serve the routes
 
@@ -44,7 +44,7 @@ Authenticate callers and authorize each request, including the requested `client
 
 `saveCheckpoint` receives the whole server checkpoint after every change, so each save grows with the document and its history. To save only what changed, [persist the server](#persist-the-server) instead.
 
-In the next release, use `toNodeListener` from `"@articollab/sync/node"` to serve the handler with Node's `http` module. It streams responses and aborts the request's `signal` when the client disconnects:
+Use `toNodeListener` from `"@articollab/sync/node"` to serve the handler with Node's `http` module. It streams responses and aborts the request's `signal` when the client disconnects:
 
 ```ts
 import { createServer as createHttpServer } from "node:http";
@@ -152,7 +152,7 @@ With Postgres, give every document's store the same [pool](#persist-the-server).
 
 Authenticate every request, then check that a request naming a writer session comes from whoever opened it. Writer IDs are not secrets: they are numbered in order (`client-1`, `client-2`, …), and other writers see them in presence and commits.
 
-In the next release, use `registered` to record who opened each session. The handler passes in the registration request after saving the new session and before answering. Check the recorded owner in `authorize`:
+Use `registered` to record who opened each session. The handler passes in the registration request after saving the new session and before answering. Check the recorded owner in `authorize`:
 
 ```ts
 export const handleSync = createSyncHandler(Board, server, {
@@ -256,7 +256,7 @@ WebSocket requires [Articollab 0.10 or later](reference.md#compatibility).
 
 Over a WebSocket, a writer's requests and pushes share one connection. That suits frequent presence updates, such as carets, and hosts built around sockets. HTTP with SSE stays the simpler default: it passes through proxies and CDNs that stream responses, and headers carry authorization.
 
-The same handler serves both. Give `accept` each socket with its upgrade request: `authorize` sees that request for every message on the socket. With Node.js and the [`ws`](https://github.com/websockets/ws) package, the next release's `toFetchRequest` turns the upgrade request into a `Request` with all its headers, including cookies and `Authorization`:
+The same handler serves both. Give `accept` each socket with its upgrade request: `authorize` sees that request for every message on the socket. With Node.js and the [`ws`](https://github.com/websockets/ws) package, `toFetchRequest` turns the upgrade request into a `Request` with all its headers, including cookies and `Authorization`:
 
 ```ts
 import { WebSocketServer } from "ws";

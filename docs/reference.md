@@ -4,7 +4,7 @@ Look up the public API and exact collaboration contracts here. For a runnable in
 
 ## Compatibility
 
-Articollab 0.12 adds Text range reads, [Text embeds](#text-embeds), the [ProseMirror plugin](#prosemirror), the [Tiptap extension](#tiptap), the [sync host](#sync-host), `handler.close()` and Postgres stores on a `pool`. Articollab 0.11 added the [React hooks](#react) and [server stores](#server-persistence). Articollab 0.10 added Text marks and paragraph attributes, undo and redo, `track()` and `settled()`, payload schemas, Counters, presence, store `slots` and the WebSocket transport. Articollab 0.9 added List moves and the `transform` event.
+Articollab 0.13 adds the [CodeMirror binding](#codemirror), `toNodeListener`, `toFetchRequest` and the `registered` hook. Articollab 0.12 added Text range reads, [Text embeds](#text-embeds), the [ProseMirror plugin](#prosemirror), the [Tiptap extension](#tiptap), the [sync host](#sync-host), `handler.close()` and Postgres stores on a `pool`. Articollab 0.11 added the [React hooks](#react) and [server stores](#server-persistence). Articollab 0.10 added Text marks and paragraph attributes, undo and redo, `track()` and `settled()`, payload schemas, Counters, presence, store `slots` and the WebSocket transport. Articollab 0.9 added List moves and the `transform` event.
 
 Upgrade every runtime that reads a document before it exchanges new operations or snapshot formats; see [Upgrading](upgrading.md).
 
@@ -668,7 +668,7 @@ An operation that is well formed but cannot apply to the current state is a coll
 
 ## Sync adapter
 
-The next release adds `toNodeListener`, `toFetchRequest`, and the `registered` hook. If you use 0.12.0, see the [0.12.0 reference](https://github.com/EastSun5566/articollab/blob/v0.12.0/docs/reference.md#sync-adapter).
+Articollab 0.13 added `toNodeListener`, `toFetchRequest`, and the `registered` hook. If you use 0.12, see the [0.12.0 reference](https://github.com/EastSun5566/articollab/blob/v0.12.0/docs/reference.md#sync-adapter).
 
 Import from `"@articollab/sync"`. It uses Core's document and adapter interfaces and relies on `fetch`, `Request` and `Response`; the WebSocket transport also uses `WebSocket`, and the IndexedDB store `indexedDB` and `navigator.locks`. The file stores and the `node:http` adapter are in `"@articollab/sync/node"`, which uses Node.js modules, and the Postgres server store is in `"@articollab/sync/postgres"`, which accepts a caller-provided connection. See the [guide](sync.md).
 
