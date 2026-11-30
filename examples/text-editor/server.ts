@@ -34,7 +34,7 @@ export async function startTextEditorServer(
     ["/shared/sync-ui.js", { file: join(directory, "../shared/sync-ui.js"), type: "text/javascript; charset=utf-8" }],
     ["/shared/presence.js", { file: join(directory, "../shared/presence.js"), type: "text/javascript; charset=utf-8" }],
   ]);
-  for (const name of ["page", "editor", "binding", "changes", "schema"]) {
+  for (const name of ["page", "editor", "schema"]) {
     entries.set(`/text-editor/${name}.js`, { file: join(directory, `${name}.js`), type: "text/javascript; charset=utf-8" });
   }
   for (const [name, file] of modules) entries.set(`/codemirror/${name}.js`, { file, type: "text/javascript; charset=utf-8" });

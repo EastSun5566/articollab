@@ -6,7 +6,7 @@ import { createTextEditor } from "./editor.js";
 import { selectionOf, selectionSchema } from "../shared/presence.js";
 import { createOfflineSwitch, describeSync } from "../shared/sync-ui.js";
 
-/** @param {readonly import("./binding.js").RemoteStatus[]} statuses @param {readonly string[]} labels */
+/** @param {readonly import("./editor.js").RemoteStatus[]} statuses @param {readonly string[]} labels */
 function describePresence(statuses, labels) {
   return labels.map((label) => {
     const status = statuses.find((entry) => entry.label === label);
@@ -61,7 +61,10 @@ export async function mountTextEditors(root, url) {
    * @param {(typeof panes)[number]} pane */
   function publish(pane) {
     if (destroyed || failed || pane.editor.isComposing()) return;
-    try { pane.sync.presence.set({ selection: pane.editor.selectionCursors() }); }
+    try {
+      const selection = pane.editor.selectionCursors();
+      if (selection !== undefined) pane.sync.presence.set({ selection });
+    }
     catch (error) { stop(error); }
   }
   /** Draws the other writers' selections, but not under an active input-method composition.
@@ -207,7 +210,7 @@ export async function mountTextEditors(root, url) {
         onError: stop,
         // Peers that changed during a composition are drawn once it ends.
         onComposition() { const pane = panes[index]; if (pane !== undefined) showPeers(pane); },
-        onCompositionBoundary: () => { history.stopCapturing(); },
+        history,
         onUnsentComposition(text) {
           unsent.hidden = false;
           unsent.textContent = "The writer was " + sync.status + " when composition ended. Copy the unsent edit here:\n" + text;

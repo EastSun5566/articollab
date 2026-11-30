@@ -27,7 +27,7 @@ export function createBrowserAssetHandler(entries: ReadonlyMap<string, { file: s
   }
 
   try {
-    for (const name of ["core", "sync", "react", "prosemirror", "tiptap"]) {
+    for (const name of ["core", "sync", "react", "prosemirror", "tiptap", "codemirror"]) {
       const entry = import.meta.resolve(`@articollab/${name}`);
       addModules(dirname(fileURLToPath(entry)), `/dist/${name}`);
     }

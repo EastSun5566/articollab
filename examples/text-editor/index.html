@@ -15,9 +15,9 @@
     a { color: #205faa; }
     .editors { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2rem; margin-top: 2rem; }
     .identity, .message, .presence { color: #4e6477; font-size: .9rem; }
-    .cm-remote-selection { background: #f5d9bd; }
-    .cm-remote-caret { position: relative; border-left: 2px solid #b35400; margin: 0 -1px; }
-    .cm-remote-caret::after { content: attr(data-label); position: absolute; z-index: 1; left: -2px; bottom: 100%; padding: 0 .3rem;
+    .articollab-selection { background: #f5d9bd; }
+    .articollab-caret { position: relative; border-left: 2px solid #b35400; margin: 0 -1px; }
+    .articollab-caret::after { content: attr(data-label); position: absolute; z-index: 1; left: -2px; bottom: 100%; padding: 0 .3rem;
       font: .7rem/1.4 system-ui, sans-serif; white-space: nowrap; color: white; background: #b35400; border-radius: .2rem .2rem .2rem 0; pointer-events: none; }
     /* Room for a caret tag above the first line, which the scroller would otherwise clip. */
     .editor .cm-editor .cm-content { padding-top: 1.1rem; }
@@ -54,6 +54,7 @@
   <script type="importmap">
     { "imports": {
       "@articollab/sync": "/dist/sync/index.js",
+      "@articollab/codemirror": "/dist/codemirror/index.js",
       "@articollab/core/adapter": "/dist/core/adapter.js",
       "@articollab/core": "/dist/core/index.js",
       "articulated": "/vendor/articulated/index.js",

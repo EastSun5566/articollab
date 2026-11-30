@@ -79,6 +79,10 @@ jobs:
       - name: Test composition in the rich text browser example
         run: pnpm --dir examples/rich-editor test:browser
 
+      # The same Chromium: both examples use one Playwright version.
+      - name: Test composition in the text editor browser example
+        run: pnpm --dir examples/text-editor test:browser
+
       - name: Check browser smoke JSDoc
         run: pnpm exec tsc --ignoreConfig --allowJs --checkJs --allowImportingTsExtensions --noEmit --strict --target ES2024 --module NodeNext --moduleResolution NodeNext test/fixtures/browser-smoke/smoke.js test/fixtures/http-sync-controller.js test/fixtures/browser-http-smoke/smoke.js test/fixtures/browser-reload-recovery/recovery.js
 
