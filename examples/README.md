@@ -15,7 +15,7 @@ New to Articollab? Read the [quick start](../docs/quick-start.md) first. To buil
 | [Server store](#server-store) | A server that saves each change to files and restarts without losing a writer's edits |
 | [React todo list](#react-todo-list) | The [React hooks](../docs/react.md): collections, a derived count, sync status, presence and undo; signed-in writers |
 | [Kanban board](#kanban-board) | List moves, Maps, Counters, undo, IndexedDB checkpoints and several tabs |
-| [Text editor](#text-editor) | Text in CodeMirror: marks, headings and lists as decorations, cursors and presence over WebSocket, input methods |
+| [Text editor](#text-editor) | Text in CodeMirror through `@articollab/codemirror`: marks, headings and lists as decorations, cursors and presence over WebSocket, input methods |
 | [Rich text editor](#rich-text-editor) | Text marks and paragraph attributes in ProseMirror: headings, lists, quotes, code |
 | [Folder tree](#folder-tree) | A server policy that keeps concurrent moves from making cycles |
 
@@ -86,7 +86,7 @@ The two-card limit applies to proposal approval. Direct moves, additions and und
 pnpm --dir examples/text-editor start
 ```
 
-Two CodeMirror editors share one Text, each writer over one [WebSocket](../docs/sync.md#use-websocket). Try:
+Two CodeMirror editors share one Text through [`@articollab/codemirror`](../docs/codemirror.md), each writer over one [WebSocket](../docs/sync.md#use-websocket). Try:
 
 - Type in both at once, including emoji and Chinese: edits converge without a Sync button.
 - Select text in one editor: the other shows its caret or range, shared through [presence](../docs/sync.md#share-presence). Turn that writer **Offline** and its caret goes at once.
@@ -94,7 +94,7 @@ Two CodeMirror editors share one Text, each writer over one [WebSocket](../docs/
 - Make a word bold or a line a heading in one editor while the other types in it. Formatting is drawn with CodeMirror decorations.
 - Type with an input method such as Zhuyin while the other writer types: only the confirmed text is sent, as its own undo step.
 
-[`binding.js`](text-editor/binding.js) maps CodeMirror's UTF-16 offsets to Text elements and back; [`presence.js`](shared/presence.js) validates shared cursors.
+[`editor.js`](text-editor/editor.js) adds what this editor does beyond the package: the toolbar's marks and paragraphs, Enter in lists and headings, and the decorations that draw them. [`presence.js`](shared/presence.js) validates shared cursors.
 
 ## Rich text editor
 
