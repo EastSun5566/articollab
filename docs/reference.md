@@ -550,7 +550,7 @@ An operation that is well formed but cannot apply to the current state is a coll
 
 - For a new batch, `server.receive()` checks canonical insertion namespaces on its owned frozen batch before running the resolver.
 - A failure throws `TypeError` without advancing state, sequences, retry metadata or history; it is not an acknowledgement.
-- The server checks against `batch.clientId`, which must name an open session, but does not authenticate the caller. Your application must verify which writer the caller is; the sync handler's `registered` and `authorize` do this, as in [Authenticate writers](sync.md#authenticate-writers).
+- The server checks against `batch.clientId`, which must name an open session, but does not authenticate the caller. Your application must verify which writer the caller is. See [Authenticate writers](sync.md#authenticate-writers) for how to bind a writer to an authenticated caller using the sync handler's hooks.
 - `allowCustomClientNamespaces?: boolean` defaults to `false`; a non-boolean throws `TypeError` at construction.
   - Set it to `true` only when your application supplies its own namespace policy.
   - It skips namespace checks only, not session, sequence, retry-payload or state validation.
@@ -667,6 +667,8 @@ An operation that is well formed but cannot apply to the current state is a coll
 - A thrown callback does not prove that a mutation or receive failed atomically. Your transport must handle parsing, quotas, delivery order, ambiguous outcomes and recovery without assuming a throw means nothing happened.
 
 ## Sync adapter
+
+The next release adds `toNodeListener`, `toFetchRequest`, and the `registered` hook. If you use 0.12.0, see the [0.12.0 reference](https://github.com/EastSun5566/articollab/blob/v0.12.0/docs/reference.md#sync-adapter).
 
 Import from `"@articollab/sync"`. It uses Core's document and adapter interfaces and relies on `fetch`, `Request` and `Response`; the WebSocket transport also uses `WebSocket`, and the IndexedDB store `indexedDB` and `navigator.locks`. The file stores and the `node:http` adapter are in `"@articollab/sync/node"`, which uses Node.js modules, and the Postgres server store is in `"@articollab/sync/postgres"`, which accepts a caller-provided connection. See the [guide](sync.md).
 

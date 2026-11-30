@@ -7,7 +7,9 @@ Edit a formatted [Text](collections.md#format-text) in a [ProseMirror](https://p
 The scoped packages start with Articollab 0.12.
 
 ```sh
-pnpm add @articollab/core @articollab/sync @articollab/prosemirror prosemirror-model prosemirror-state prosemirror-view
+pnpm add @articollab/core @articollab/sync @articollab/prosemirror \
+  prosemirror-commands prosemirror-keymap prosemirror-model prosemirror-schema-basic \
+  prosemirror-schema-list prosemirror-state prosemirror-view
 ```
 
 Import it from `"@articollab/prosemirror"`. Use `prosemirror-schema-basic` and `prosemirror-schema-list` for the editor's schema, or [map your own](#map-your-own-schema). For Tiptap, use the [Tiptap extension](tiptap.md).
