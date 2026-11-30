@@ -76,7 +76,7 @@ export async function startTodoServer(options: { directory?: string; idleTimeout
           "Set-Cookie": `session=${token}; HttpOnly; SameSite=Strict; Path=/`,
         });
         response.end(JSON.stringify({ token, user, ...USERS[user] }));
-      });
+      }, () => { response.destroy(); }); // The client went away mid-body.
       return;
     }
     if (path === "/lists" && request.method === "GET") {

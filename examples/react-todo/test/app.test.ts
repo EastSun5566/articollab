@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { connect } from "node:net";
 import { describe, it, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import { Window } from "happy-dom";
@@ -197,6 +198,21 @@ describe("React todo example", { timeout: 30_000 }, () => {
     await register("private-ana-notes", ana);
     assert.equal((await post("private-ana-notes", "clients", {}, ben)).status, 403);
     assert.deepEqual((await (await fetch(host.url + "/lists")).json() as { loaded: string[] }).loaded, ["groceries"]); // oxlint-disable-line typescript/no-unsafe-type-assertion -- The example's own reply.
+  });
+
+  it("keeps serving after a sign-in request is cut off mid-body", async (t) => {
+    const host = await startTodoServer();
+    t.after(() => host.close());
+    const { port } = new URL(host.url);
+    const socket = connect(Number(port), "127.0.0.1");
+    await new Promise((resolve) => socket.once("connect", resolve));
+    socket.write("POST /login HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"us");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    socket.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const response = await fetch(host.url + "/login", { method: "POST", body: JSON.stringify({ user: "ana" }) });
+    assert.equal(response.status, 200);
+    await response.text();
   });
 
   it("keeps who opened each writer across a restart", async (t) => {
