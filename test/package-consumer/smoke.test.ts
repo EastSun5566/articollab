@@ -52,7 +52,7 @@ import {
   assertClientBatchNamespace,
   createClient, createServer, createUndoManager, defineDocument, list, map, text, value, PayloadValidationError,
   decodeClientBatch, decodeServerCommit, decodeClientCheckpoint, decodeServerCheckpoint, decodeCursor, counter, counterMap,
-  CollectionConflictError, decodeSnapshot,
+  CollectionConflictError, decodeSnapshot, restoreSnapshot,
 } from "@articollab/core";
 import {
   CheckpointLockedError, connectSync, createHttpTransport, createSyncHandler, createSyncHost, createWebSocketTransport, openIndexedDbStore, openServer, SyncRequestError,
@@ -278,6 +278,17 @@ endGroup();
 assert.equal(grouped.ignore(() => { undoWriter.state.items.push("ignored"); return "kept"; }), "kept");
 assert.equal(grouped.undo(), true);
 assert.deepEqual([undoWriter.state.items.toArray(), grouped.canUndo], [["ignored"], false]);
+const versionServer = createServer(Board);
+const versionWriter = createClient(Board, { clientId: versionServer.openClient(), onBatch: (batch) => versionServer.receive(batch) });
+versionWriter.state.items.push("v1");
+const version = roundTrip(versionServer.snapshot());
+versionWriter.state.items.push("v2");
+restoreSnapshot(versionWriter, version);
+assert.deepEqual([versionWriter.state.items.toArray(), versionServer.snapshot().data.items.values], [["v1"], ["v1"]]);
+versionWriter.state.items.push("v3");
+const versionHandler = createSyncHandler(Board, versionServer);
+assert.deepEqual((await versionHandler.restore(version))?.commit.serverSeq, versionServer.snapshot().serverSeq);
+assert.equal(await versionHandler.restore(version), undefined);
 grouped.destroy();
 
 const shortTag = { "~standard": { version: 1, vendor: "smoke", validate: (input) =>
@@ -414,6 +425,7 @@ const hostedWriter = await connectSync(Board, { pollInterval: 0, push: false,
 hostedWriter.doc.state.items.push("hosted");
 assert.equal(await hostedWriter.sync(), true);
 assert.deepEqual(await syncHost.use("board-1", (hosted) => hosted.snapshot().data.items.values), ["hosted"]);
+assert.equal(await syncHost.restore("board-1", await syncHost.use("board-1", (hosted) => hosted.snapshot())), undefined);
 assert.equal((await syncHost(new Request("http://sync.local/sync/bad%20id/commits?since=0"))).status, 404);
 hostedWriter.close();
 await syncHost.close();
@@ -539,7 +551,7 @@ import {
   type ListChange, type ListChangeEvent,
   type ListSnapshotData, type ListSetOperation, type ListMoveOperation, type ListMoveEntry, type TextSnapshotData, type ClientCheckpoint, type ServerCheckpoint,
   type CreateServerOptions, type ClientBatch, type ServerCommit, type ServerClientSession, type DiscardEvent, type TransformEvent,
-  createUndoManager, type UndoManager, type UndoManagerOptions, type BatchOutcome, type TrackedChange,
+  createUndoManager, type UndoManager, type UndoManagerOptions, type BatchOutcome, type TrackedChange, restoreSnapshot,
   PayloadValidationError, type StandardSchemaV1, type PayloadOf, type ServerLogEntry, type JsonValue,
 } from "@articollab/core";
 import {
@@ -668,6 +680,8 @@ const undoManager: UndoManager = createUndoManager(doc, { captureTimeout: 0, pat
 // @ts-expect-error Undo paths are the document's keys.
 void createUndoManager(doc, { paths: ["itemz"] });
 type Undone = Expect<Equal<ReturnType<UndoManager["undo"]>, boolean>>;
+type Restored = Expect<Equal<ReturnType<typeof restoreSnapshot>, void>>;
+restoreSnapshot(doc, server.snapshot());
 // @ts-expect-error canUndo is read-only.
 undoManager.canUndo = true;
 // @ts-expect-error The only event is "change".
@@ -727,6 +741,7 @@ type Status = Expect<Equal<SyncClient<Shape>["status"], SyncStatus>>;
 type Handler = Expect<Equal<ReturnType<typeof createSyncHandler<Shape>>, SyncHandler>>;
 const asPlainHandler: (request: Request) => Promise<Response> = createSyncHandler(Board, server);
 type Notify = Expect<Equal<ReturnType<SyncHandler["notify"]>, Promise<void>>>;
+type HandlerRestore = Expect<Equal<ReturnType<SyncHandler["restore"]>, Promise<{ readonly commit: ServerCommit } | undefined>>>;
 type PushState = Expect<Equal<SyncClient<Shape>["push"], SyncPushState>>;
 type Subscribe = Expect<Equal<Parameters<NonNullable<SyncTransport["subscribe"]>>, [watermark: number, handlers: SyncSubscription]>>;
 void asPlainHandler;
@@ -909,6 +924,7 @@ const typedHost: SyncHost<Shape> = createSyncHost(Board, {
 });
 type HostDocument = Expect<Equal<Parameters<SyncHostOptions<Shape>["open"]> extends [string] ? Awaited<ReturnType<SyncHostOptions<Shape>["open"]>> : never, HostedDocument<Shape> | undefined>>;
 const hostedItems: Promise<readonly string[]> = typedHost.use("known", (hosted) => hosted.snapshot().data.items.values);
+type HostRestore = Expect<Equal<Awaited<ReturnType<SyncHost<Shape>["restore"]>>, { readonly commit: ServerCommit<DocumentOperation<Shape>> } | undefined>>;
 // @ts-expect-error A host takes no saveCheckpoint: each document saves through its own store.
 void createSyncHost(Board, { open: async () => undefined, saveCheckpoint: () => {} });
 const imageSchema: StandardSchemaV1<{ src: string }> = {

@@ -4,7 +4,7 @@ Look up the public API and exact collaboration contracts here. For a runnable in
 
 ## Compatibility
 
-Articollab 0.13 adds the [CodeMirror binding](#codemirror), `toNodeListener`, `toFetchRequest` and the `registered` hook. Articollab 0.12 added Text range reads, [Text embeds](#text-embeds), the [ProseMirror plugin](#prosemirror), the [Tiptap extension](#tiptap), the [sync host](#sync-host), `handler.close()` and Postgres stores on a `pool`. Articollab 0.11 added the [React hooks](#react) and [server stores](#server-persistence). Articollab 0.10 added Text marks and paragraph attributes, undo and redo, `track()` and `settled()`, payload schemas, Counters, presence, store `slots` and the WebSocket transport. Articollab 0.9 added List moves and the `transform` event.
+The next release adds [`restoreSnapshot`](#restore-a-snapshot), `handler.restore` and `host.restore`. Articollab 0.13 added the [CodeMirror binding](#codemirror), `toNodeListener`, `toFetchRequest` and the `registered` hook. Articollab 0.12 added Text range reads, [Text embeds](#text-embeds), the [ProseMirror plugin](#prosemirror), the [Tiptap extension](#tiptap), the [sync host](#sync-host), `handler.close()` and Postgres stores on a `pool`. Articollab 0.11 added the [React hooks](#react) and [server stores](#server-persistence). Articollab 0.10 added Text marks and paragraph attributes, undo and redo, `track()` and `settled()`, payload schemas, Counters, presence, store `slots` and the WebSocket transport. Articollab 0.9 added List moves and the `transform` event.
 
 Upgrade every runtime that reads a document before it exchanges new operations or snapshot formats; see [Upgrading](upgrading.md).
 
@@ -28,6 +28,7 @@ Import from `"@articollab/core"`; internal modules and example helpers are not p
 | `doc.on("transform", listener)` | Subscribes to this writer's batches that the server transformed or rejected. |
 | `doc.track(callback)`, `doc.settled(batch)` | Like `transact`, and also return the batch and a promise of its outcome; or that promise for any pending batch. |
 | `createUndoManager(doc, options?)` | Undo and redo for this writer's own changes; optional `captureTimeout` (default 500 ms), `maxSteps` (default 1000) and `paths`. |
+| `restoreSnapshot(doc, snapshot)` | Edits the document so that it reads as a snapshot, in one batch; see [Restore a snapshot](#restore-a-snapshot). |
 | `doc.state.body.observe(listener)` | Opt-in visible Text edits and format changes; returns an unsubscribe function. |
 | `format(index, count, key, value)`, `attributesAt(index)`, `toDelta(index?, count?)` on Text | Set or remove a mark on a range; read one element's marks; read the text, or `count` elements from `index`, as runs of equal marks. |
 | `insertEmbed(index, key, value)`, `setEmbed(index, value)`, `embedAt(index)` on Text | Insert one element that holds an object; give an embed a new value; read the embed at an index, or `undefined` for a character. |
@@ -456,6 +457,27 @@ A non-number option throws `TypeError`, and an out-of-range one `RangeError`. A 
 - `on("change", listener)` reports each change of the steps, for example to update buttons.
 - After `destroy()` the manager stops recording and holds no steps. `undo()` and `redo()` throw, and a second `destroy()` does nothing.
 
+### Restore a snapshot
+
+In the next release, `restoreSnapshot(doc, snapshot)` edits a `ClientDocument` so that its optimistic state reads as `snapshot`.
+
+- `snapshot` is what `server.snapshot()` returned, as an object or after a JSON round trip. It is decoded against `doc`'s schema; a snapshot of another schema throws `WireDecodeError`. An object that is not a `ClientDocument` throws `TypeError`.
+- The edits form one transaction, so one batch. Inside a transaction they join it. Where no state differs there are no operations and no batch.
+- It is an ordinary local batch: it is sent, `resolve` checks it, `transform` and `settled` report it, and an undo manager records it as one step, so `undo()` reverts the restore. It throws where any edit throws, for example while pending replay is blocked.
+- Only what differs is written, compared as JSON:
+
+| Collection | Written |
+| --- | --- |
+| Value | `value/set` of the snapshot's value |
+| Counter | an addition of the difference |
+| `counterMap()` | an addition of the difference for each key in either, an absent key counting as 0 |
+| Map | `map/delete` for each key the snapshot lacks, `map/set` for each key whose value differs |
+| List | Elements are matched by ID. One that the snapshot holds but that was deleted here is matched to a remaining element with an equal value that the snapshot does not hold, if any; the rest are inserted again with the snapshot's value and new IDs. Unmatched elements are deleted, matched ones with another value are `list/set`, and the longest run of matched elements already in the snapshot's order stays in place while each other one is moved after the element before it in the snapshot. |
+| Text | Elements are matched by ID, and matched elements are in the same order in both, because Text elements never move. Between two matched elements, the characters and embed kinds that read the same at both ends of the gap are kept; the rest of the gap is deleted, and the snapshot's elements are inserted with new IDs. Then `text/mark` runs set each mark that differs, `text/block` sets each paragraph attribute that differs, and `text/set` sets each embed value that differs. |
+
+- Kept elements keep their IDs, so cursors and anchors on them stay valid. Deleted elements cannot be brought back: their content returns with new IDs.
+- It reads the whole document and a client built from the snapshot: O(n log n) in the size of each List and O(n) in each Text, plus the edits.
+
 ### Ordered reconciliation and blocked pending
 
 #### Delivery order
@@ -684,9 +706,10 @@ Import from `"@articollab/sync"`. It uses Core's document and adapter interfaces
 | `createSyncHandler(schema, server, { authorize?, registered?, saveCheckpoint?, persist?, allowRejections?, maxBodySize?, heartbeatInterval?, maxEventStreams?, presence? })` | A `SyncHandler`: a Fetch API handler for `clients`, `batches`, `commits`, `events` and, when enabled, `rejections` and `presence`. |
 | `handler.accept(socket, request)` | Serves one WebSocket with the same server, queue and presence as the routes; returns a `SyncConnection`. |
 | `handler.notify()` | Pushes commits applied without the handler to open event streams and subscribed sockets. |
+| `handler.restore(snapshot)` | Restores the document to a snapshot as a new commit, saved and pushed; see [Versions and restore](sync.md#versions-and-restore). |
 | `handler.close()` | Ends event streams and sockets, answers later requests with 503 and resolves once accepted writes are saved. |
 | `createSyncHost(schema, { open, authorizeDocument?, authorize?, registered?, documentId?, idleTimeout?, maxDocuments?, onError?, … })` | A `SyncHost`: one handler for every document of a schema, each opened on first use and unloaded when idle; see [Sync host](#sync-host). It takes the handler's options except `saveCheckpoint` and `persist`. |
-| `host.accept(socket, request)`, `host.use(id, work)`, `host.documents`, `host.close()` | Serve a WebSocket for the document its URL names, run a server-side change, list the open documents, unload them all. |
+| `host.accept(socket, request)`, `host.use(id, work)`, `host.restore(id, snapshot)`, `host.documents`, `host.close()` | Serve a WebSocket for the document its URL names, run a server-side change, restore a document to a snapshot, list the open documents, unload them all. |
 | `SyncRequestError` | A sync request answered with an unexpected status, with `status` and `retryable`. Its `code` is `"watermark_ahead"` when the server reports that the requested watermark is newer than its current sequence, and `undefined` otherwise. The sync client retries HTTP 408, 429 and 5xx, as well as network failures during a pass. |
 | `openServer(schema, store, options?)`, `persistServer(server, store, options?)` | Restore a server from a `ServerStore` and keep the store up to date, or keep it up to date for a server you created; see [Server persistence](#server-persistence). |
 | `openFileServerStore(directory, { locks? })`, `openPostgresServerStore({ client \| pool, document, table?, leaseTtl? })` | Open a `ServerStore` in a directory, or in Postgres, after taking its lock or lease; one held elsewhere throws `CheckpointLockedError`. |
@@ -799,6 +822,7 @@ With `pool`, any connections:
 
 - `accept(socket, request)` returns a connection at once. Messages received before the document is open wait, up to 64; more close the socket with 1013. An unknown or refused document closes it with 1008, a failed open with 1011, and a full host with 1013.
 - `use(id, work)` holds the document open and runs `work(server)` in its write queue, then saves and pushes in the same turn, so an unload waits for both. It rejects for an unknown document, a full host, a closing host or a failed save.
+- `restore(id, snapshot)` runs `handler.restore(snapshot)`'s change through `use(id, …)`, and rejects as `use` does.
 - `documents` lists the IDs of open documents, as a frozen array.
 - `close()` unloads every document; later requests answer 503 and sockets close with 1001. Repeated calls share the same result.
 
@@ -856,6 +880,7 @@ With `pool`, any connections:
 - `authorize` receives the request and `{ action, clientId? }`; `false` answers 403.
 - `registered(request, { clientId })` runs for each new session after it is saved and before the registration is answered, outside the write queue. If it throws or rejects, the session is closed, the close is saved and the request is answered with 500 `{ error: "Client session could not be recorded" }`. See [Authenticate writers](sync.md#authenticate-writers).
 - `notify()` pushes commits made outside the handler; call it after saving them.
+- `restore(snapshot)`, in the next release, runs in the write queue. It reads `server.snapshot()`, and where [`restoreSnapshot`](#restore-a-snapshot) finds a difference, opens a writer session, has the server receive the edits as one batch through `resolve`, and closes the session. It saves with `persist` or `saveCheckpoint`, pushes the commit and resolves to `{ commit }`. Where nothing differs it opens no session, saves nothing and resolves to `undefined`. A snapshot of another schema rejects with `WireDecodeError` before the server changes. It rejects after `close()`, and a failed save rejects it and fails the handler as for a writer's batch.
 - `close()` ends event streams, closes sockets with 1001, drops presence states and answers later requests and socket messages with 503 or a 1001 close, including a request still waiting for `authorize` when it ran. It resolves once the writes and saves already queued have finished, and does not close `persist`; `notify()` does nothing afterwards. Repeated calls share the same result.
 - Responses use `Cache-Control: no-store`, and error messages are fixed.
 

@@ -142,11 +142,35 @@ const sync = await connectSync(Board, { transport: createHttpTransport({ url: "h
 - **Unloading.** A document with no request, event stream or socket for `idleTimeout` (60 seconds by default) is unloaded: the host closes its handler, then calls `close()`, which saves the rest and releases its lock. The next request opens it again.
 - **Capacity.** At most `maxDocuments` documents are loaded at once (1,000 by default), counting those still closing. At the limit, opening another waits for a closing one, or first unloads the least recently used idle one. When every document is in use, the host answers 503 with `Retry-After`.
 - **Failures.** When a document's storage fails, the host unloads it at once. The next request opens it again from its store, and writers resubmit what was not saved. Errors from `open`, from closing and from storage go to `onError(error, id)`.
-- **Server-side changes.** `await host.use(id, (server) => …)` runs a change in the document's write queue, then saves it and pushes it to writers.
+- **Server-side changes.** `await host.use(id, (server) => …)` runs a change in the document's write queue, then saves it and pushes it to writers. `host.restore(id, snapshot)` restores a [version](#versions-and-restore).
 
 `host.documents` lists the open documents. `host.close()` unloads them all.
 
 With Postgres, give every document's store the same [pool](#persist-the-server). A few connections then serve however many documents are open, and a host that stalls past its lease stops writing documents another host has taken over.
+
+## Versions and restore
+
+A version is a snapshot of the document: save what `server.snapshot()` returns, as JSON, wherever your application keeps its data. In the next release, `handler.restore(snapshot)` brings the document back to it:
+
+```ts
+// Save a version, for example when a user names one.
+await db.versions.insert({ document: "board-1", name, snapshot: JSON.stringify(server.snapshot()) });
+
+// Restore it later.
+const version = await db.versions.find(id);
+const restored = await handleSync.restore(JSON.parse(version.snapshot));
+// restored?.commit.serverSeq is the new commit; undefined means nothing differed.
+```
+
+With a host, call `host.restore(id, snapshot)` for a document.
+
+- **A new commit.** The restore does not rewrite history. It is one commit that changes only what differs, and every writer receives it as any other change. To undo a restore, save a version first and restore that one.
+- **Checked by `resolve`.** The server's policy checks the restore like any writer's batch, so a policy that drops or rewrites operations applies to it too.
+- **Concurrent edits merge.** It runs in the write queue. Edits that writers send meanwhile, or that an offline writer sends later, merge with it.
+- **Identity.** Text and List elements that both the document and the version hold keep their identity, so cursors and selections in unchanged text stay in place. Elements deleted since the version are inserted again as new elements.
+- **Same schema.** A snapshot of another schema rejects with `WireDecodeError`. Restore a version with the schema it was saved with.
+
+To restore from a client instead, call [`restoreSnapshot(doc, snapshot)`](reference.md#restore-a-snapshot): it makes the same edits as one batch of that writer. The [rich text example](https://github.com/EastSun5566/articollab/blob/main/examples/README.md#save-and-restore-versions) saves, previews and restores versions.
 
 ## Authenticate writers
 
