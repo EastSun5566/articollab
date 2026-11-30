@@ -4,9 +4,9 @@ import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemir
 import { bindingOf, isComposing, remoteRanges, type RemoteSelection, type RemoteSelectionStatus } from "./sync.ts";
 
 export interface RemoteSelectionsOptions {
-  /** The class of a selected range. Default `"articollab-remote-selection"`. */
+  /** The class of a selected range. Default `"articollab-selection"`. */
   readonly selectionClass?: string;
-  /** Draws the caret at a selection's end; by default a `<span class="articollab-remote-caret">` with `data-label`. */
+  /** Draws the caret at a selection's end; by default a `<span class="articollab-caret">` with `data-label`. */
   readonly caret?: (label: string) => HTMLElement;
 }
 
@@ -25,7 +25,7 @@ class Caret extends WidgetType {
   override toDOM(): HTMLElement {
     if (this.draw !== undefined) return this.draw(this.label);
     const caret = document.createElement("span");
-    caret.className = "articollab-remote-caret";
+    caret.className = "articollab-caret";
     caret.setAttribute("aria-hidden", "true");
     caret.dataset.label = this.label;
     return caret;
@@ -40,7 +40,7 @@ class Caret extends WidgetType {
  * composes it draws none; they come back when the composition ends.
  */
 export function remoteSelections(options: RemoteSelectionsOptions = {}): Extension {
-  const selectionClass = options.selectionClass ?? "articollab-remote-selection";
+  const selectionClass = options.selectionClass ?? "articollab-selection";
   return [
     remoteRanges,
     EditorView.decorations.of((view): DecorationSet => {

@@ -403,8 +403,8 @@ describe("CodeMirror remote selections", () => {
     const selection = { from: peer.state.body.cursorAt(8, "right"), to: peer.state.body.cursorAt(13) };
     assert.deepEqual(setRemoteSelections(e.view, [{ label: "P", selection }]), [{ label: "P", resolved: true }]);
     const drawn = () => {
-      const marked = e.view.contentDOM.querySelector(".articollab-remote-selection");
-      const caret = e.view.contentDOM.querySelector(".articollab-remote-caret");
+      const marked = e.view.contentDOM.querySelector(".articollab-selection");
+      const caret = e.view.contentDOM.querySelector(".articollab-caret");
       return { text: marked?.textContent ?? "", caret: caret?.getAttribute("data-label") };
     };
     assert.deepEqual(drawn(), { text: "world", caret: "P" });
@@ -433,17 +433,17 @@ describe("CodeMirror remote selections", () => {
     peer.state.body.insert(1, "XY");
     const caret = peer.state.body.cursorAt(3);
     assert.deepEqual(setRemoteSelections(e.view, [{ label: "P", selection: { from: caret, to: caret } }]), [{ label: "P", resolved: false }]);
-    assert.equal(e.view.contentDOM.querySelector(".articollab-remote-caret"), null);
+    assert.equal(e.view.contentDOM.querySelector(".articollab-caret"), null);
     deliver();
     await settle();
     assert.equal(e.view.state.doc.toString(), "aXYb");
-    assert.notEqual(e.view.contentDOM.querySelector(".articollab-remote-caret"), null);
+    assert.notEqual(e.view.contentDOM.querySelector(".articollab-caret"), null);
     e.compose.start();
     e.compose.type({ changes: { from: 0, insert: "ㄏ" } });
-    assert.equal(e.view.contentDOM.querySelector(".articollab-remote-caret"), null);
+    assert.equal(e.view.contentDOM.querySelector(".articollab-caret"), null);
     await e.compose.end();
     await settle();
-    assert.notEqual(e.view.contentDOM.querySelector(".articollab-remote-caret"), null);
+    assert.notEqual(e.view.contentDOM.querySelector(".articollab-caret"), null);
   });
 
   it("needs both extensions", (t) => {
