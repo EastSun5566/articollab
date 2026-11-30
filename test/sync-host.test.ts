@@ -229,6 +229,28 @@ describe("createSyncHost", () => {
     assert.equal(host.close(), host.close());
   });
 
+  it("restores a document to a snapshot as a new commit, saved and then pushed", async (t) => {
+    const { host, stores, get, write, items } = setup(t, { known: ["doc", "other"] });
+    await write("doc", "first");
+    const version = await host.use("doc", (server) => server.snapshot());
+    await write("doc", "second");
+    await write("other", "elsewhere");
+    const stream = await get("doc/events?since=2");
+    const reader = stream.body!.getReader();
+    const restored = await host.restore("doc", version);
+    assert.equal(restored?.commit.serverSeq, 3);
+    assert.deepEqual(restored.commit.operations.map((operation) => operation.type), ["list/delete"]);
+    const decoder = new TextDecoder();
+    let text = "";
+    while (!text.includes('"serverSeq":3')) text += decoder.decode((await reader.read()).value);
+    await reader.cancel();
+    assert.ok(stores.saved.get("doc")!.entries.length > 0, "saved before it was pushed");
+    assert.deepEqual(await items("doc"), ["first"]);
+    assert.deepEqual(await items("other"), ["elsewhere"], "other documents are untouched");
+    assert.equal(await host.restore("doc", version), undefined, "nothing differs now");
+    await assert.rejects(host.restore("missing", version), /Unknown document: missing/);
+  });
+
   it("serves documents from one Postgres pool, and stops writing a document another host took over", async (t) => {
     const database = new PGlite();
     t.after(() => database.close());

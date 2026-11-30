@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 
 import {
-  createClient, createServer, decodeServerCommit, decodeSnapshot, defineDocument, list, value, type ServerCheckpoint,
+  createClient, createServer, decodeServerCommit, decodeSnapshot, defineDocument, list, value, WireDecodeError,
+  type ServerCheckpoint,
 } from "@articollab/core";
 import {
   connectSync, createHttpTransport, createSyncHandler, SyncRequestError,
@@ -249,6 +250,55 @@ describe("createSyncHandler", () => {
     const result = await runSyncAdapterDemo();
     assert.deepEqual([...result.items].sort(), ["Pushed to A", "Written by A", "Written by B"]);
     assert.equal(result.serverSeq, 3);
+  });
+
+  it("restores a snapshot as a new commit, saved and then pushed", async () => {
+    const saves: number[] = [];
+    const h = setup({ saveCheckpoint(checkpoint) { saves.push(checkpoint.snapshot.serverSeq); } });
+    const writer = h.server.openClient();
+    h.server.receive(insert(writer, "kept"));
+    // Kept as JSON, as an application stores versions.
+    const version: unknown = JSON.parse(JSON.stringify(h.server.snapshot()));
+    h.server.receive({ clientId: writer, seq: 2, operations: [
+      { type: "list/insert", path: "items", before: null, id: { bunchId: JSON.stringify([writer, "items", 2]), counter: 0 }, value: "later" },
+      { type: "value/set", path: "count", value: 5 },
+    ] });
+    const stream = await h.get("events?since=2");
+    const pushed: ServerSentEvent[] = [];
+    void readServerSentEvents(stream.body!, (event) => { pushed.push(event); }).catch(() => {});
+    const restored = await h.handle.restore(version);
+    assert.ok(restored !== undefined);
+    assert.equal(restored.commit.serverSeq, 3);
+    assert.deepEqual(restored.commit.operations.map((operation) => operation.type).toSorted(), ["list/delete", "value/set"]);
+    assert.deepEqual(saves, [3], "saved once, before it is pushed");
+    assert.deepEqual(h.server.snapshot().data.items.values, ["kept"]);
+    assert.equal(h.server.snapshot().data.count, 0);
+    await until(() => pushed.some((event) => event.data.includes('"serverSeq":3')), "the pushed restore");
+    // Nothing differs now: no commit and no save.
+    assert.equal(await h.handle.restore(version), undefined);
+    assert.deepEqual(saves, [3]);
+    // A snapshot of another schema is refused before the server is touched.
+    await assert.rejects(h.handle.restore(createServer(defineDocument({ other: value(1) })).snapshot()), WireDecodeError);
+    assert.equal(h.server.snapshot().serverSeq, 3);
+    await h.handle.close();
+    await assert.rejects(h.handle.restore(version), /closing/);
+  });
+
+  it("restores through resolve, like any writer's batch", async () => {
+    // A policy that never deletes items.
+    const server = createServer(Board, { resolve: ({ batch: received }) =>
+      received.operations.filter((operation) => operation.type !== "list/delete") });
+    const handle = createSyncHandler(Board, server);
+    const version = server.snapshot();
+    const writer = server.openClient();
+    server.receive({ clientId: writer, seq: 1, operations: [
+      { type: "list/insert", path: "items", before: null, id: { bunchId: JSON.stringify([writer, "items", 1]), counter: 0 }, value: "stays" },
+      { type: "value/set", path: "count", value: 5 },
+    ] });
+    const restored = await handle.restore(version);
+    assert.deepEqual(restored?.commit.operations.map((operation) => operation.type), ["value/set"]);
+    assert.deepEqual(server.snapshot().data.items.values, ["stays"]);
+    assert.equal(server.snapshot().data.count, 0);
   });
 });
 
@@ -582,7 +632,7 @@ describe("createSyncHandler close() and activity", () => {
     assert.equal(failures, 1);
     await assert.rejects(internals.apply(() => 7), /Checkpoint storage failed/, "a failed handler takes no more changes");
     const imitation = Object.assign(async () => new Response(), {
-      accept: () => ({ message() {}, close() {} }), notify: async () => {}, close: async () => {},
+      accept: () => ({ message() {}, close() {} }), notify: async () => {}, restore: async () => undefined, close: async () => {},
     });
     assert.throws(() => handlerInternals(imitation), /Not a sync handler/);
   });

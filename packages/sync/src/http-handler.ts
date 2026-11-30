@@ -8,6 +8,7 @@ import {
   type ServerDocument,
   type PayloadSchema,
   type JsonValue,
+  type ServerCommit,
 } from "@articollab/core";
 import {
   isJsonObject,
@@ -20,6 +21,7 @@ import {
   checkPayload,
 } from "@articollab/core/adapter";
 import { WATERMARK_AHEAD, WATERMARK_AHEAD_MESSAGE } from "./errors.ts";
+import { restoreServer } from "./restore.ts";
 import {
   acceptSocket,
   failure,
@@ -94,6 +96,13 @@ export interface SyncHandler {
    * otherwise call it after they are saved.
    */
   notify(): Promise<void>;
+  /**
+   * Restores the document to `snapshot`, a value `server.snapshot()` returned, as a new commit: the
+   * server's `resolve` checks it, and it is saved and pushed like any writer's batch. It runs in the
+   * write queue. Resolves to the commit, or `undefined` when the document already reads as
+   * `snapshot`. Rejects with `WireDecodeError` for a snapshot of another schema.
+   */
+  restore(snapshot: unknown): Promise<{ readonly commit: ServerCommit } | undefined>;
   /**
    * Stops serving: ends event streams, closes sockets with 1001, drops presence states, and answers
    * later requests with 503. Resolves once the writes and saves already accepted have finished. It
@@ -518,6 +527,18 @@ export function createSyncHandler<S extends SchemaShape>(
     return toResponse(await core.write(route === "rejections" ? "reject" : "submit", input, allowed));
   }
 
+  /** Runs `work` in the write queue, then saves and pushes its changes in the same turn. */
+  function apply<T>(work: () => Promise<T> | T): Promise<T> {
+    return serialize(async () => {
+      if (closing !== undefined) throw new Error(CLOSED);
+      if (failed) throw new Error(STORAGE_FAILED);
+      const result = await work();
+      if (options.persist !== undefined && !(await saved())) throw new Error("Checkpoint could not be saved");
+      broadcast();
+      return result;
+    });
+  }
+
   const handler = async (request: Request): Promise<Response> => {
     requests++;
     activity();
@@ -535,6 +556,16 @@ export function createSyncHandler<S extends SchemaShape>(
       if (!failed) { broadcast(); return; }
       for (const subscriber of [...subscribers]) subscriber.close();
     }),
+    restore: (snapshot: unknown) => serialize(async () => {
+      if (closing !== undefined) throw new Error(CLOSED);
+      if (failed) throw new Error(STORAGE_FAILED);
+      const result = restoreServer(schema, server, snapshot);
+      if (result === undefined) return undefined;
+      // Saved with persist or saveCheckpoint, as a writer's batch is, before anyone sees it.
+      if (!(await saved())) throw new Error("Checkpoint could not be saved");
+      broadcast();
+      return result;
+    }),
     close() {
       if (closing !== undefined) return closing;
       // Refuse new work at once; let the writes already in the queue finish and save.
@@ -546,17 +577,6 @@ export function createSyncHandler<S extends SchemaShape>(
       return closing;
     },
   });
-  internals.set(made, {
-    watch(next) { hooks = next; },
-    busy,
-    apply: (work) => serialize(async () => {
-      if (closing !== undefined) throw new Error(CLOSED);
-      if (failed) throw new Error(STORAGE_FAILED);
-      const result = await work();
-      if (options.persist !== undefined && !(await saved())) throw new Error("Checkpoint could not be saved");
-      broadcast();
-      return result;
-    }),
-  });
+  internals.set(made, { watch(next) { hooks = next; }, busy, apply });
   return made;
 }
