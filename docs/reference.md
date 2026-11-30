@@ -550,7 +550,7 @@ An operation that is well formed but cannot apply to the current state is a coll
 
 - For a new batch, `server.receive()` checks canonical insertion namespaces on its owned frozen batch before running the resolver.
 - A failure throws `TypeError` without advancing state, sequences, retry metadata or history; it is not an acknowledgement.
-- The server checks against `batch.clientId`, which must name an open session, but does not authenticate the caller. Your application must verify which writer the caller is.
+- The server checks against `batch.clientId`, which must name an open session, but does not authenticate the caller. Your application must verify which writer the caller is; the sync handler's `registered` and `authorize` do this, as in [Authenticate writers](sync.md#authenticate-writers).
 - `allowCustomClientNamespaces?: boolean` defaults to `false`; a non-boolean throws `TypeError` at construction.
   - Set it to `true` only when your application supplies its own namespace policy.
   - It skips namespace checks only, not session, sequence, retry-payload or state validation.
@@ -679,11 +679,11 @@ Import from `"@articollab/sync"`. It uses Core's document and adapter interfaces
 | `client.restartFromSnapshot()`, `client.on("status" \| "push", listener)`, `client.close()` | Recover from a gap without pending work, observe status or push-channel changes, stop polling, retries and push and close the store and transport. |
 | `createHttpTransport({ url, fetch?, headers? })` | A `SyncTransport` for the handler's routes under `url`. |
 | `createWebSocketTransport({ url, WebSocket? })` | A `SyncTransport` over one socket to `url`, served by `handler.accept`. |
-| `createSyncHandler(schema, server, { authorize?, saveCheckpoint?, persist?, allowRejections?, maxBodySize?, heartbeatInterval?, maxEventStreams?, presence? })` | A `SyncHandler`: a Fetch API handler for `clients`, `batches`, `commits`, `events` and, when enabled, `rejections` and `presence`. |
+| `createSyncHandler(schema, server, { authorize?, registered?, saveCheckpoint?, persist?, allowRejections?, maxBodySize?, heartbeatInterval?, maxEventStreams?, presence? })` | A `SyncHandler`: a Fetch API handler for `clients`, `batches`, `commits`, `events` and, when enabled, `rejections` and `presence`. |
 | `handler.accept(socket, request)` | Serves one WebSocket with the same server, queue and presence as the routes; returns a `SyncConnection`. |
 | `handler.notify()` | Pushes commits applied without the handler to open event streams and subscribed sockets. |
 | `handler.close()` | Ends event streams and sockets, answers later requests with 503 and resolves once accepted writes are saved. |
-| `createSyncHost(schema, { open, authorizeDocument?, authorize?, documentId?, idleTimeout?, maxDocuments?, onError?, … })` | A `SyncHost`: one handler for every document of a schema, each opened on first use and unloaded when idle; see [Sync host](#sync-host). It takes the handler's options except `saveCheckpoint` and `persist`. |
+| `createSyncHost(schema, { open, authorizeDocument?, authorize?, registered?, documentId?, idleTimeout?, maxDocuments?, onError?, … })` | A `SyncHost`: one handler for every document of a schema, each opened on first use and unloaded when idle; see [Sync host](#sync-host). It takes the handler's options except `saveCheckpoint` and `persist`. |
 | `host.accept(socket, request)`, `host.use(id, work)`, `host.documents`, `host.close()` | Serve a WebSocket for the document its URL names, run a server-side change, list the open documents, unload them all. |
 | `SyncRequestError` | A sync request answered with an unexpected status, with `status` and `retryable`. Its `code` is `"watermark_ahead"` when the server reports that the requested watermark is newer than its current sequence, and `undefined` otherwise. The sync client retries HTTP 408, 429 and 5xx, as well as network failures during a pass. |
 | `openServer(schema, store, options?)`, `persistServer(server, store, options?)` | Restore a server from a `ServerStore` and keep the store up to date, or keep it up to date for a server you created; see [Server persistence](#server-persistence). |
@@ -782,7 +782,7 @@ With `pool`, any connections:
 #### Routing and authorization
 
 - The document ID comes from `documentId(request)`; by default it is the URL path segment before the last one, percent-decoded, when it matches `^[A-Za-z0-9._~-]{1,200}$`. No ID answers 404 `{ error: "Unknown document" }`.
-- `authorizeDocument(request, id)` runs before the document is opened or used; `false` answers 403. Then the request goes to the document's handler, whose `authorize` receives `{ document, action, clientId? }`.
+- `authorizeDocument(request, id)` runs before the document is opened or used; `false` answers 403. Then the request goes to the document's handler, whose `authorize` receives `{ document, action, clientId? }` and whose `registered` receives `{ document, clientId }`.
 - `open(id)` returning `undefined` answers 404. A rejected `open` answers 503 with `Retry-After: 1`, goes to `onError`, and the next request tries again.
 
 #### Lifecycle
@@ -852,6 +852,7 @@ With `pool`, any connections:
 - Catch-up and event streams read commits only between queued writes and their saves, so no commit is served or pushed before it is saved.
 - Catch-up and subscription requests with malformed watermarks return 400. A valid watermark ahead of the server returns 409 with `{ error, code: "watermark_ahead" }` over HTTP and WebSocket. The client enters `"failed"` and keeps pending work. See [how to diagnose this](sync.md#status-and-failures).
 - `authorize` receives the request and `{ action, clientId? }`; `false` answers 403.
+- `registered(request, { clientId })` runs for each new session after it is saved and before the registration is answered, outside the write queue. If it throws or rejects, the session is closed, the close is saved and the request is answered with 500 `{ error: "Client session could not be recorded" }`. See [Authenticate writers](sync.md#authenticate-writers).
 - `notify()` pushes commits made outside the handler; call it after saving them.
 - `close()` ends event streams, closes sockets with 1001, drops presence states and answers later requests and socket messages with 503 or a 1001 close, including a request still waiting for `authorize` when it ran. It resolves once the writes and saves already queued have finished, and does not close `persist`; `notify()` does nothing afterwards. Repeated calls share the same result.
 - Responses use `Cache-Control: no-store`, and error messages are fixed.

@@ -57,6 +57,12 @@ export interface SyncHandlerOptions<S extends SchemaShape> {
     request: Request,
     context: { readonly action: SyncAction; readonly clientId?: string }
   ) => boolean | Promise<boolean>;
+  /**
+   * Called with each new writer session's ID, after it is saved and before the request that opened
+   * it is answered: record which caller owns it, so `authorize` can check later requests that name
+   * it. If it throws or rejects, the session is closed and the request is answered with 500.
+   */
+  readonly registered?: (request: Request, context: { readonly clientId: string }) => void | Promise<void>;
   /** Enables `POST rejections`, which cancels pending work. Default false. */
   readonly allowRejections?: boolean;
   /** Maximum request body or socket message size in bytes. Default 1 MiB. */
@@ -312,15 +318,33 @@ export function createSyncHandler<S extends SchemaShape>(
       return async (action, clientId) => authorize === undefined ||
         await authorize(request, clientId === undefined ? { action } : { action, clientId });
     },
-    async register(allowed) {
+    async register(allowed, request) {
       if (!(await allowed("register"))) return failure(403, "Forbidden");
-      return admit(async () => {
+      let opened: string | undefined;
+      const reply = await admit(async () => {
         if (failed) return failure(503, STORAGE_FAILED);
         let clientId: string;
         try { clientId = server.openClient(); } catch { return failure(409, "Client session could not be opened"); }
         if (!(await saved())) return failure(500, "Checkpoint could not be saved");
+        opened = clientId;
         return { status: 201, body: { clientId, snapshot: server.snapshot() } };
       });
+      const { registered } = options;
+      if (opened === undefined || registered === undefined) return reply;
+      const clientId = opened;
+      // Outside the queue: recording the owner must not hold up other writers.
+      try { await registered(request, { clientId }); return reply; }
+      catch {
+        // Nobody may use a session whose owner was not recorded.
+        return admit(async () => {
+          if (failed) return failure(503, STORAGE_FAILED);
+          if (hasOpenClient(server, clientId)) {
+            server.closeClient(clientId);
+            if (!(await saved())) return failure(500, "Checkpoint could not be saved");
+          }
+          return failure(500, "Client session could not be recorded");
+        });
+      }
     },
     async write(kind, input, allowed) {
       let batch: ClientBatch<DocumentOperation<S>>;
@@ -489,7 +513,7 @@ export function createSyncHandler<S extends SchemaShape>(
       if (!isJsonObject(input) || Object.keys(input).length !== 0) {
         return error(400, "Expected an empty registration object");
       }
-      return toResponse(await core.register(allowed));
+      return toResponse(await core.register(allowed, request));
     }
     return toResponse(await core.write(route === "rejections" ? "reject" : "submit", input, allowed));
   }

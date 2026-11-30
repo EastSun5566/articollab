@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { connect } from "node:net";
 import { describe, it, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import { Window } from "happy-dom";
 import { act } from "react";
 import { mountTodos } from "../page.js";
 import { startTodoServer } from "../server.ts";
+import { createSessions } from "../auth.ts";
 
 // A DOM for react-dom, and the flag that lets act() flush updates.
 const window = new Window();
@@ -28,6 +30,9 @@ function click(element: Element | null | undefined) {
   assert.ok(element instanceof dom.HTMLElement);
   act(() => { element.click(); });
 }
+
+/** A batch that renames the list. */
+const rename = (clientId: string, seq = 1) => ({ clientId, seq, operations: [{ type: "value/set", path: "title", value: `Title ${seq}` }] });
 
 /** Waits for `condition`, letting React and the network run in between. */
 async function until(condition: () => boolean, what: string, timeout = 5000): Promise<void> {
@@ -80,7 +85,7 @@ describe("React todo example", { timeout: 30_000 }, () => {
       assert.equal(asset.headers.get("Content-Type"), "text/javascript; charset=utf-8");
       await asset.text();
     }
-    for (const route of ["/server.ts", "/react-todo/server.ts", "/package.json"]) {
+    for (const route of ["/server.ts", "/react-todo/server.ts", "/react-todo/auth.ts", "/package.json"]) {
       const asset = await fetch(host.url + route);
       assert.equal(asset.status, 404, route);
       await asset.text();
@@ -108,7 +113,7 @@ describe("React todo example", { timeout: 30_000 }, () => {
     // A edits Eggs: B shows who is editing it.
     const eggs = p.pane(0).querySelectorAll(".item .title")[1];
     act(() => { eggs?.dispatchEvent(new dom.FocusEvent("focusin", { bubbles: true })); });
-    await until(() => p.pane(1).querySelector(".editing")?.textContent === "Writer A editing", "B to see A editing");
+    await until(() => p.pane(1).querySelector(".editing")?.textContent === "Writer A (Ana) editing", "B to see A editing");
     act(() => { eggs?.dispatchEvent(new dom.FocusEvent("focusout", { bubbles: true })); });
     await until(() => p.pane(1).querySelector(".editing") === null, "the marker to go");
   });
@@ -154,6 +159,93 @@ describe("React todo example", { timeout: 30_000 }, () => {
     const again = await page(t, { existing: host });
     await until(() => again.titles(0).join() === "Milk", "Milk to come back");
     assert.equal((await fetch(host.url + "/sync/not%20a%20list/commits?since=0")).status, 404);
+  });
+
+  it("refuses requests without a session, edits from read-only users and writer IDs another user opened", async (t) => {
+    const host = await startTodoServer();
+    t.after(() => host.close());
+    const login = async (user: string) => {
+      const response = await fetch(host.url + "/login", { method: "POST", body: JSON.stringify({ user }) });
+      return { status: response.status, token: response.ok ? ((await response.json()) as { token: string }).token : "" }; // oxlint-disable-line typescript/no-unsafe-type-assertion -- The example's own reply.
+    };
+    const post = (list: string, route: string, body: unknown, token?: string) =>
+      fetch(`${host.url}/sync/${list}/${route}`, {
+        method: "POST", body: JSON.stringify(body),
+        headers: { "Content-Type": "application/json", ...(token === undefined ? {} : { Authorization: `Bearer ${token}` }) },
+      });
+    const register = async (list: string, token: string) => {
+      const response = await post(list, "clients", {}, token);
+      assert.equal(response.status, 201);
+      return ((await response.json()) as { clientId: string }).clientId; // oxlint-disable-line typescript/no-unsafe-type-assertion -- The handler's registration reply.
+    };
+
+    assert.equal((await login("eve")).status, 400);
+    const ana = (await login("ana")).token, ben = (await login("ben")).token, cy = (await login("cy")).token;
+    assert.equal((await post("groceries", "clients", {})).status, 403, "no session");
+    assert.equal((await post("groceries", "clients", {}, ana.slice(0, -2) + "xx")).status, 403, "a forged signature");
+
+    const anaWriter = await register("groceries", ana);
+    assert.equal((await post("groceries", "batches", rename(anaWriter), ben)).status, 403, "Ben using Ana's writer");
+    assert.equal((await post("groceries", "presence", { clientId: anaWriter, state: { editing: null } }, ben)).status, 403);
+    assert.equal((await post("groceries", "batches", rename(anaWriter), ana)).status, 204);
+
+    // Cy can follow the list but not change it.
+    const cyWriter = await register("groceries", cy);
+    assert.equal((await post("groceries", "batches", rename(cyWriter), cy)).status, 403);
+    assert.equal((await fetch(`${host.url}/sync/groceries/commits?since=0`, { headers: { Authorization: `Bearer ${cy}` } })).status, 200);
+
+    // A private list is for its owner only, and stays out of /lists.
+    await register("private-ana-notes", ana);
+    assert.equal((await post("private-ana-notes", "clients", {}, ben)).status, 403);
+    assert.deepEqual((await (await fetch(host.url + "/lists")).json() as { loaded: string[] }).loaded, ["groceries"]); // oxlint-disable-line typescript/no-unsafe-type-assertion -- The example's own reply.
+  });
+
+  it("keeps serving after a sign-in request is cut off mid-body", async (t) => {
+    const host = await startTodoServer();
+    t.after(() => host.close());
+    const { port } = new URL(host.url);
+    const socket = connect(Number(port), "127.0.0.1");
+    await new Promise((resolve) => socket.once("connect", resolve));
+    socket.write("POST /login HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"us");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    socket.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const response = await fetch(host.url + "/login", { method: "POST", body: JSON.stringify({ user: "ana" }) });
+    assert.equal(response.status, 200);
+    await response.text();
+  });
+
+  it("keeps who opened each writer across a restart", async (t) => {
+    const sessions = createSessions();
+    const first = await startTodoServer({ sessions });
+    const token = sessions.issue("ana");
+    const post = (url: string, route: string, body: unknown) => fetch(`${url}/sync/groceries/${route}`, {
+      method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    });
+    const { clientId } = await (await post(first.url, "clients", {})).json() as { clientId: string }; // oxlint-disable-line typescript/no-unsafe-type-assertion -- The handler's registration reply.
+    await first.close();
+    const second = await startTodoServer({ sessions, directory: first.directory });
+    t.after(() => second.close());
+    const response = await post(second.url, "batches", { clientId, seq: 1, operations: [{ type: "value/set", path: "title", value: "Shop" }] });
+    assert.equal(response.status, 204);
+  });
+
+  it("shows a read-only writer and keeps it in step", async (t) => {
+    const host = await startTodoServer();
+    const root = document.createElement("div");
+    document.body.append(root);
+    const mounted = await act(() => mountTodos(root, host.url, "groceries", ["ana", "cy"]));
+    t.after(async () => { act(() => { mounted.destroy(); }); root.remove(); await host.close(); });
+    const [a, b] = [...root.querySelectorAll(".writer")];
+    assert.ok(a !== undefined && b !== undefined);
+    assert.equal(b.querySelector(".user")?.textContent, "Cy");
+    assert.equal(b.querySelector(".read-only")?.textContent, " Read only");
+    assert.equal(a.querySelector(".read-only"), null);
+    const add = [...b.querySelectorAll("button")].find((button) => button.textContent === "Add");
+    assert.ok(add instanceof dom.HTMLElement && add.hasAttribute("disabled"));
+    type(a.querySelector(".add input"), "Milk");
+    act(() => { a.querySelector(".add")?.dispatchEvent(new dom.Event("submit", { bubbles: true, cancelable: true })); });
+    await until(() => [...b.querySelectorAll<HTMLInputElement>(".item .title")].map((input) => input.value).join() === "Milk", "Cy to see Milk");
   });
 
   it("imports without DOM, fetch or listening side effects", async () => {

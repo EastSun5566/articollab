@@ -59,7 +59,8 @@ export interface SyncCore {
   readonly unavailable: { readonly code: number; readonly reason: string } | undefined;
   /** Binds `authorize` to a request. */
   allow(request: Request): Allow;
-  register(allow: Allow): Promise<Reply>;
+  /** Opens a writer session for `request`, then records it with `registered`. */
+  register(allow: Allow, request: Request): Promise<Reply>;
   write(kind: "submit" | "reject", input: unknown, allow: Allow): Promise<Reply>;
   catchUp(watermark: number, allow: Allow): Promise<Reply>;
   publish(clientId: string, state: unknown, allow: Allow, owner?: object): Promise<Reply>;
@@ -137,7 +138,7 @@ export function acceptSocket(core: SyncCore, socket: SyncSocket, request: Reques
     const size = Object.keys(input).length;
     switch (input.type) {
       case "register":
-        return size === 2 ? core.register(allowed) : failure(400, "Expected { id, type }");
+        return size === 2 ? core.register(allowed, request) : failure(400, "Expected { id, type }");
       case "submit":
       case "reject":
         if (input.type === "reject" && !core.rejections) return failure(404, "Unknown message type");
