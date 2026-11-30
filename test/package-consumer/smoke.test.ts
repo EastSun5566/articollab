@@ -11,7 +11,7 @@ import { promisify } from "node:util";
 const execute = promisify(execFile);
 const require = createRequire(import.meta.url);
 const root = fileURLToPath(new URL("../../", import.meta.url));
-const packages = ["core", "sync", "react", "prosemirror", "tiptap"] as const;
+const packages = ["core", "sync", "react", "prosemirror", "tiptap", "codemirror"] as const;
 type Package = typeof packages[number];
 const env = { ...process.env };
 delete env.NODE_PATH;
@@ -556,6 +556,8 @@ import { createSyncHost, type HostedDocument, type SyncHost, type SyncHostOption
 import { useCollection, useTextDelta, useUndoState, type UndoState } from "@articollab/react";
 import { textSync, type CursorSelection, type TextMapping, type TextPath as EditorTextPath } from "@articollab/prosemirror";
 import { ArticollabText, starterKitMapping, type ArticollabTextOptions } from "@articollab/tiptap";
+import { textSync as codeMirrorSync, textFormatting, type TextFormatting, type TextSyncOptions as CodeMirrorSyncOptions } from "@articollab/codemirror";
+import type { Extension } from "@codemirror/state";
 import type { Editor } from "@tiptap/core";
 type CollectionItems = Expect<Equal<ReturnType<typeof useCollection<Shape, "items">>, readonly string[]>>;
 type CollectionCount = Expect<Equal<ReturnType<typeof useCollection<Shape, "count">>, number>>;
@@ -576,6 +578,9 @@ type IdbSlot = Expect<Equal<Pick<IndexedDbCheckpointStore, "slot" | "key">, { re
 type IdbIsStore = Expect<IndexedDbCheckpointStore extends CheckpointStore ? true : false>;
 type OpenedFile = Expect<Equal<Awaited<ReturnType<typeof openFileStore>>, CheckpointStore>>;
 type FileLocks = Expect<Equal<keyof FileStoreOptions, "locks" | "fs">>;
+type CodeMirrorExtension = Expect<Equal<ReturnType<typeof codeMirrorSync<Shape>>, Extension>>;
+type CodeMirrorFormatting = Expect<Equal<ReturnType<typeof textFormatting>, TextFormatting>>;
+type CodeMirrorOptions = Expect<Equal<keyof CodeMirrorSyncOptions, "history" | "canEdit" | "onError" | "onUnsentComposition" | "decorate">>;
 type NodeListener = Expect<Equal<ReturnType<typeof toNodeListener>, (incoming: IncomingMessage, outgoing: ServerResponse) => void>>;
 type NodeRequest = Expect<Equal<ReturnType<typeof toFetchRequest>, Request>>;
 type NodeRequestOptions = Expect<Equal<keyof FetchRequestOptions, "signal">>;
@@ -933,7 +938,10 @@ import { Window } from "happy-dom";
 import { createClient, createServer, createUndoManager, defineDocument, text } from "@articollab/core";
 
 const window = new Window();
-Object.assign(globalThis, { window, document: window.document, KeyboardEvent: window.KeyboardEvent });
+Object.assign(globalThis, {
+  window, document: window.document, KeyboardEvent: window.KeyboardEvent, MutationObserver: window.MutationObserver,
+  requestAnimationFrame: (callback) => setTimeout(() => callback(Date.now()), 0), cancelAnimationFrame: clearTimeout,
+});
 const { Editor, getSchema } = await import("@tiptap/core");
 const { StarterKit } = await import("@tiptap/starter-kit");
 const { EditorState } = await import("prosemirror-state");
@@ -941,12 +949,15 @@ const { EditorView } = await import("prosemirror-view");
 const { textSync, textToDoc } = await import("@articollab/prosemirror");
 const tiptap = await import("@articollab/tiptap");
 assert.equal(tiptap.textToDoc, textToDoc, "Tiptap reuses the installed ProseMirror package");
+const codemirror = await import("@articollab/codemirror");
+const { EditorView: CodeMirrorView } = await import("@codemirror/view");
 const Board = defineDocument({ body: text({ marks: { bold: { expand: "after" } }, blocks: { code: {} } }) });
 const server = createServer(Board);
 const outgoing = [];
 const writer = () => createClient(Board, { clientId: server.openClient(), onBatch: (batch) => outgoing.push(batch) });
 const left = writer();
 const right = writer();
+const plain = writer();
 const history = createUndoManager(left, { captureTimeout: 0 });
 const kit = StarterKit.configure({ undoRedo: false, trailingNode: false });
 const schema = getSchema([kit]);
@@ -954,14 +965,17 @@ const editor = new Editor({ extensions: [kit, tiptap.ArticollabText.configure({ 
 const view = new EditorView(window.document.createElement("div"), {
   state: EditorState.create({ schema, plugins: [textSync(right, "body", { mapping: tiptap.starterKitMapping })] }),
 });
+const code = new CodeMirrorView({ doc: "", parent: window.document.createElement("div"), extensions: [codemirror.textSync(plain, "body")] });
 function sync() {
   for (const batch of outgoing.splice(0)) {
     const { commit } = server.receive(batch);
     left.receive(commit);
     right.receive(commit);
+    plain.receive(commit);
   }
   assert.equal(outgoing.length, 0, "a delivered change does not produce a second batch");
   assert.deepEqual(editor.getJSON(), view.state.doc.toJSON());
+  assert.equal(code.state.doc.toString(), plain.state.body.toString());
 }
 try {
   editor.commands.insertContent("Bold");
@@ -985,7 +999,12 @@ try {
   assert.equal(editor.commands.undo(), true);
   sync();
   assert.equal(right.state.body.toString(), "Bold\nnext!");
+  code.dispatch({ changes: { from: code.state.doc.length, insert: " 😀" } });
+  sync();
+  assert.equal(left.state.body.toString(), "Bold\nnext! 😀");
+  assert.deepEqual(codemirror.textFormatting(code.state).marks, [{ from: 0, to: 5, attributes: { bold: true } }]);
 } finally {
+  code.destroy();
   view.destroy();
   editor.destroy();
   history.destroy();
@@ -1097,7 +1116,8 @@ describe("installed package consumer", { timeout: 180_000 }, () => {
     }
     // Editor dependencies expose their entrypoints, but not their manifests.
     for (const [name, parent] of [["prosemirror-model", ".."], ["prosemirror-state", ".."], ["prosemirror-view", ".."],
-      ["@tiptap/core", ".."], ["@tiptap/starter-kit", ".."], ["@tiptap/pm/state", "../.."]] as const) {
+      ["@tiptap/core", ".."], ["@tiptap/starter-kit", ".."], ["@tiptap/pm/state", "../.."],
+      ["@codemirror/state", ".."], ["@codemirror/view", ".."]] as const) {
       const { version, name: pkg } = await json(join(dirname(require.resolve(name)), parent, "package.json"));
       assert.ok(typeof version === "string" && typeof pkg === "string");
       versions[pkg] = version;
@@ -1106,7 +1126,7 @@ describe("installed package consumer", { timeout: 180_000 }, () => {
     consumer = await install("all-packages", { ...versions, ...all });
   });
 
-  it("packs the five production packages with matching manifests, ESM and declarations", async () => {
+  it("packs the six production packages with matching manifests, ESM and declarations", async () => {
     const core = await json(join(root, "packages/core/package.json"));
     for (const [name, { files }] of packed) {
       for (const required of ["package.json", "README.md", "LICENSE"]) assert.ok(files.includes(required), `${name}: ${required}`);
@@ -1160,6 +1180,7 @@ describe("installed package consumer", { timeout: 180_000 }, () => {
     ["react", ["core", "react", "sync"], ["react", "@types/react"]],
     ["prosemirror", ["core", "prosemirror"], pm],
     ["tiptap", ["core", "prosemirror", "tiptap"], ["@tiptap/core", "@tiptap/pm", ...pm]],
+    ["codemirror", ["core", "codemirror"], ["@codemirror/state", "@codemirror/view"]],
   ] as const satisfies readonly (readonly [Package, readonly Package[], readonly string[]])[]) {
     it(`installs ${name} and only its declared package graph`, async () => {
       const pkg = `@articollab/${name}`;

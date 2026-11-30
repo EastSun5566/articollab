@@ -1,0 +1,748 @@
+import {
+  Annotation, ChangeSet, EditorState, Facet, StateEffect, StateField, Transaction,
+  type ChangeSpec, type Extension, type Range, type StateEffectType,
+} from "@codemirror/state";
+import { Decoration, EditorView, ViewPlugin, type Command, type ViewUpdate } from "@codemirror/view";
+
+import type { ClientDocument, Cursor, JsonValue, SchemaShape, TextChangeEvent, TextSchema, UndoManager } from "@articollab/core";
+import { createMirror, editorEdits, editorOffset, elementIndexAt, textEdits, type ElementEdit, type TextMirror } from "./mirror.ts";
+
+/** A selection as two cursors; `from === to` is a caret. */
+export interface CursorSelection {
+  readonly from: Cursor;
+  readonly to: Cursor;
+}
+
+/** Marks or paragraph attributes, by key. */
+export type Attributes = Readonly<Record<string, JsonValue>>;
+/** An embed as the Text reads it: its kind as the only key, with its value. */
+export type Embed = Readonly<Record<string, JsonValue>>;
+
+/** Formatted text from `from` to `to`, in UTF-16 offsets. */
+export interface MarkRange {
+  readonly from: number;
+  readonly to: number;
+  readonly attributes: Attributes;
+}
+/** The paragraph attributes of the line that starts at `from`. */
+export interface LineAttributes {
+  readonly from: number;
+  readonly attributes: Attributes;
+}
+/** An embed shown as the U+FFFC at `from`. */
+export interface EmbedAt {
+  readonly from: number;
+  readonly embed: Embed;
+}
+/** The Text's formatting in the editor's offsets: only runs with marks, lines with attributes, and embeds. */
+export interface TextFormatting {
+  readonly marks: readonly MarkRange[];
+  readonly lines: readonly LineAttributes[];
+  readonly embeds: readonly EmbedAt[];
+}
+
+/** Decorations for the Text's formatting; return null to draw nothing. */
+export interface TextDecorations {
+  readonly mark?: (attributes: Attributes) => Decoration | null;
+  readonly line?: (attributes: Attributes) => Decoration | null;
+  readonly embed?: (embed: Embed) => Decoration | null;
+}
+
+export interface TextSyncOptions {
+  /** Ends an undo step around a confirmed input method composition, so it is a step of its own. */
+  readonly history?: UndoManager;
+  /** Whether local edits may be written now; an edit is refused while it returns false. */
+  readonly canEdit?: () => boolean;
+  /** Called with an error that stopped the binding; local edits are refused from then on. */
+  readonly onError?: (error: unknown) => void;
+  /** Called with the text of a composition that could not be written, for the user to copy. */
+  readonly onUnsentComposition?: (text: string) => void;
+  /** How to draw marks, paragraph attributes and embeds. Without it the formatting is only kept in state. */
+  readonly decorate?: TextDecorations;
+}
+
+/** Paths of a schema whose collection is a Text. */
+export type TextPath<S extends SchemaShape> = { [K in keyof S & string]: S[K] extends TextSchema ? K : never }[keyof S & string];
+
+/** The part of a Text the binding reads and writes. */
+interface SyncedText extends Iterable<string> {
+  readonly length: number;
+  insert(index: number, value: string): void;
+  delete(index: number, count?: number): void;
+  toString(): string;
+  toDelta(): readonly { readonly insert: string | Embed; readonly attributes?: Attributes }[];
+  blocks(): readonly { readonly index: number; readonly attributes: Attributes }[];
+  cursorAt(index: number, bind?: "left" | "right"): Cursor;
+  cursorIndex(cursor: Cursor): number | undefined;
+  observe(listener: (event: TextChangeEvent) => void): () => void;
+}
+
+/** The document a binding writes through: its Text, transactions and replay state. */
+interface SyncedDocument {
+  readonly state: Readonly<Record<string, unknown>>;
+  transact(callback: () => void): void;
+  readonly replayConflict: unknown;
+}
+
+/** A change the editor shows because the Text changed: already in the Text, so never written back. */
+const fromText = Annotation.define<boolean>();
+/** A transaction on a composition's shadow state, which is no local edit either. */
+const internal = Annotation.define<boolean>();
+
+/** A selection in UTF-16 offsets, as the editor draws it. */
+interface RemoteRange {
+  readonly label: string;
+  readonly from: number;
+  readonly to: number;
+}
+
+const setMarks = StateEffect.define<readonly MarkRange[]>();
+const setLines = StateEffect.define<readonly LineAttributes[]>();
+const setEmbeds = StateEffect.define<readonly EmbedAt[]>();
+const restoreFormatting = StateEffect.define<TextFormatting>();
+/** Replaces the remote selections the editor draws. */
+const setRemoteRanges: StateEffectType<readonly RemoteRange[]> = StateEffect.define<readonly RemoteRange[]>();
+
+/** Replaces the marks of each run; a run with no attributes clears it. */
+function applyMarks(ranges: readonly MarkRange[], runs: readonly MarkRange[]): MarkRange[] {
+  let result = [...ranges];
+  for (const run of runs) {
+    const next: MarkRange[] = [];
+    for (const range of result) {
+      if (range.to <= run.from || range.from >= run.to) { next.push(range); continue; }
+      if (range.from < run.from) next.push({ ...range, to: run.from });
+      if (range.to > run.to) next.push({ ...range, from: run.to });
+    }
+    if (Object.keys(run.attributes).length !== 0 && run.from < run.to) next.push(run);
+    result = next.toSorted((left, right) => left.from - right.from);
+  }
+  // Join touching runs with the same marks; the Text sorts attribute keys, so JSON compares them.
+  return result.reduce((joined: MarkRange[], range) => {
+    const last = joined.at(-1);
+    if (last !== undefined && last.to === range.from && JSON.stringify(last.attributes) === JSON.stringify(range.attributes)) {
+      joined[joined.length - 1] = { ...last, to: range.to };
+    } else joined.push(range);
+    return joined;
+  }, []);
+}
+
+const NO_FORMATTING: TextFormatting = { marks: [], lines: [], embeds: [] };
+
+/**
+ * The Text's formatting, kept in the editor's offsets. Text inserted at a run's edge is outside it
+ * until the Text's change event says otherwise, which the binding applies right after the edit.
+ */
+const formatting = StateField.define<TextFormatting>({
+  create: (state) => state.facet(bindings)[0]?.initialFormatting() ?? NO_FORMATTING,
+  update(value, tr) {
+    for (const effect of tr.effects) if (effect.is(restoreFormatting)) return effect.value;
+    let { marks, lines, embeds } = value;
+    if (tr.docChanged) {
+      marks = marks.flatMap((range) => {
+        const from = tr.changes.mapPos(range.from, 1), to = tr.changes.mapPos(range.to, -1);
+        return from < to ? [{ ...range, from, to }] : [];
+      });
+      const kept = new Map<number, Attributes>();
+      for (const line of lines) {
+        const from = tr.changes.mapPos(line.from, -1);
+        // A line that an edit joined to the one before it loses its entry.
+        if (tr.state.doc.lineAt(from).from === from) kept.set(from, line.attributes);
+      }
+      lines = [...kept].map(([from, attributes]) => ({ from, attributes }));
+      embeds = embeds.flatMap((entry) => {
+        const from = tr.changes.mapPos(entry.from, 1), to = tr.changes.mapPos(entry.from + 1, -1);
+        return to - from === 1 ? [{ ...entry, from }] : [];
+      });
+    }
+    for (const effect of tr.effects) {
+      if (effect.is(setMarks)) marks = applyMarks(marks, effect.value);
+      else if (effect.is(setLines)) {
+        const next = new Map(lines.map((line) => [line.from, line.attributes]));
+        for (const { from, attributes } of effect.value) {
+          if (Object.keys(attributes).length === 0) next.delete(from);
+          else next.set(from, attributes);
+        }
+        lines = [...next].map(([from, attributes]) => ({ from, attributes }));
+      } else if (effect.is(setEmbeds)) {
+        const next = new Map(embeds.map((entry) => [entry.from, entry.embed]));
+        for (const { from, embed } of effect.value) next.set(from, embed);
+        embeds = [...next].map(([from, embed]) => ({ from, embed }));
+      }
+    }
+    if (marks === value.marks && lines === value.lines && embeds === value.embeds) return value;
+    return {
+      marks, lines: lines.toSorted((left, right) => left.from - right.from),
+      embeds: embeds.toSorted((left, right) => left.from - right.from),
+    };
+  },
+});
+
+/**
+ * Other writers' selections, resolved from their cursors when they are set and after the document
+ * changes. In between, a range start stays after text inserted at it, and an end or a caret before.
+ */
+export const remoteRanges = StateField.define<readonly RemoteRange[]>({
+  create: () => [],
+  update(ranges, tr) {
+    for (const effect of tr.effects) if (effect.is(setRemoteRanges)) return effect.value;
+    if (!tr.docChanged || ranges.length === 0) return ranges;
+    return ranges.map((range) => {
+      const to = tr.changes.mapPos(range.to, -1);
+      const from = range.from === range.to ? to : Math.min(tr.changes.mapPos(range.from, 1), to);
+      return { label: range.label, from, to };
+    });
+  },
+});
+
+/** A selection whose cursors resolved here or not, by label. */
+export interface RemoteSelectionStatus {
+  readonly label: string;
+  readonly resolved: boolean;
+}
+
+/** Another writer's selection, with the label its caret shows. */
+export interface RemoteSelection {
+  readonly label: string;
+  readonly selection: CursorSelection;
+}
+
+interface Composition {
+  readonly base: EditorState;
+  shared: EditorState;
+  draft: ChangeSet;
+  incoming: ChangeSet;
+}
+
+/** Keeps one editor and one Text in step. */
+export class TextBinding {
+  private mirror: TextMirror;
+  private view: EditorView | undefined;
+  private unsubscribe: (() => void) | undefined;
+  private local = false;
+  private localMarks: MarkRange[] = [];
+  private localLines: LineAttributes[] = [];
+  private localEmbeds: EmbedAt[] = [];
+  private flushScheduled = false;
+  private remoteScheduled = false;
+  private composition: Composition | undefined;
+  private failure: { readonly error: unknown } | undefined;
+  /** The editor did not start from the Text's content and waits to be replaced with it. */
+  private resetting = false;
+  /** Selections from `setRemoteSelections`, resolved again after each change. */
+  remote: readonly RemoteSelection[] = [];
+
+  private readonly doc: SyncedDocument;
+  private readonly text: SyncedText;
+  private readonly options: TextSyncOptions;
+
+  constructor(doc: SyncedDocument, text: SyncedText, options: TextSyncOptions) {
+    this.doc = doc;
+    this.text = text;
+    this.options = options;
+    this.mirror = createMirror(text);
+  }
+
+  get composing(): boolean { return this.composition !== undefined; }
+  get failed(): boolean { return this.failure !== undefined; }
+
+  /** Whether a local edit may be written now. */
+  canWrite(): boolean {
+    return this.view !== undefined && this.failure === undefined && !this.resetting && this.doc.replayConflict === null &&
+      (this.options.canEdit?.() ?? true);
+  }
+
+  /** The Text's formatting in UTF-16 offsets, for a new editor state. */
+  initialFormatting(): TextFormatting {
+    const mirror = createMirror(this.text);
+    const marks: MarkRange[] = [];
+    const embeds: EmbedAt[] = [];
+    let index = 0;
+    for (const { insert, attributes } of this.text.toDelta()) {
+      // oxlint-disable-next-line typescript/no-misused-spread -- The Text counts code points, as the spread does.
+      const count = typeof insert === "string" ? [...insert].length : 1;
+      const from = editorOffset(mirror, index), to = editorOffset(mirror, index + count);
+      if (attributes !== undefined && Object.keys(attributes).length !== 0) marks.push({ from, to, attributes });
+      if (typeof insert !== "string") embeds.push({ from, embed: insert });
+      index += count;
+    }
+    const lines = this.text.blocks().filter(({ attributes }) => Object.keys(attributes).length !== 0)
+      .map(({ index: start, attributes }) => ({ from: editorOffset(mirror, start), attributes }));
+    return { marks: applyMarks([], marks), lines, embeds };
+  }
+
+  /** Starts following `view`; after `detach`, such as for `view.setState()`, it can attach again. */
+  attach(view: EditorView): void {
+    if (this.view !== undefined) throw new Error("This textSync extension is already in an editor: create one per editor");
+    this.view = view;
+    this.mirror = createMirror(this.text);
+    this.unsubscribe = this.text.observe((event) => { this.received(event); });
+    if (view.state.doc.toString() !== this.text.toString()) {
+      // Shown as a change from the Text once the editor has finished starting.
+      this.resetting = true;
+      queueMicrotask(() => { this.reset(); });
+    }
+  }
+
+  detach(view: EditorView): void {
+    if (this.view !== view) return;
+    this.view = undefined;
+    this.composition = undefined;
+    this.resetting = false;
+    this.localMarks = [];
+    this.localLines = [];
+    this.localEmbeds = [];
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+  }
+
+  private stop(error: unknown): never {
+    if (this.failure !== undefined) throw this.failure.error;
+    this.failure = { error };
+    this.composition = undefined;
+    try { this.options.onError?.(error); }
+    catch { /* Reporting a failure must not replace it. */ }
+    throw error;
+  }
+
+  /** Runs `work`, stopping the binding if it throws; an error that already stopped it is not reported again. */
+  private guard(work: () => void): void {
+    try { work(); } catch (error) {
+      if (this.failure === undefined) {
+        try { this.stop(error); } catch { /* Reported through onError. */ }
+      }
+    }
+  }
+
+  private reset(): void {
+    const view = this.view;
+    if (view === undefined || !this.resetting) return;
+    this.guard(() => {
+      this.mirror = createMirror(this.text);
+      const insert = this.text.toString();
+      this.resetting = false;
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert },
+        effects: restoreFormatting.of(this.initialFormatting()),
+        annotations: [fromText.of(true), Transaction.addToHistory.of(false), Transaction.remote.of(true)],
+      });
+    });
+  }
+
+  private writeEdits(edits: readonly ElementEdit[]): void {
+    if (edits.length === 0) return;
+    this.local = true;
+    try {
+      this.doc.transact(() => {
+        for (const edit of edits) {
+          if (edit.deleteCount !== 0) this.text.delete(edit.index, edit.deleteCount);
+          if (edit.insert !== "") this.text.insert(edit.index, edit.insert);
+        }
+      });
+    } finally { this.local = false; }
+  }
+
+  /** The formatting the Text gave this writer's own edits, as effects; the pending lists empty. */
+  private takeLocalFormatting(): StateEffect<unknown>[] {
+    const effects = [setMarks.of(this.localMarks), setLines.of(this.localLines), setEmbeds.of(this.localEmbeds)];
+    this.localMarks = [];
+    this.localLines = [];
+    this.localEmbeds = [];
+    return effects;
+  }
+
+  private get hasLocalFormatting(): boolean {
+    return this.localMarks.length !== 0 || this.localLines.length !== 0 || this.localEmbeds.length !== 0;
+  }
+
+  /** A change to the Text: from this editor, from another writer, or from undo. */
+  private received(event: TextChangeEvent): void {
+    this.guard(() => {
+      if (this.failure !== undefined) throw this.failure.error;
+      const next = textEdits(this.mirror, event);
+      this.mirror = next.mirror;
+      const marks = (event.formats ?? []).map(({ index, count, attributes }) => ({
+        from: editorOffset(this.mirror, index), to: editorOffset(this.mirror, index + count), attributes,
+      }));
+      const lines = (event.blocks ?? []).map(({ index, attributes }) => ({ from: editorOffset(this.mirror, index), attributes }));
+      const embeds = (event.embeds ?? []).map(({ index, embed }) => ({ from: editorOffset(this.mirror, index), embed }));
+      // This editor's own edit: the editor already shows it, and its formatting follows once the update ends.
+      if (this.local) {
+        this.localMarks.push(...marks);
+        this.localLines.push(...lines);
+        this.localEmbeds.push(...embeds);
+        return;
+      }
+      const view = this.view;
+      if (view === undefined || this.resetting) return;
+      const shared = this.composition?.shared ?? view.state;
+      const changes = next.changes.filter(({ from, to, insert }) => shared.doc.sliceString(from, to, "\n") !== insert);
+      if (changes.length === 0 && marks.length === 0 && lines.length === 0 && embeds.length === 0) return;
+      const effects = [setMarks.of(marks), setLines.of(lines), setEmbeds.of(embeds)];
+      if (this.composition !== undefined) {
+        // Kept out of the composing editor until the composition ends.
+        const tr = shared.update({ changes, effects, annotations: internal.of(true) });
+        this.composition.shared = tr.state;
+        this.composition.incoming = this.composition.incoming.compose(tr.changes);
+        return;
+      }
+      view.dispatch({
+        changes, effects,
+        annotations: [fromText.of(true), Transaction.addToHistory.of(false), Transaction.remote.of(true)],
+      });
+      this.scheduleRemote();
+    });
+  }
+
+  /** Writes the local edits of a view update to the Text; called from the plugin's update. */
+  updated(update: ViewUpdate): void {
+    if (this.view !== update.view || this.failure !== undefined) return;
+    this.guard(() => {
+      for (const tr of update.transactions) {
+        // Formatting from an earlier transaction of this update is in that transaction's offsets.
+        if (tr.docChanged && this.hasLocalFormatting) this.mapLocalFormatting(tr.changes);
+        if (tr.annotation(fromText) === true) continue;
+        if (this.composition === undefined && tr.docChanged && (tr.isUserEvent("input.type.compose") || update.view.compositionStarted)) {
+          this.startComposition(tr.startState);
+        }
+        if (this.composition !== undefined) {
+          if (tr.docChanged) this.composition.draft = this.composition.draft.compose(tr.changes);
+          continue;
+        }
+        if (!tr.docChanged) continue;
+        this.writeEdits(editorEdits(this.mirror, tr));
+      }
+    });
+    if (this.hasLocalFormatting) this.scheduleFlush();
+    if (update.docChanged) this.scheduleRemote();
+  }
+
+  private mapLocalFormatting(changes: ChangeSet): void {
+    this.localMarks = this.localMarks.map((range) => ({ ...range, from: changes.mapPos(range.from, 1), to: changes.mapPos(range.to, -1) }));
+    this.localLines = this.localLines.map((line) => ({ ...line, from: changes.mapPos(line.from, -1) }));
+    this.localEmbeds = this.localEmbeds.map((entry) => ({ ...entry, from: changes.mapPos(entry.from, 1) }));
+  }
+
+  /** Applies the formatting of this writer's own edits once the editor's update has ended. */
+  private scheduleFlush(): void {
+    if (this.flushScheduled) return;
+    this.flushScheduled = true;
+    queueMicrotask(() => {
+      this.flushScheduled = false;
+      const view = this.view;
+      if (view === undefined || !this.hasLocalFormatting) return;
+      this.guard(() => { view.dispatch({ effects: this.takeLocalFormatting(), annotations: fromText.of(true) }); });
+    });
+  }
+
+  /** Places the remote selections again from their cursors, once the editor's update has ended. */
+  scheduleRemote(): void {
+    if (this.remote.length === 0 || this.remoteScheduled) return;
+    this.remoteScheduled = true;
+    queueMicrotask(() => {
+      this.remoteScheduled = false;
+      const view = this.view;
+      if (view !== undefined && this.failure === undefined && this.composition === undefined) {
+        this.guard(() => { this.resolveRemote(view); });
+      }
+    });
+  }
+
+  /** Resolves the remote selections and, unless a composition is open, shows them. */
+  resolveRemote(view: EditorView): RemoteSelectionStatus[] {
+    const statuses: RemoteSelectionStatus[] = [];
+    const ranges: RemoteRange[] = [];
+    for (const { label, selection } of this.remote) {
+      const from = this.text.cursorIndex(selection.from);
+      const to = this.text.cursorIndex(selection.to);
+      if (from === undefined || to === undefined) { statuses.push({ label, resolved: false }); continue; }
+      statuses.push({ label, resolved: true });
+      // A deleted selection collapses instead of inverting.
+      const end = Math.max(from, to);
+      ranges.push({ label, from: editorOffset(this.mirror, from), to: editorOffset(this.mirror, end) });
+    }
+    if (this.composition === undefined && !this.resetting && view.state.field(remoteRanges, false) !== undefined) {
+      view.dispatch({ effects: setRemoteRanges.of(ranges) });
+    }
+    return statuses;
+  }
+
+  startComposition(state: EditorState): void {
+    if (this.composition !== undefined || !this.canWrite()) return;
+    const empty = ChangeSet.empty(state.doc.length);
+    this.composition = { base: state, shared: state, draft: empty, incoming: empty };
+  }
+
+  /** Writes a finished composition once, or none if `cancelled`, and shows what arrived meanwhile. */
+  finishComposition(cancelled: boolean): void {
+    const completed = this.composition;
+    const view = this.view;
+    if (completed === undefined || view === undefined || this.failure !== undefined) return;
+    this.guard(() => {
+      const { base, shared, draft, incoming } = completed;
+      const changed: ChangeSpec[] = [];
+      draft.iterChanges((from, to, _fromB, _toB, insert) => {
+        if (!base.doc.slice(from, to).eq(insert)) changed.push({ from, to, insert });
+      });
+      const net = base.changes(changed);
+      const allowed = this.doc.replayConflict === null && (this.options.canEdit?.() ?? true);
+      const discard = cancelled || !allowed;
+      const translated = discard ? undefined : shared.update({ changes: net.map(incoming), annotations: internal.of(true) });
+      const edits = translated === undefined ? [] : editorEdits(this.mirror, translated);
+      let final = shared;
+      if (translated !== undefined && edits.length !== 0) {
+        this.options.history?.stopCapturing();
+        this.writeEdits(edits);
+        this.options.history?.stopCapturing();
+        final = translated.state.update({ effects: this.takeLocalFormatting(), annotations: internal.of(true) }).state;
+      }
+      // The editor shows the draft over `base`: undo it, or keep it and add what arrived, ordered before it.
+      const changes = discard ? draft.invert(base.doc).compose(incoming) : incoming.map(net, true);
+      this.composition = undefined;
+      view.dispatch({
+        changes, selection: view.state.selection.map(changes),
+        effects: restoreFormatting.of(final.field(formatting)),
+        annotations: [fromText.of(true), Transaction.addToHistory.of(false)],
+      });
+      if (!cancelled && !allowed && !net.empty) {
+        const unsent: string[] = [];
+        net.iterChanges((from, to, _fromB, _toB, insert) => {
+          unsent.push(insert.length === 0 ? "Delete: " + base.doc.sliceString(from, to) : insert.toString());
+        });
+        this.options.onUnsentComposition?.(unsent.join("\n"));
+      }
+      this.scheduleRemote();
+    });
+  }
+
+  /** The main selection in Text element indices; undefined while a composition is open. */
+  indicesOf(state: EditorState): { readonly start: number; readonly end: number } | undefined {
+    if (this.composition !== undefined || this.resetting || this.failure !== undefined) return undefined;
+    const { from, to } = state.selection.main;
+    return { start: elementIndexAt(this.mirror, from), end: elementIndexAt(this.mirror, to) };
+  }
+
+  cursorsOf(state: EditorState): CursorSelection | undefined {
+    const indices = this.indicesOf(state);
+    if (indices === undefined) return undefined;
+    const { start, end } = indices;
+    if (start === end) {
+      const caret = this.text.cursorAt(start);
+      return { from: caret, to: caret };
+    }
+    return { from: this.text.cursorAt(start, "right"), to: this.text.cursorAt(end) };
+  }
+
+  resolve(cursors: CursorSelection): { from: number; to: number } | undefined {
+    if (this.composition !== undefined || this.resetting || this.failure !== undefined) return undefined;
+    const from = this.text.cursorIndex(cursors.from), to = this.text.cursorIndex(cursors.to);
+    if (from === undefined || to === undefined) return undefined;
+    return { from: editorOffset(this.mirror, from), to: editorOffset(this.mirror, Math.max(from, to)) };
+  }
+}
+
+/** The binding of the editor's `textSync` extension. */
+const bindings = Facet.define<TextBinding>();
+
+/** The binding of an editor with the `textSync` extension. Internal, for the remote selections extension. */
+export function bindingOf(state: EditorState): TextBinding | undefined {
+  return state.facet(bindings)[0];
+}
+
+/** Composition events, which CodeMirror may send to an EditContext instead of the content element. */
+class CompositionWatcher {
+  private target: EventTarget | undefined;
+  private ending = false;
+  private cancelled = false;
+  private generation = 0;
+  private scheduled: number | undefined;
+
+  private readonly view: EditorView;
+  private readonly binding: TextBinding;
+
+  constructor(view: EditorView, binding: TextBinding) {
+    this.view = view;
+    this.binding = binding;
+    view.contentDOM.addEventListener("keydown", this.key, true);
+    this.watch();
+  }
+
+  /** Listens where composition events arrive now: CodeMirror attaches an EditContext when the editor becomes editable. */
+  watch(): void {
+    const content = this.view.contentDOM;
+    const context = "editContext" in content ? content.editContext : undefined;
+    const next = context instanceof EventTarget ? context : content;
+    if (next === this.target) return;
+    this.target?.removeEventListener("compositionstart", this.start, true);
+    this.target?.removeEventListener("compositionend", this.end);
+    this.target = next;
+    next.addEventListener("compositionstart", this.start, true);
+    next.addEventListener("compositionend", this.end);
+    // The content element sends them too while an EditContext is not in use.
+    if (next !== content) {
+      content.addEventListener("compositionstart", this.start, true);
+      content.addEventListener("compositionend", this.end);
+    }
+  }
+
+  readonly start = (): void => {
+    // The last composition is still waiting to be written: write it first.
+    if (this.ending && !this.view.compositionStarted) this.finish();
+    if (!this.binding.composing) {
+      this.generation++;
+      this.cancelled = false;
+      this.binding.startComposition(this.view.state);
+    }
+  };
+
+  private readonly key = (event: KeyboardEvent): void => {
+    if (!this.binding.composing || this.ending) return;
+    // macOS Zhuyin can end an Escape cancellation with the phonetic text still in the editor.
+    if (event.key === "Escape") this.cancelled = true;
+    else if (event.isComposing || this.view.compositionStarted) this.cancelled = false;
+  };
+
+  readonly end = (): void => {
+    if (!this.binding.composing) return;
+    this.ending = true;
+    const current = this.generation;
+    if (this.scheduled === current) return;
+    this.scheduled = current;
+    // CodeMirror can apply the final DOM changes in a microtask after compositionend.
+    queueMicrotask(() => {
+      if (this.scheduled === current) this.scheduled = undefined;
+      if (this.generation === current && !this.view.compositionStarted) this.finish();
+    });
+  };
+
+  /** Called after each update: a composition the view ended without compositionend ends here. */
+  updated(): void {
+    this.watch();
+    if (this.binding.composing && !this.view.compositionStarted) this.end();
+  }
+
+  private finish(): void {
+    this.ending = false;
+    this.binding.finishComposition(this.cancelled);
+  }
+
+  destroy(): void {
+    const content = this.view.contentDOM;
+    content.removeEventListener("keydown", this.key, true);
+    for (const target of new Set([this.target, content])) {
+      target?.removeEventListener("compositionstart", this.start, true);
+      target?.removeEventListener("compositionend", this.end);
+    }
+  }
+}
+
+/**
+ * An extension that keeps the editor and the Text at `path` in step. Local edits are written to the
+ * Text, all of a transaction's changes in one batch, and changes from elsewhere are shown in the
+ * editor. Offsets are converted between the Text's code points and CodeMirror's UTF-16 units. An
+ * input method composition is written once confirmed, and not at all when Escape cancels it. Create
+ * the editor with the Text's string as its document; one extension serves one editor.
+ */
+export function textSync<S extends SchemaShape>(
+  doc: ClientDocument<S>, path: TextPath<S>, options: TextSyncOptions = {},
+): Extension {
+  const synced: SyncedDocument = doc;
+  if (!Object.hasOwn(synced.state, path)) throw new TypeError(`Unknown collection path: ${path}`);
+  const collection = synced.state[path];
+  if (typeof collection !== "object" || collection === null || !("toDelta" in collection) || !("observe" in collection)) {
+    throw new TypeError(`Not a Text collection: ${path}`);
+  }
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A Text, checked above.
+  const binding = new TextBinding(synced, collection as unknown as SyncedText, options);
+  const plugin = ViewPlugin.define((view) => {
+    binding.attach(view);
+    const watcher = new CompositionWatcher(view, binding);
+    return {
+      update(update: ViewUpdate) {
+        binding.updated(update);
+        watcher.updated();
+      },
+      destroy() {
+        watcher.destroy();
+        binding.detach(view);
+      },
+    };
+  });
+  const extensions: Extension[] = [
+    bindings.of(binding),
+    formatting,
+    // Refused edits leave the editor as it was. A composition's edits wait for it to end.
+    EditorState.transactionFilter.of((tr) => {
+      if (!tr.docChanged || tr.annotation(fromText) === true || tr.annotation(internal) === true || binding.composing) return tr;
+      return binding.canWrite() ? tr : [];
+    }),
+    plugin,
+  ];
+  const { decorate } = options;
+  if (decorate !== undefined) {
+    extensions.push(EditorView.decorations.compute([formatting], (state) => {
+      const { marks, lines, embeds } = state.field(formatting);
+      const ranges: Range<Decoration>[] = [];
+      if (decorate.mark !== undefined) {
+        for (const { from, to, attributes } of marks) {
+          const decoration = decorate.mark(attributes);
+          if (decoration !== null) ranges.push(decoration.range(from, to));
+        }
+      }
+      if (decorate.line !== undefined) {
+        for (const { from, attributes } of lines) {
+          const decoration = decorate.line(attributes);
+          if (decoration !== null) ranges.push(decoration.range(from));
+        }
+      }
+      if (decorate.embed !== undefined) {
+        for (const { from, embed } of embeds) {
+          const decoration = decorate.embed(embed);
+          if (decoration !== null) ranges.push(decoration.range(from, from + 1));
+        }
+      }
+      return Decoration.set(ranges, true);
+    }));
+  }
+  return extensions;
+}
+
+/** The Text's marks, paragraph attributes and embeds in the editor's offsets; empty without `textSync`. */
+export function textFormatting(state: EditorState): TextFormatting {
+  return state.field(formatting, false) ?? NO_FORMATTING;
+}
+
+/** The main selection in Text element indices, for formatting the Text; undefined while composing or without `textSync`. */
+export function selectionIndices(state: EditorState): { readonly start: number; readonly end: number } | undefined {
+  return bindingOf(state)?.indicesOf(state);
+}
+
+/** The editor's selection as cursors, for sharing as presence; undefined while composing or without `textSync`. */
+export function selectionCursors(state: EditorState): CursorSelection | undefined {
+  return bindingOf(state)?.cursorsOf(state);
+}
+
+/** Another writer's selection in this editor's offsets, or undefined while its text is unknown here. */
+export function resolveSelection(state: EditorState, cursors: CursorSelection): { from: number; to: number } | undefined {
+  return bindingOf(state)?.resolve(cursors);
+}
+
+/** Whether an input method composition is open in the editor; commands and keys should wait for it. */
+export function isComposing(view: EditorView): boolean {
+  return view.compositionStarted || bindingOf(view.state)?.composing === true;
+}
+
+/** A command that undoes this writer's latest change; false when there is nothing to undo or undo is not possible now. */
+export function undo(history: UndoManager): Command {
+  return (view) => {
+    if (!history.canUndo || isComposing(view)) return false;
+    try { return history.undo(); } catch { return false; }
+  };
+}
+
+/** A command that redoes the latest undone change. */
+export function redo(history: UndoManager): Command {
+  return (view) => {
+    if (!history.canRedo || isComposing(view)) return false;
+    try { return history.redo(); } catch { return false; }
+  };
+}

@@ -20,11 +20,14 @@
     "test:coverage": "pnpm --silent build && node --experimental-test-coverage --test --test-concurrency=2 test/*.test.ts"
   },
   "devDependencies": {
+    "@articollab/codemirror": "workspace:*",
     "@articollab/core": "workspace:*",
     "@articollab/prosemirror": "workspace:*",
     "@articollab/react": "workspace:*",
     "@articollab/sync": "workspace:*",
     "@articollab/tiptap": "workspace:*",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.43.15",
     "@electric-sql/pglite": "^0.6.0",
     "@tiptap/core": "^3.35.1",
     "@tiptap/extension-image": "^3.35.1",

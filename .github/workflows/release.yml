@@ -40,7 +40,7 @@ jobs:
           import assert from "node:assert/strict";
           import { appendFileSync, readFileSync } from "node:fs";
 
-          const packages = ["core", "sync", "react", "prosemirror", "tiptap"];
+          const packages = ["core", "sync", "react", "prosemirror", "tiptap", "codemirror"];
           const tag = process.env.GITHUB_REF_NAME;
           assert.match(tag ?? "", /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.(0|[1-9]\d*))?$/);
           for (const name of packages) {
@@ -62,7 +62,7 @@ jobs:
     needs: [validate, verify]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && needs.validate.outputs.dist-tag != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    timeout-minutes: 80
     permissions:
       contents: read
       id-token: write
