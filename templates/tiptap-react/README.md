@@ -35,10 +35,10 @@ npm start
 | [`src/App.tsx`](src/App.tsx) | The Tiptap editor bound to the note with `ArticollabText`, the save status, and the other writers' carets. |
 | [`src/presence.ts`](src/presence.ts) | What each writer shares while connected (its selection), checked on both sides. |
 | [`server/server.ts`](server/server.ts) | One Node.js server: Articollab's sync host under `/sync/`, and the app itself, through Vite in development or from `dist/`. |
-| [`server/policy.ts`](server/policy.ts) | The server's rule for every edit: links must use `http:` or `https:`. Try setting a `javascript:` link: it disappears. |
+| [`server/policy.ts`](server/policy.ts) | The server keeps `http:` and `https:` links and drops links with other schemes. |
 | [`server/node-fetch.ts`](server/node-fetch.ts) | Runs the sync host, a Fetch API handler, under `node:http`. A framework such as Hono does this for you. |
 
-`npm test` starts the server and checks that two writers converge, that the server drops unsafe links, and that a note survives a restart. `npm run check` type-checks everything.
+`npm test` starts the server and checks that two writers converge, that the server keeps an HTTPS link and drops a disallowed link, and that a note survives a restart. `npm run check` type-checks everything.
 
 ## Next steps
 
