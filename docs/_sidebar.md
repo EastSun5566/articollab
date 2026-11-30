@@ -9,6 +9,7 @@
 - [React](react.md)
 - [ProseMirror](prosemirror.md)
 - [Tiptap](tiptap.md)
+- [CodeMirror](codemirror.md)
 - [Core reference](reference.md)
 - [Upgrading](upgrading.md)
 - [FAQ](faq.md)
