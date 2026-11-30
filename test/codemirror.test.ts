@@ -73,7 +73,7 @@ function editor<S extends typeof Note.definition | typeof Rich.definition>(
     escape() { event("keydown", { key: "Escape" }); },
     async end() { event("compositionend"); await settle(); },
   };
-  return { view, edit, check, errors, unsent, compose };
+  return { view, edit, check, errors, unsent, compose, event };
 }
 
 function network() {
@@ -309,6 +309,22 @@ describe("CodeMirror compositions", () => {
     assert.equal(isComposing(e.view), false);
     assert.deepEqual(batches.map((batch) => batch.operations.map((op) => op.type === "text/insert" && op.value)), [["好"]]);
     assert.equal(doc.state.body.cursorIndex(selectionCursors(e.view.state)!.from), 1);
+  });
+
+  it("writes the browser's final text that arrives after compositionend in the same batch", async (t) => {
+    const { doc, batches } = network();
+    const e = editor(t, doc);
+    e.compose.start();
+    e.compose.type({ changes: { from: 0, insert: "ㄏ" } });
+    e.event("compositionend");
+    // Chrome confirms with the final text, which CodeMirror reads from the DOM after compositionend
+    // and after the microtasks queued then.
+    for (let tick = 0; tick < 3; tick++) await Promise.resolve();
+    e.compose.type({ changes: { from: 0, to: 1, insert: "好" } });
+    await settle();
+    e.check();
+    assert.equal(isComposing(e.view), false);
+    assert.deepEqual(batches.map((batch) => batch.operations.map((op) => op.type === "text/insert" && op.value)), [["好"]]);
   });
 
   it("shows a peer's edit after the composition, ordered before the confirmed text", async (t) => {

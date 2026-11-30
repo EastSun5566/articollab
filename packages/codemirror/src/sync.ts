@@ -449,9 +449,9 @@ export class TextBinding {
         // Formatting from an earlier transaction of this update is in that transaction's offsets.
         if (tr.docChanged && this.hasLocalFormatting) this.mapLocalFormatting(tr.changes);
         if (tr.annotation(fromText) === true) continue;
-        if (this.composition === undefined && tr.docChanged && (tr.isUserEvent("input.type.compose") || update.view.compositionStarted)) {
-          this.startComposition(tr.startState);
-        }
+        // A composition whose compositionstart this editor did not see. A compose transaction after the
+        // composition ended is the browser's final text, written as any other edit.
+        if (this.composition === undefined && tr.docChanged && update.view.compositionStarted) this.startComposition(tr.startState);
         if (this.composition !== undefined) {
           if (tr.docChanged) this.composition.draft = this.composition.draft.compose(tr.changes);
           continue;
@@ -601,10 +601,11 @@ export function bindingOf(state: EditorState): TextBinding | undefined {
 /** Composition events, which CodeMirror may send to an EditContext instead of the content element. */
 class CompositionWatcher {
   private target: EventTarget | undefined;
-  private ending = false;
-  private cancelled = false;
+  /** The composition this watcher is following, by number; a later one ignores an earlier one's timer. */
   private generation = 0;
-  private scheduled: number | undefined;
+  private following = false;
+  private cancelled = false;
+  private timer: ReturnType<typeof setTimeout> | undefined;
 
   private readonly view: EditorView;
   private readonly binding: TextBinding;
@@ -636,46 +637,57 @@ class CompositionWatcher {
 
   readonly start = (): void => {
     // The last composition is still waiting to be written: write it first.
-    if (this.ending && !this.view.compositionStarted) this.finish();
-    if (!this.binding.composing) {
-      this.generation++;
-      this.cancelled = false;
-      this.binding.startComposition(this.view.state);
-    }
+    if (this.timer !== undefined) this.finish();
+    if (!this.binding.composing) this.binding.startComposition(this.view.state);
+    this.follow();
   };
 
+  /** Follows the binding's open composition, which it may have started from a transaction. */
+  private follow(): void {
+    if (this.following || !this.binding.composing) return;
+    this.following = true;
+    this.generation++;
+    this.cancelled = false;
+  }
+
   private readonly key = (event: KeyboardEvent): void => {
-    if (!this.binding.composing || this.ending) return;
+    if (!this.binding.composing) return;
+    // A key after the composition, before it was written: write it first.
+    if (this.timer !== undefined && !this.view.compositionStarted) { this.finish(); return; }
     // macOS Zhuyin can end an Escape cancellation with the phonetic text still in the editor.
     if (event.key === "Escape") this.cancelled = true;
     else if (event.isComposing || this.view.compositionStarted) this.cancelled = false;
   };
 
   readonly end = (): void => {
-    if (!this.binding.composing) return;
-    this.ending = true;
+    this.follow();
+    if (!this.binding.composing || this.timer !== undefined) return;
     const current = this.generation;
-    if (this.scheduled === current) return;
-    this.scheduled = current;
-    // CodeMirror can apply the final DOM changes in a microtask after compositionend.
-    queueMicrotask(() => {
-      if (this.scheduled === current) this.scheduled = undefined;
-      if (this.generation === current && !this.view.compositionStarted) this.finish();
-    });
+    // The browser's final text can reach CodeMirror after compositionend: wait for it.
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      if (this.generation !== current) return;
+      if (this.view.compositionStarted) return; // Another composition went on; its end writes both.
+      this.finish();
+    }, 0);
   };
 
   /** Called after each update: a composition the view ended without compositionend ends here. */
   updated(): void {
     this.watch();
+    this.follow();
     if (this.binding.composing && !this.view.compositionStarted) this.end();
   }
 
   private finish(): void {
-    this.ending = false;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.following = false;
     this.binding.finishComposition(this.cancelled);
   }
 
   destroy(): void {
+    clearTimeout(this.timer);
     const content = this.view.contentDOM;
     content.removeEventListener("keydown", this.key, true);
     for (const target of new Set([this.target, content])) {

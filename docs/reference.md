@@ -1078,8 +1078,8 @@ Import from `"@articollab/codemirror"`; it needs `@codemirror/state` and `@codem
 - `decorate` builds decorations from it: `mark(attributes)` over each run, `line(attributes)` at each line's start, `embed(embed)` over the embed's character.
 
 **Compositions**
-- A composition starts at `compositionstart`, or at the first transaction marked `input.type.compose`. Until it ends, its transactions change only the editor, and changes from elsewhere wait.
-- It ends after `compositionend`, once CodeMirror has applied the final text. <kbd>Esc</kbd> during it cancels it.
+- A composition starts at `compositionstart`, or at the first change while CodeMirror is composing. Until it ends, its transactions change only the editor, and changes from elsewhere wait.
+- It ends a task after `compositionend`, so the browser's final text, which CodeMirror can read after that event, is part of it; or at the next key or composition. <kbd>Esc</kbd> during it cancels it.
 - The confirmed replacement is written once into the Text as it is now; the changes that arrived meanwhile are shown before it. A composition that is not written calls `onUnsentComposition` with its text. `history.stopCapturing()` runs before and after one that is.
 
 **Selections**
