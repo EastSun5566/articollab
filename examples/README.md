@@ -13,7 +13,7 @@ New to Articollab? Read the [quick start](../docs/quick-start.md) first. To buil
 | --- | --- |
 | [Sync adapter](#sync-adapter) | `@articollab/sync` in about 80 lines of Node: two writers, a lost response, push |
 | [Server store](#server-store) | A server that saves each change to files and restarts without losing a writer's edits |
-| [React todo list](#react-todo-list) | The [React hooks](../docs/react.md): collections, a derived count, sync status, presence and undo |
+| [React todo list](#react-todo-list) | The [React hooks](../docs/react.md): collections, a derived count, sync status, presence and undo; signed-in writers |
 | [Kanban board](#kanban-board) | List moves, Maps, Counters, undo, IndexedDB checkpoints and several tabs |
 | [Text editor](#text-editor) | Text in CodeMirror: marks, headings and lists as decorations, cursors and presence over WebSocket, input methods |
 | [Rich text editor](#rich-text-editor) | Text marks and paragraph attributes in ProseMirror: headings, lists, quotes, code |
@@ -52,8 +52,11 @@ Two writers share a todo list, each a React tree over its own sync client. Every
 - Turn one writer **Offline**, press 👍 in both and rename an item there, then go back online. Every like counts.
 - Press **Undo**: each button press is its own step, and only your own edits come back.
 - Switch to **work** or open a new list: each is a separate document. Ten seconds after the last writer leaves a list, the server unloads it, and the page shows which lists are loaded. Come back and it opens again from its directory.
+- Add `?b=cy` to the address: Writer B signs in as Cy, who can only read. Cy follows every edit, but the server refuses Cy's changes. A list named `private-ana-…` opens only for Ana.
 
-[`app.js`](react-todo/app.js) holds the components and [`page.js`](react-todo/page.js) creates the sync clients outside React, so StrictMode or a re-render never opens a second writer session.
+Each writer signs in as one of the example's users, Ana and Ben by default, with no password. The server signs a session token and checks it on every sync request. It [records who opened each writer session](../docs/sync.md#authenticate-writers) and refuses a request that names another user's session. The two writers share one page, so they send their tokens as headers rather than relying on its cookie.
+
+[`app.js`](react-todo/app.js) holds the components and [`page.js`](react-todo/page.js) creates the sync clients outside React, so StrictMode or a re-render never opens a second writer session. [`auth.ts`](react-todo/auth.ts) has the sessions and permissions.
 
 ## Kanban board
 

@@ -34,6 +34,8 @@
     .badge[data-state="syncing"], .badge[data-state="polling"] { color: #205faa; }
     .badge[data-state="offline"] { color: #8a5a00; }
     .badge[data-state="blocked"], .badge[data-state="failed"], .badge[data-state="closed"] { color: #a5232b; }
+    .user { font-weight: 400; color: #555; }
+    .read-only { font-size: .8rem; font-weight: 600; color: #8a5a00; }
     .lists { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin-top: 1rem; }
     .lists a { color: #205faa; }
     .lists a[aria-current="page"] { font-weight: 700; color: inherit; text-decoration: none; }
@@ -61,14 +63,18 @@
       <p>Each writer is a React tree over its own sync client. Add, tick and rename items, press 👍 in both at once, and turn a
         writer <strong>Offline</strong> to edit apart: every change comes back, every like counts, and <strong>Undo</strong>
         takes back only your own edits. Each list is its own document: the server opens it when a writer
-        arrives and unloads it ten seconds after the last one leaves. React loads from esm.sh.</p>
+        arrives and unloads it ten seconds after the last one leaves. Writer A signs in as Ana and B as Ben;
+        add <code>?b=cy</code> to the address to make B Cy, who can only read. React loads from esm.sh.</p>
     </header>
     <div id="app"></div>
   </main>
   <script type="module">
     import { mountTodos } from "/react-todo/page.js";
-    const list = new URLSearchParams(location.search).get("list") ?? "groceries";
-    const page = await mountTodos(document.getElementById("app"), location.origin, list);
+    const query = new URLSearchParams(location.search);
+    const list = query.get("list") ?? "groceries";
+    // ?a=ana&b=cy picks who each writer signs in as: ana, ben or cy, who can only read.
+    const users = [query.get("a") ?? "ana", query.get("b") ?? "ben"];
+    const page = await mountTodos(document.getElementById("app"), location.origin, list, users);
     window.addEventListener("pagehide", () => page.destroy(), { once: true });
   </script>
 </body>
