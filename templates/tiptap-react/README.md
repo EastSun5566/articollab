@@ -24,7 +24,7 @@ npm run build
 npm start
 ```
 
-`PORT` changes the port. Notes are saved in `data/`, one directory per note.
+`PORT` changes the port. Notes are saved in `data/`, one directory per note. `data/.session-secret` and `data/.writers.json` hold the sessions, which is why note names cannot start with a dot.
 
 ## What each file does
 
@@ -36,13 +36,19 @@ npm start
 | [`src/presence.ts`](src/presence.ts) | What each writer shares while connected (its selection), checked on both sides. |
 | [`server/server.ts`](server/server.ts) | One Node.js server: Articollab's sync host under `/sync/`, and the app itself, through Vite in development or from `dist/`. |
 | [`server/policy.ts`](server/policy.ts) | The server keeps `http:` and `https:` links and drops links with other schemes. |
-| [`server/node-fetch.ts`](server/node-fetch.ts) | Runs the sync host, a Fetch API handler, under `node:http`. A framework such as Hono does this for you. |
+| [`server/sessions.ts`](server/sessions.ts) | Gives each browser an anonymous session in a signed cookie, and records which session opened each writer. Replace it with your own sign-in. |
 
-`npm test` starts the server and checks that two writers converge, that the server keeps an HTTPS link and drops a disallowed link, and that a note survives a restart. `npm run check` type-checks everything.
+`npm test` starts the server and checks that two writers converge, that the server keeps an HTTPS link and drops a disallowed link, that a note survives a restart, and that a browser cannot use another browser's writer. `npm run check` type-checks everything.
+
+## Who is writing
+
+Each browser gets an anonymous session in a signed, `HttpOnly` cookie when it loads the page, and every sync request carries it. When a browser opens a writer for a note, the server records that session as the writer's owner (`registered`). Later requests that name the writer must come from the same session (`authorize`). Without this, anyone who can open a note could send edits as another writer, since writer IDs are numbered in order. See [Authenticate writers](https://eastsun5566.github.io/articollab/#/sync?id=authenticate-writers).
+
+The signing key is `SESSION_SECRET`, or a key made on first start and saved in `data/.session-secret`, so sessions survive restarts. To use real accounts, replace `sessionOf` and `issue` in `server/sessions.ts` with your sign-in, keep the checks in `server/server.ts`, and decide in `authorizeDocument` who may open which note.
 
 ## Next steps
 
-- **Sign-in.** Pass `authorizeDocument` and `authorize` to `createSyncHost` in `server/server.ts` to decide who may open and edit each note. See [Serve many documents](https://eastsun5566.github.io/articollab/#/sync?id=serve-many-documents).
+- **Sign-in.** Replace the anonymous sessions with your own accounts, as [Who is writing](#who-is-writing) describes, and decide in `authorizeDocument` who may open each note.
 - **Undo.** Create an undo manager and pass it as `history` to `ArticollabText`. See [Tiptap](https://eastsun5566.github.io/articollab/#/tiptap).
 - **Images and rules.** Add inline images or horizontal rules as [embeds](https://eastsun5566.github.io/articollab/#/tiptap?id=images-and-mentions).
 - **Postgres.** Replace the file store with a Postgres store on a pool, so several servers can share the notes. See [Persist the server](https://eastsun5566.github.io/articollab/#/sync?id=persist-the-server).
