@@ -10,6 +10,7 @@ import { createSyncHandler } from "@articollab/sync";
 import { toFetchRequest, toNodeListener } from "@articollab/sync/node";
 import { keepSafeLinks, Note } from "./schema.js";
 import { createProposalHandler } from "./proposal.ts";
+import { createVersionHandler } from "./versions.ts";
 import { createBrowserAssetHandler } from "../shared/assets.ts";
 import { selectionSchema } from "../shared/presence.js";
 
@@ -29,7 +30,8 @@ function prosemirrorModules(): Map<string, string> {
 
 /**
  * Localhost host: the sync handler with presence, as WebSocket /sync/socket and as HTTP routes under
- * /sync/, plus the page's fixed assets. The server keeps only http: and https: links.
+ * /sync/, plus the page's fixed assets, the proposal routes and the version routes. The server keeps
+ * only http: and https: links.
  */
 export async function startRichEditorServer(
   server: ServerDocument<typeof Note.definition> = createServer(Note, { resolve: keepSafeLinks }), presenceTtl = 30_000
@@ -43,7 +45,7 @@ export async function startRichEditorServer(
     ["/shared/sync-ui.js", { file: join(directory, "../shared/sync-ui.js"), type: javascript }],
     ["/shared/presence.js", { file: join(directory, "../shared/presence.js"), type: javascript }],
   ]);
-  for (const name of ["page", "editor", "schema", "proposal-panel"]) {
+  for (const name of ["page", "editor", "schema", "proposal-panel", "versions-panel"]) {
     entries.set(`/rich-editor/${name}.js`, { file: join(directory, `${name}.js`), type: javascript });
   }
   for (const [name, file] of prosemirrorModules()) entries.set(`/prosemirror/${name}.js`, { file, type: javascript });
@@ -54,12 +56,14 @@ export async function startRichEditorServer(
   });
   const sync = toNodeListener(handle);
   const proposals = toNodeListener(createProposalHandler(server, documentId, () => handle.notify()));
+  const versions = toNodeListener(createVersionHandler(server, handle, documentId));
   const sockets = new WebSocketServer({ noServer: true });
 
   const http = createHttpServer((request, response) => {
     const path = (request.url ?? "/").split("?", 1)[0]!;
     if (path.startsWith("/sync/")) { sync(request, response); return; }
     if (path === "/proposal" || path === "/proposal/approve") { proposals(request, response); return; }
+    if (path === "/versions" || path.startsWith("/versions/")) { versions(request, response); return; }
     if (path === "/document" && request.method === "GET") {
       request.resume();
       response.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });

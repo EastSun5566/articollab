@@ -119,6 +119,14 @@ Two ProseMirror editors share one Text. Bold, italic, code and links are [marks]
 
 The host keeps one proposal in memory, so reloading the tab keeps it and restarting the host starts fresh. Select plain text in one paragraph. Approval checks the current document on the server.
 
+### Save and restore versions
+
+1. Type some text, enter a name under **Versions** and click **Save version**.
+2. Change the text: rewrite it, make it bold, add an image. Turn writer B **Offline** and type at the end.
+3. Click **Preview** to see the version's text, then **Restore**. Writer A shows the version again at once. When B goes online, its offline edit merges with the restore.
+
+A version is what `server.snapshot()` returned. [`versions.ts`](rich-editor/versions.ts) keeps them in memory, so restarting the host starts fresh; an application stores them in its database. Restoring one calls [`handle.restore(snapshot)`](../docs/sync.md#versions-and-restore). It is a new commit, so it does not rewrite history and the server's link policy checks it. To undo a restore, save a version first and restore that one.
+
 [`editor.js`](rich-editor/editor.js) adds the [`textSync`](../docs/prosemirror.md) plugin from `@articollab/prosemirror`, which keeps the editor in one standard shape and writes each transaction's change to the Text. It compares only the top-level nodes a change touched, so a keystroke costs about the same in a long document as in a short one. During a composition, edits from elsewhere wait, so the input method's text is left alone; the confirmed text is then written into the Text as it is by then.
 
 ## Tiptap in React
