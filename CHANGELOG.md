@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [0.13.0](https://github.com/EastSun5566/articollab/compare/v0.12.0...v0.13.0) (2026-12-01)
+
+### Upgrading from 0.12
+
+* The wire and checkpoint formats are unchanged. 0.12 and 0.13 readers can share documents that use the same schema and lineage.
+* To bind writer sessions to users, record the owner in `registered` and check it in `authorize`. Writer IDs are sequential and visible to other writers. See [Authenticate writers](docs/sync.md#authenticate-writers).
+
+### Features
+
+* Bind a [CodeMirror 6 editor](docs/codemirror.md) to a Text with `@articollab/codemirror`. The binding supports input methods and remote selections, and exposes formatting state for the `decorate` callback.
+* Serve a Fetch handler with `toNodeListener` from `@articollab/sync/node`. Use `toFetchRequest` to pass WebSocket upgrade headers, including cookies, to `authorize`. See [Sync adapter](docs/sync.md).
+* Record who registered each writer session with the `registered` hook in `createSyncHandler` or `createSyncHost`.
+
+### Examples
+
+* Start a collaborative notes app from the [Tiptap and React starter](templates/tiptap-react/README.md) with `npx degit EastSun5566/articollab/templates/tiptap-react`.
+* Try private lists and a read-only user in the [React todo example](examples/README.md#react-todo-list).
+* Run the [Text Editor example](examples/README.md#text-editor), now built on `@articollab/codemirror`.
+
 ## [0.12.0](https://github.com/EastSun5566/articollab/compare/v0.11.0...v0.12.0) (2026-11-30)
 
 ### Upgrading from 0.11
