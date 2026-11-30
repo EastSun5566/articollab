@@ -153,4 +153,4 @@ Movable-tree CRDTs need a dedicated algorithm for concurrent moves; here the ser
 
 ## Shared helpers
 
-`examples/shared/` holds the small pieces the examples share: a static asset server, a bridge from `node:http` to a Fetch API handler (frameworks such as Hono accept the handler directly), the sync status badge with its offline switch and the IndexedDB writer stores.
+`examples/shared/` holds the small pieces the examples share: a static asset server, the sync status badge with its offline switch and the IndexedDB writer stores.

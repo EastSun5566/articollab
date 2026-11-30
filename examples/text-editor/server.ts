@@ -6,9 +6,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { WebSocketServer } from "ws";
 import { createServer, type ServerDocument } from "@articollab/core";
 import { createSyncHandler } from "@articollab/sync";
+import { toFetchRequest, toNodeListener } from "@articollab/sync/node";
 import { keepSafeLinks, Note } from "./schema.js";
 import { createBrowserAssetHandler } from "../shared/assets.ts";
-import { toNodeListener } from "../shared/fetch-bridge.ts";
 import { selectionSchema } from "../shared/presence.js";
 
 /**
@@ -58,7 +58,7 @@ export async function startTextEditorServer(
     if ((incoming.url ?? "/").split("?", 1)[0] !== "/sync/socket") { socket.destroy(); return; }
     sockets.handleUpgrade(incoming, socket, head, (ws) => {
       // The upgrade request is what authorize() would see for every message.
-      const connection = handle.accept(ws, new Request(new URL(incoming.url ?? "/", "http://127.0.0.1")));
+      const connection = handle.accept(ws, toFetchRequest(incoming));
       ws.on("message", (data) => { connection.message(Array.isArray(data) ? Buffer.concat(data) : data); });
       ws.on("close", () => { connection.close(); });
     });

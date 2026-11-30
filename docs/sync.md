@@ -12,7 +12,7 @@ pnpm add @articollab/core @articollab/sync
 
 ## Serve the routes
 
-Mount `createSyncHandler` under a path such as `/sync/` in your HTTP host. It takes a Fetch API `Request` and returns a `Response`. With `node:http`, use a [bridge that adapts requests and streams responses](https://github.com/EastSun5566/articollab/blob/main/examples/shared/fetch-bridge.ts).
+Mount `createSyncHandler` under a path such as `/sync/` in your HTTP host. It takes a Fetch API `Request` and returns a `Response`, so frameworks such as Hono accept it directly.
 
 Supply your application's `authorizeWriter` and `saveServerCheckpoint` functions.
 
@@ -41,6 +41,19 @@ export const handleSync = createSyncHandler(Board, server, {
 Authenticate callers and authorize each request, including the requested `clientId` on submissions and rejections. The handler waits for `saveCheckpoint` before serving a commit. If saving fails, restore the last saved checkpoint and recreate the handler.
 
 `saveCheckpoint` receives the whole server checkpoint after every change, so each save grows with the document and its history. To save only what changed, [persist the server](#persist-the-server) instead.
+
+With Node's `http` module, serve the handler with `toNodeListener` from `"@articollab/sync/node"`. It streams event streams as they are written, and the request's `signal` aborts when the client disconnects:
+
+```ts
+import { createServer as createHttpServer } from "node:http";
+import { toNodeListener } from "@articollab/sync/node";
+
+const sync = toNodeListener(handleSync);
+createHttpServer((request, response) => {
+  if (request.url?.startsWith("/sync/")) sync(request, response);
+  else response.writeHead(404).end();
+}).listen(8080);
+```
 
 ## Persist the server
 
@@ -214,18 +227,16 @@ WebSocket requires [Articollab 0.10 or later](reference.md#compatibility).
 
 Over a WebSocket, a writer's requests and pushes share one connection. That suits frequent presence updates, such as carets, and hosts built around sockets. HTTP with SSE stays the simpler default: it passes through proxies and CDNs that stream responses, and headers carry authorization.
 
-The same handler serves both. Give `accept` each socket with its upgrade request. With Node.js and the [`ws`](https://github.com/websockets/ws) package:
+The same handler serves both. Give `accept` each socket with its upgrade request: `authorize` sees that request for every message on the socket. With Node.js and the [`ws`](https://github.com/websockets/ws) package, `toFetchRequest` turns the upgrade request into a `Request` with all its headers, such as cookies and `Authorization`:
 
 ```ts
 import { WebSocketServer } from "ws";
+import { toFetchRequest } from "@articollab/sync/node";
 
 const sockets = new WebSocketServer({ noServer: true });
 httpServer.on("upgrade", (incoming, socket, head) => {
   sockets.handleUpgrade(incoming, socket, head, (ws) => {
-    const request = new Request(new URL(incoming.url ?? "/", "https://example.com"), {
-      headers: { cookie: incoming.headers.cookie ?? "" },
-    });
-    const connection = handleSync.accept(ws, request);
+    const connection = handleSync.accept(ws, toFetchRequest(incoming));
     ws.on("message", (data) => connection.message(Array.isArray(data) ? Buffer.concat(data) : data));
     ws.on("close", () => connection.close());
   });
