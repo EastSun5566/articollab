@@ -1,5 +1,5 @@
 import {
-  Annotation, ChangeSet, EditorState, Facet, StateEffect, StateField, Transaction,
+  Annotation, ChangeSet, EditorState, Facet, MapMode, StateEffect, StateField, Transaction,
   type ChangeSpec, type Extension, type Range, type StateEffectType,
 } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type Command, type ViewUpdate } from "@codemirror/view";
@@ -70,10 +70,11 @@ interface SyncedText extends Iterable<string> {
   insert(index: number, value: string): void;
   delete(index: number, count?: number): void;
   toString(): string;
-  toDelta(): readonly { readonly insert: string | Embed; readonly attributes?: Attributes }[];
-  blocks(): readonly { readonly index: number; readonly attributes: Attributes }[];
+  toDelta(index?: number, count?: number): readonly { readonly insert: string | Embed; readonly attributes?: Attributes }[];
+  blocks(index?: number, count?: number): readonly { readonly index: number; readonly attributes: Attributes }[];
   cursorAt(index: number, bind?: "left" | "right"): Cursor;
   cursorIndex(cursor: Cursor): number | undefined;
+  embedAt(index: number): Embed | undefined;
   observe(listener: (event: TextChangeEvent) => void): () => void;
 }
 
@@ -144,14 +145,15 @@ const formatting = StateField.define<TextFormatting>({
       });
       const kept = new Map<number, Attributes>();
       for (const line of lines) {
-        const from = tr.changes.mapPos(line.from, -1);
-        // A line that an edit joined to the one before it loses its entry.
-        if (tr.state.doc.lineAt(from).from === from) kept.set(from, line.attributes);
+        // A line whose "\n" was deleted, even if replaced, loses its entry: the Text says what a new one has.
+        const from = line.from === 0 ? 0 : tr.changes.mapPos(line.from, -1, MapMode.TrackBefore);
+        if (from !== null && tr.state.doc.lineAt(from).from === from) kept.set(from, line.attributes);
       }
       lines = [...kept].map(([from, attributes]) => ({ from, attributes }));
+      // An embed whose U+FFFC was deleted, even if replaced, is gone.
       embeds = embeds.flatMap((entry) => {
-        const from = tr.changes.mapPos(entry.from, 1), to = tr.changes.mapPos(entry.from + 1, -1);
-        return to - from === 1 ? [{ ...entry, from }] : [];
+        const from = tr.changes.mapPos(entry.from, 1, MapMode.TrackAfter);
+        return from === null ? [] : [{ ...entry, from }];
       });
     }
     for (const effect of tr.effects) {
@@ -360,11 +362,7 @@ export class TextBinding {
       if (this.failure !== undefined) throw this.failure.error;
       const next = textEdits(this.mirror, event);
       this.mirror = next.mirror;
-      const marks = (event.formats ?? []).map(({ index, count, attributes }) => ({
-        from: editorOffset(this.mirror, index), to: editorOffset(this.mirror, index + count), attributes,
-      }));
-      const lines = (event.blocks ?? []).map(({ index, attributes }) => ({ from: editorOffset(this.mirror, index), attributes }));
-      const embeds = (event.embeds ?? []).map(({ index, embed }) => ({ from: editorOffset(this.mirror, index), embed }));
+      const { marks, lines, embeds } = this.formattingOf(event);
       // This editor's own edit: the editor already shows it, and its formatting follows once the update ends.
       if (this.local) {
         this.localMarks.push(...marks);
@@ -377,7 +375,12 @@ export class TextBinding {
       const shared = this.composition?.shared ?? view.state;
       const changes = next.changes.filter(({ from, to, insert }) => shared.doc.sliceString(from, to, "\n") !== insert);
       if (changes.length === 0 && marks.length === 0 && lines.length === 0 && embeds.length === 0) return;
-      const effects = [setMarks.of(marks), setLines.of(lines), setEmbeds.of(embeds)];
+      let effects: StateEffect<unknown>[] = [setMarks.of(marks), setLines.of(lines), setEmbeds.of(embeds)];
+      if (this.composition === undefined && this.hasLocalFormatting) {
+        // This writer's own formatting is older: map it through the change and apply it first.
+        this.mapLocalFormatting(view.state.changes(changes));
+        effects = [...this.takeLocalFormatting(), ...effects];
+      }
       if (this.composition !== undefined) {
         // Kept out of the composing editor until the composition ends.
         const tr = shared.update({ changes, effects, annotations: internal.of(true) });
@@ -391,6 +394,51 @@ export class TextBinding {
       });
       this.scheduleRemote();
     });
+  }
+
+  /**
+   * The formatting an event changed, as effects in the editor's offsets after it. Inserted text can
+   * be text that is not new, such as text a rebase removed and put back with its marks, an embed or
+   * a "\n" that starts a paragraph with attributes. So the marks of inserted runs, each inserted
+   * U+FFFC and each paragraph after an inserted "\n" are read from the Text, along with what the
+   * event lists as changed.
+   */
+  private formattingOf(event: TextChangeEvent): TextFormatting {
+    const marks: MarkRange[] = [];
+    const embeds = new Map<number, Embed>();
+    const starts = new Set<number>();
+    // In ascending order, each change's elements land after the shifts of the changes before it.
+    let shift = 0;
+    for (const { index, deleteCount, insert } of event.changes.toReversed()) {
+      let position = index + shift;
+      for (const { insert: run, attributes } of insert.length === 0 ? [] : this.text.toDelta(position, insert.length)) {
+        // oxlint-disable-next-line typescript/no-misused-spread -- The Text counts code points, as the spread does.
+        const count = typeof run === "string" ? [...run].length : 1;
+        marks.push({ from: editorOffset(this.mirror, position), to: editorOffset(this.mirror, position + count), attributes: attributes ?? {} });
+        position += count;
+      }
+      insert.forEach((element, offset) => {
+        const at = index + shift + offset;
+        if (element === "\n") starts.add(at + 1);
+        else if (element === "\ufffc") {
+          const embed = this.text.embedAt(at);
+          if (embed !== undefined) embeds.set(at, embed);
+        }
+      });
+      shift += insert.length - deleteCount;
+    }
+    for (const { index, count, attributes } of event.formats ?? []) {
+      marks.push({ from: editorOffset(this.mirror, index), to: editorOffset(this.mirror, index + count), attributes });
+    }
+    for (const { index, embed } of event.embeds ?? []) embeds.set(index, embed);
+    const lines = new Map<number, Attributes>();
+    for (const start of starts) lines.set(start, this.text.blocks(start, 0).find((block) => block.index === start)?.attributes ?? {});
+    for (const { index, attributes } of event.blocks ?? []) lines.set(index, attributes);
+    return {
+      marks,
+      embeds: [...embeds].map(([index, embed]) => ({ from: editorOffset(this.mirror, index), embed })),
+      lines: [...lines].map(([index, attributes]) => ({ from: editorOffset(this.mirror, index), attributes })),
+    };
   }
 
   /** Writes the local edits of a view update to the Text; called from the plugin's update. */
@@ -468,8 +516,10 @@ export class TextBinding {
 
   startComposition(state: EditorState): void {
     if (this.composition !== undefined || !this.canWrite()) return;
+    // Formatting of this writer's last edits is part of what the composition starts from.
+    const base = this.hasLocalFormatting ? state.update({ effects: this.takeLocalFormatting(), annotations: internal.of(true) }).state : state;
     const empty = ChangeSet.empty(state.doc.length);
-    this.composition = { base: state, shared: state, draft: empty, incoming: empty };
+    this.composition = { base, shared: base, draft: empty, incoming: empty };
   }
 
   /** Writes a finished composition once, or none if `cancelled`, and shows what arrived meanwhile. */

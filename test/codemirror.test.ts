@@ -522,6 +522,27 @@ describe("CodeMirror formatting", () => {
     assert.equal(a.doc.state.body.toString(), b.doc.state.body.toString());
   });
 
+  it("drops an embed and a paragraph's attributes when an edit replaces their character", async (t) => {
+    const { a } = richNetwork();
+    a.doc.state.body.insert(0, "ab\ncd");
+    a.doc.state.body.insertEmbed(1, "image", "cat.png");
+    a.doc.state.body.formatBlocks(4, 0, "heading", 1);
+    const e = editor(t, a.doc);
+    assert.deepEqual(textFormatting(e.view.state).embeds, [{ from: 1, embed: { image: "cat.png" } }]);
+    assert.deepEqual(lines(e.view), [[4, { heading: 1 }]]);
+    // An input method replaces the embed's U+FFFC with one character.
+    e.compose.start();
+    e.compose.type({ changes: { from: 1, to: 2, insert: "好" } });
+    await e.compose.end();
+    // Typing over the "\n" joins the lines.
+    e.edit({ changes: { from: 3, to: 4, insert: "x" } });
+    await settle();
+    e.check();
+    assert.equal(a.doc.state.body.toString(), "a好bxcd");
+    assert.deepEqual(textFormatting(e.view.state).embeds, []);
+    assert.deepEqual(lines(e.view), []);
+  });
+
   it("lets an application format the selected text through its indices", (t) => {
     const { a } = richNetwork();
     const e = editor(t, a.doc);
