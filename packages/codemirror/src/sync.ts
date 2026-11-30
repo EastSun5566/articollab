@@ -466,8 +466,15 @@ export class TextBinding {
 
   private mapLocalFormatting(changes: ChangeSet): void {
     this.localMarks = this.localMarks.map((range) => ({ ...range, from: changes.mapPos(range.from, 1), to: changes.mapPos(range.to, -1) }));
-    this.localLines = this.localLines.map((line) => ({ ...line, from: changes.mapPos(line.from, -1) }));
-    this.localEmbeds = this.localEmbeds.map((entry) => ({ ...entry, from: changes.mapPos(entry.from, 1) }));
+    // As in the editor's state, a line or an embed whose character was deleted is gone.
+    this.localLines = this.localLines.flatMap((line) => {
+      const from = line.from === 0 ? 0 : changes.mapPos(line.from, -1, MapMode.TrackBefore);
+      return from === null ? [] : [{ ...line, from }];
+    });
+    this.localEmbeds = this.localEmbeds.flatMap((entry) => {
+      const from = changes.mapPos(entry.from, 1, MapMode.TrackAfter);
+      return from === null ? [] : [{ ...entry, from }];
+    });
   }
 
   /** Applies the formatting of this writer's own edits once the editor's update has ended. */
@@ -478,6 +485,11 @@ export class TextBinding {
       this.flushScheduled = false;
       const view = this.view;
       if (view === undefined || !this.hasLocalFormatting) return;
+      // Unformatted text where the editor shows no marks needs nothing, so plain typing costs no second update.
+      const shown = view.state.field(formatting).marks;
+      this.localMarks = this.localMarks.filter(({ from, to, attributes }) =>
+        Object.keys(attributes).length !== 0 || shown.some((range) => range.from < to && range.to > from));
+      if (!this.hasLocalFormatting) return;
       this.guard(() => { view.dispatch({ effects: this.takeLocalFormatting(), annotations: fromText.of(true) }); });
     });
   }

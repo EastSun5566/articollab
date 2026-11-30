@@ -14,7 +14,7 @@ Object.assign(globalThis, {
   requestAnimationFrame: (callback: (time: number) => void) => setTimeout(() => { callback(Date.now()); }, 0),
   cancelAnimationFrame: clearTimeout,
 });
-const { EditorSelection, EditorState } = await import("@codemirror/state");
+const { EditorSelection, EditorState, StateEffect } = await import("@codemirror/state");
 const { Decoration, EditorView } = await import("@codemirror/view");
 const {
   isComposing, redo, remoteSelections, resolveSelection, selectionCursors, selectionIndices, setRemoteSelections,
@@ -139,6 +139,18 @@ describe("CodeMirror text sync", () => {
     e.check();
     assert.equal(batches.length, 4);
     assert.equal(doc.state.body.toString(), "HL middle \ud83d!");
+  });
+
+  it("updates the editor once per keystroke in a Text without marks", async (t) => {
+    const { doc } = network();
+    const e = editor(t, doc);
+    let updates = 0;
+    e.view.dispatch({ effects: StateEffect.appendConfig.of(EditorView.updateListener.of(() => { updates++; })) });
+    updates = 0; // The listener also sees the update that adds it.
+    for (const key of ["a", "b", "😀"]) e.edit({ changes: { from: e.view.state.doc.length, insert: key } });
+    await settle();
+    e.check();
+    assert.equal(updates, 3);
   });
 
   it("sends nothing for selection-only, empty or same-content transactions", (t) => {
