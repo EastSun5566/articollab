@@ -3,9 +3,19 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { WebSocket as NodeWebSocket } from "ws";
 import { connectSync, createWebSocketTransport } from "@articollab/sync";
 import { Note } from "../src/schema.ts";
 import { start } from "../server/server.ts";
+
+/** The session cookie a browser gets when it loads the page. */
+async function session(url: string): Promise<string> {
+  const response = await fetch(url + "/");
+  await response.text();
+  const cookie = response.headers.getSetCookie()[0]?.split(";")[0] ?? "";
+  assert.ok(cookie.startsWith("session="), "the page sets a session cookie");
+  return cookie;
+}
 
 /** Waits until `condition` holds, while the writers sync over the network. */
 async function until(condition: () => boolean, what: string): Promise<void> {
@@ -16,9 +26,13 @@ async function until(condition: () => boolean, what: string): Promise<void> {
   }
 }
 
-/** A writer on a document of `url`'s server, as the browser connects but without a store. */
-function writer(url: string, documentId: string) {
-  return connectSync(Note, { transport: createWebSocketTransport({ url: `${url.replace("http", "ws")}/sync/${documentId}/socket` }) });
+/** A writer on a document of `url`'s server, as the browser connects with its cookie, but without a store. */
+async function writer(url: string, documentId: string, cookie?: string) {
+  const sent = cookie ?? await session(url);
+  class WithCookie extends NodeWebSocket { constructor(target: string) { super(target, { headers: { cookie: sent } }); } }
+  return connectSync(Note, {
+    transport: createWebSocketTransport({ url: `${url.replace("http", "ws")}/sync/${documentId}/socket`, WebSocket: WithCookie }),
+  });
 }
 
 test("two writers converge, the server drops unsafe links, and a restart keeps the note", async (t) => {
@@ -61,4 +75,51 @@ test("the server answers a malformed path and refuses other WebSocket upgrades",
   assert.equal((await fetch(`${server.url}/%E0`)).status, 400);
   const socket = new WebSocket(`${server.url.replace("http", "ws")}/elsewhere`);
   await new Promise<void>((resolve) => { socket.addEventListener("error", () => { resolve(); }); });
+});
+
+test("refuses writers without a session, and requests that use another session's writer", async (t) => {
+  const data = await mkdtemp(join(tmpdir(), "articollab-starter-"));
+  t.after(() => rm(data, { recursive: true, force: true }));
+  let server = await start({ port: 0, data });
+  t.after(() => server.close());
+
+  // No cookie: the socket is closed as forbidden.
+  const anonymous = new NodeWebSocket(`${server.url.replace("http", "ws")}/sync/notes/socket`);
+  const code = await new Promise<number>((resolve) => { anonymous.once("close", resolve); });
+  assert.equal(code, 1008);
+
+  // A page load with a valid cookie gets no new one.
+  const mine = await session(server.url);
+  const again = await fetch(server.url + "/", { headers: { cookie: mine } });
+  await again.text();
+  assert.deepEqual(again.headers.getSetCookie(), []);
+
+  const a = await writer(server.url, "notes", mine);
+  a.doc.state.body.insert(0, "mine");
+  await a.sync();
+  const clientId = a.doc.checkpoint().clientId;
+  a.close();
+
+  // Another browser naming A's writer session is refused.
+  const presence = (cookie: string) => fetch(`${server.url}/sync/notes/presence`, {
+    method: "POST", headers: { "Content-Type": "application/json", cookie }, body: JSON.stringify({ clientId, state: { selection: null } }),
+  });
+  const forged = await presence(await session(server.url));
+  assert.equal(forged.status, 403);
+  await forged.text();
+
+  // Names starting with "." are the server's own files.
+  const hidden = await fetch(`${server.url}/sync/.writers.json/clients`, { method: "POST", headers: { "Content-Type": "application/json", cookie: mine }, body: "{}" });
+  assert.equal(hidden.status, 403);
+  await hidden.text();
+
+  // After a restart, the same browser keeps its session and its writer.
+  await server.close();
+  server = await start({ port: 0, data });
+  const restored = await writer(server.url, "notes", mine);
+  assert.equal(restored.doc.state.body.toString(), "mine");
+  const owner = await presence(mine);
+  assert.equal(owner.status, 204, "the session that opened the writer still owns it");
+  await owner.text();
+  restored.close();
 });

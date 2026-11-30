@@ -4,18 +4,18 @@ import { extname, join, normalize } from "node:path";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer } from "ws";
 import { createSyncHost, openServer } from "@articollab/sync";
-import { openFileServerStore } from "@articollab/sync/node";
+import { openFileServerStore, toFetchRequest, toNodeListener } from "@articollab/sync/node";
 import { Note } from "../src/schema.ts";
 import { presenceSchema } from "../src/presence.ts";
 import { keepSafeLinks } from "./policy.ts";
-import { toNodeListener } from "./node-fetch.ts";
+import { openSessions, openWriters } from "./sessions.ts";
 
 const root = join(import.meta.dirname, "..");
 
 export interface StartOptions {
   /** 0 picks a free port. */
   readonly port?: number;
-  /** Where each document keeps its own directory of saved changes. */
+  /** Where each document keeps its own directory of saved changes, next to the session files `.session-secret` and `.writers.json`. */
   readonly data?: string;
   /** Serve the app through Vite, with hot reload, instead of from dist/. */
   readonly dev?: boolean;
@@ -27,19 +27,38 @@ export interface StartOptions {
  * - everything else: the app, from Vite in development or from dist/ after `npm run build`.
  */
 export async function start({ port = 5173, data = join(root, "data"), dev = false }: StartOptions = {}) {
+  const sessions = await openSessions(join(data, ".session-secret"));
+  const writers = await openWriters(join(data, ".writers.json"));
   // Every document of the Note schema, each opened from its own directory on first use.
   const host = createSyncHost(Note, {
     open: async (id) => openServer(Note, await openFileServerStore(join(data, id)), { resolve: keepSafeLinks }),
     presence: { schema: presenceSchema },
-    // Add authorizeDocument and authorize here to check who may open and write each document.
+    // Anyone with a session may open any note; names starting with "." are the session files.
+    // Check here who may open which note.
+    authorizeDocument: (request, id) => sessions.sessionOf(request) !== undefined && !id.startsWith("."),
+    // Who opened each writer session: later requests that name it must come from the same session.
+    registered: async (request, { document, clientId }) => {
+      const session = sessions.sessionOf(request);
+      if (session === undefined) throw new Error("authorizeDocument admitted only requests with a session");
+      await writers.record(document, clientId, session);
+    },
+    authorize: (request, { document, action, clientId }) => {
+      const session = sessions.sessionOf(request);
+      if (session === undefined) return false;
+      if (action === "register" || action === "catchUp") return true;
+      // Submissions, rejections and presence name a writer session: only its owner may use it.
+      return clientId !== undefined && writers.ownerOf(document, clientId) === session;
+    },
   });
   const sync = toNodeListener(host);
 
   const http = createServer();
   const app = dev ? await viteApp(http) : { listener: distApp(), close: async () => {} };
   http.on("request", (request, response) => {
-    if ((request.url ?? "/").startsWith("/sync/")) sync(request, response);
-    else app.listener(request, response);
+    if ((request.url ?? "/").startsWith("/sync/")) { sync(request, response); return; }
+    // The page gets the session cookie its sync requests then carry.
+    sessions.issue(request, response);
+    app.listener(request, response);
   });
 
   const sockets = new WebSocketServer({ noServer: true });
@@ -49,7 +68,8 @@ export async function start({ port = 5173, data = join(root, "data"), dev = fals
       return;
     }
     sockets.handleUpgrade(incoming, socket, head, (ws) => {
-      const connection = host.accept(ws, new Request(new URL(incoming.url ?? "/", "http://localhost")));
+      // With the upgrade request's headers, so authorize sees the session cookie for every message.
+      const connection = host.accept(ws, toFetchRequest(incoming));
       ws.on("message", (message) => { connection.message(Array.isArray(message) ? Buffer.concat(message) : message); });
       ws.on("close", () => { connection.close(); });
     });

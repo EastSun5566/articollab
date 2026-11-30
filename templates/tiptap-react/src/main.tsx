@@ -5,9 +5,9 @@ import { Note } from "./schema.ts";
 import { presenceSchema } from "./presence.ts";
 import { App } from "./App.tsx";
 
-// Each path is a document: /welcome, /meeting-notes, …
+// Each path is a document: /welcome, /meeting-notes, … Names starting with "." are the server's own files.
 const documentId = decodeURIComponent(location.pathname.slice(1)) || "welcome";
-if (!/^[A-Za-z0-9._~-]{1,200}$/.test(documentId)) throw new Error(`Not a document name: ${documentId}`);
+if (!/^[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,199}$/.test(documentId)) throw new Error(`Not a document name: ${documentId}`);
 
 // Unsent edits and this writer's session survive a reload. With slots, each open tab is its own writer.
 const store = await openIndexedDbStore({ database: "articollab-starter", key: documentId, slots: 8 });
