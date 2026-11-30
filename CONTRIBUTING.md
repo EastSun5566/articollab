@@ -163,6 +163,6 @@ Use the same repository and filename for Sync, React, ProseMirror, Tiptap and Co
    git push origin v<version>
    ```
 
-Pushing the tag starts the Release workflow. It publishes to npm through trusted publishing (OIDC): `vX.Y.Z` goes to `latest` and `vX.Y.Z-beta.N` to `beta`. The tag must match all five versions and point into `main`. CI builds, packs and dry-runs every package before publishing in dependency order.
+Pushing the tag starts the Release workflow. It publishes to npm through trusted publishing (OIDC): `vX.Y.Z` goes to `latest` and `vX.Y.Z-beta.N` to `beta`. The tag must match all six versions and point into `main`. CI builds, packs and dry-runs every package before publishing in dependency order.
 
-If publishing fails or verification times out, check all five package versions and dist-tags in the registry before doing anything. The upload may have succeeded. Never rerun the publish job, overwrite a published version or move its tag.
+If publishing fails or verification times out, check all six package versions and dist-tags in the registry before doing anything. The upload may have succeeded. Never rerun the publish job, overwrite a published version or move its tag.
