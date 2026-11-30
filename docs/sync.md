@@ -146,6 +146,33 @@ const sync = await connectSync(Board, { transport: createHttpTransport({ url: "h
 
 With Postgres, give every document's store the same [pool](#persist-the-server). A few connections then serve however many documents are open, and a host that stalls past its lease stops writing documents another host has taken over.
 
+## Authenticate writers
+
+Authenticate every request, then check that a request naming a writer session comes from whoever opened it. Writer IDs are not secrets: they are numbered in order (`client-1`, `client-2`, …), and other writers see them in presence and commits.
+
+`registered` tells you who opened each session. The handler calls it with the registration request after the new session is saved and before answering, so record the owner there and check it in `authorize`:
+
+```ts
+export const handleSync = createSyncHandler(Board, server, {
+  // Save the owner with your users, next to the server's store: writers keep their sessions across restarts.
+  registered: (request, { clientId }) => writers.save(clientId, userOf(request)),
+  authorize: (request, { action, clientId }) => {
+    const user = userOf(request); // For example, from a signed session cookie.
+    if (user === undefined) return false;
+    if (action === "register" || action === "catchUp") return true;
+    // Submissions, rejections and presence name a session: only its owner may use it.
+    return clientId !== undefined && writers.owner(clientId) === user.id && (action === "presence" || user.canEdit);
+  },
+});
+```
+
+- If `registered` throws or rejects, the handler closes the session and answers 500, so no session without an owner can be used.
+- It runs outside the write queue: a slow database delays only that registration.
+- A host's `registered` also receives the `document`, as its `authorize` does.
+- Over WebSocket, `authorize` sees the upgrade request for every message on the socket. Browsers cannot set headers on a WebSocket, so rely on a cookie, and pass the upgrade request with [`toFetchRequest`](#use-websocket) to keep it.
+
+The [React todo example](https://github.com/EastSun5566/articollab/blob/main/examples/README.md#react-todo-list) signs in writers this way, with a read-only user and private lists.
+
 ## Connect a client
 
 ```ts
