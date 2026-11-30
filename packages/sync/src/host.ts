@@ -14,7 +14,7 @@ export interface HostedDocument<S extends SchemaShape> {
 }
 
 export interface SyncHostOptions<S extends SchemaShape>
-  extends Omit<SyncHandlerOptions<S>, "saveCheckpoint" | "persist" | "authorize"> {
+  extends Omit<SyncHandlerOptions<S>, "saveCheckpoint" | "persist" | "authorize" | "registered"> {
   /**
    * Opens a document's server, such as with `openServer()`, the first time a request needs it and
    * again after it was unloaded. Return `undefined` for a document that does not exist: the request
@@ -28,6 +28,11 @@ export interface SyncHostOptions<S extends SchemaShape>
     request: Request,
     context: { readonly document: string; readonly action: SyncAction; readonly clientId?: string }
   ) => boolean | Promise<boolean>;
+  /** Records who owns each new writer session of the document, as the handler's `registered` does. */
+  readonly registered?: (
+    request: Request,
+    context: { readonly document: string; readonly clientId: string }
+  ) => void | Promise<void>;
   /**
    * The document a request is for, or `undefined` for none (404). By default, the path segment before
    * the route, as in `/sync/<id>/batches` or `/sync/<id>/socket`, when it matches `^[A-Za-z0-9._~-]{1,200}$`.
@@ -116,7 +121,7 @@ type Refusal = "unknown" | "full";
  */
 export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>, options: SyncHostOptions<S>): SyncHost<S> {
   const {
-    open, authorizeDocument, authorize, documentId = defaultDocumentId, onError,
+    open, authorizeDocument, authorize, registered, documentId = defaultDocumentId, onError,
     idleTimeout: idleOption = 60_000, maxDocuments: maxOption = 1000, ...handlerOptions
   } = options;
   if (typeof open !== "function") throw new TypeError("open must be a function");
@@ -186,6 +191,10 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
           ...(authorize === undefined ? {} : {
             authorize: (request: Request, context: { readonly action: SyncAction; readonly clientId?: string }) =>
               authorize(request, { ...context, document: id }),
+          }),
+          ...(registered === undefined ? {} : {
+            registered: (request: Request, context: { readonly clientId: string }) =>
+              registered(request, { ...context, document: id }),
           }),
         });
         return { document, handler };

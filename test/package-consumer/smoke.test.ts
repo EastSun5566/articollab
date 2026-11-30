@@ -543,7 +543,7 @@ import {
   PayloadValidationError, type StandardSchemaV1, type PayloadOf, type ServerLogEntry, type JsonValue,
 } from "@articollab/core";
 import {
-  connectSync, createSyncHandler, type SyncClient, type SyncHandler, type SyncPushState, type SyncStatus,
+  connectSync, createSyncHandler, type SyncClient, type SyncHandler, type SyncHandlerOptions, type SyncPushState, type SyncStatus,
   type PresenceSyncClient, type SyncPresence, type SyncPresenceOptions, type SyncHandlerPresenceOptions,
   type SyncSubscription, type SyncTransport, type CheckpointStore, type ConnectSyncOptions, openIndexedDbStore,
   type IndexedDbCheckpointStore,
@@ -579,6 +579,8 @@ type FileLocks = Expect<Equal<keyof FileStoreOptions, "locks" | "fs">>;
 type NodeListener = Expect<Equal<ReturnType<typeof toNodeListener>, (incoming: IncomingMessage, outgoing: ServerResponse) => void>>;
 type NodeRequest = Expect<Equal<ReturnType<typeof toFetchRequest>, Request>>;
 type NodeRequestOptions = Expect<Equal<keyof FetchRequestOptions, "signal">>;
+type Registered = Expect<Equal<Parameters<NonNullable<SyncHandlerOptions<Shape>["registered"]>>[1], { readonly clientId: string }>>;
+type HostRegistered = Expect<Equal<Parameters<NonNullable<SyncHostOptions<Shape>["registered"]>>[1], { readonly document: string; readonly clientId: string }>>;
 // @ts-expect-error A store needs a database and key.
 void openIndexedDbStore({ database: "d" });
 // @ts-expect-error Slots are a number.
