@@ -3,14 +3,25 @@ import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { describe, it, type TestContext } from "node:test";
 import { promisify } from "node:util";
-import { EditorSelection, type EditorState, type TransactionSpec } from "@codemirror/state";
+import { Window } from "happy-dom";
+import { EditorSelection, type TransactionSpec } from "@codemirror/state";
 import { createServer, createUndoManager } from "@articollab/core";
 import { connectSync, createHttpTransport, createWebSocketTransport } from "@articollab/sync";
 import { Note } from "../schema.js";
-import { createTextBinding, remoteRanges } from "../binding.js";
 import { createOfflineSwitch, describeSync } from "../../shared/sync-ui.js";
 import { selectionOf, selectionSchema } from "../../shared/presence.js";
 import { startTextEditorServer } from "../server.ts";
+
+// A DOM for @codemirror/view, which reads it when it is first imported.
+const window = new Window();
+Object.assign(globalThis, {
+  window, document: window.document, MutationObserver: window.MutationObserver,
+  requestAnimationFrame: (callback: (time: number) => void) => setTimeout(() => { callback(Date.now()); }, 0),
+  cancelAnimationFrame: clearTimeout,
+});
+const { EditorView } = await import("@codemirror/view");
+const { remoteSelections, resolveSelection, selectionCursors, setRemoteSelections, textSync } = await import("@articollab/codemirror");
+type RemoteSelection = import("@articollab/codemirror").RemoteSelection;
 
 /** Waits for `condition` with real timers: writers synchronize on their own. */
 async function until(condition: () => boolean, what: string, timeout = 5000): Promise<void> {
@@ -33,29 +44,49 @@ async function fixture(t: TestContext, server = createServer(Note), presenceTtl?
       : createWebSocketTransport({ url: host.url.replace("http:", "ws:") + "/sync/socket", WebSocket: network.WebSocket });
     const sync = await connectSync(Note, { pollInterval: 0, retry: { initialDelay: 20, maxDelay: 100 },
       presence: { schema: selectionSchema }, transport });
-    let rendered: EditorState | undefined;
     const history = options.undo === true ? createUndoManager(sync.doc, { paths: ["body"] }) : undefined;
     const errors: unknown[] = [];
-    const binding = createTextBinding(sync.doc, {
-      update(transactions) {
-        for (const transaction of transactions) { assert.equal(transaction.startState, rendered); rendered = transaction.state; }
-      },
-      canEdit: () => sync.status !== "failed" && sync.status !== "gap",
-      onError(error) { errors.push(error); },
-      onCompositionBoundary: () => { history?.stopCapturing(); },
+    const parent = window.document.createElement("div");
+    window.document.body.append(parent);
+    const view = new EditorView({
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- happy-dom implements the DOM's HTMLElement.
+      parent: parent as unknown as HTMLElement,
+      doc: sync.doc.state.body.toString(),
+      extensions: [
+        textSync(sync.doc, "body", {
+          ...(history === undefined ? {} : { history }),
+          canEdit: () => sync.status !== "failed" && sync.status !== "gap",
+          onError(error) { errors.push(error); },
+        }),
+        remoteSelections(),
+      ],
     });
-    rendered = binding.state;
-    cleanups.push(() => { binding.destroy(); history?.destroy(); sync.close(); });
+    cleanups.push(() => { view.destroy(); parent.remove(); history?.destroy(); sync.close(); });
     await sync.sync().catch(() => {}); // The first pass opens the push channel.
-    return { sync, network, binding, errors, history,
-      text: () => binding.state.doc.toString(),
+    const event = (type: string, init: Record<string, unknown> = {}) => {
+      const Event = type.startsWith("composition") ? window.CompositionEvent : window.KeyboardEvent;
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- happy-dom implements the DOM's events.
+      view.contentDOM.dispatchEvent(new Event(type, { bubbles: true, cancelable: true, ...init }) as unknown as Event);
+    };
+    let remote: readonly RemoteSelection[] = [];
+    return { sync, network, view, errors, history,
+      text: () => view.state.doc.toString(),
       pending: () => sync.doc.checkpoint().pendingBatches.length,
-      edit(spec: TransactionSpec) { binding.dispatch([binding.state.update(spec)]); },
-      check() {
-        assert.equal(rendered, binding.state);
-        assert.equal(rendered.doc.toString(), sync.doc.state.body.toString());
-        assert.deepEqual(binding.elements, Array.from(sync.doc.state.body));
+      edit(spec: TransactionSpec) { view.dispatch(spec); },
+      /** An input method composition: candidates are compose transactions, confirmed at `end`. */
+      compose: {
+        start() { event("compositionstart"); },
+        type(spec: TransactionSpec) { view.dispatch({ ...spec, userEvent: "input.type.compose" }); },
+        async end() { event("compositionend"); await new Promise((resolve) => setTimeout(resolve, 0)); },
       },
+      selectionCursors: () => selectionCursors(view.state)!,
+      setRemote(selections: readonly RemoteSelection[]) { remote = selections; return setRemoteSelections(view, selections); },
+      /** The remote selections as they are placed now: the selected text and where they end. */
+      shown: () => remote.flatMap(({ selection }) => {
+        const range = resolveSelection(view.state, selection);
+        return range === undefined ? [] : [view.state.doc.sliceString(range.from, range.to) + "@" + String(range.to)];
+      }),
+      check() { assert.equal(view.state.doc.toString(), sync.doc.state.body.toString()); },
     };
   }
   return { host, server, connect };
@@ -68,16 +99,16 @@ describe("Text editor on the sync adapter", { timeout: 30_000 }, () => {
     await until(() => a.sync.push === "open" && b.sync.push === "open", "both push channels");
     a.edit({ changes: { from: 0, insert: "ABC" } });
     await until(() => b.text() === "ABC" && a.pending() === 0, "initial text");
-    a.binding.startComposition();
-    a.edit({ changes: { from: 0, to: 2, insert: "ㄏ" } });
-    a.edit({ changes: { from: 1, insert: "ㄠ" } });
+    a.compose.start();
+    a.compose.type({ changes: { from: 0, to: 2, insert: "ㄏ" } });
+    a.compose.type({ changes: { from: 1, insert: "ㄠ" } });
     b.edit({ changes: { from: 1, insert: "X" } });
     await until(() => a.sync.doc.state.body.toString() === "AXBC", "queued peer edit");
     assert.equal(a.text(), "ㄏㄠC");
     assert.equal(f.server.snapshot().serverSeq, 2);
     assert.equal(a.pending(), 0);
-    a.edit({ changes: { from: 0, to: 2, insert: "好" } });
-    a.binding.finishComposition();
+    a.compose.type({ changes: { from: 0, to: 2, insert: "好" } });
+    await a.compose.end();
     await until(() => b.text() === "好XC" && a.pending() === 0, "confirmed composition");
     a.check(); b.check();
     const commits = f.server.commitsSince(1);
@@ -96,11 +127,11 @@ describe("Text editor on the sync adapter", { timeout: 30_000 }, () => {
     await until(() => a.sync.push === "open" && b.sync.push === "open", "both push channels");
     a.network.set(true);
     await until(() => a.sync.push !== "open", "A going offline");
-    a.binding.startComposition();
-    a.edit({ changes: { from: 0, insert: "ㄏㄠ" } });
+    a.compose.start();
+    a.compose.type({ changes: { from: 0, insert: "ㄏㄠ" } });
     assert.equal(a.pending(), 0);
-    a.edit({ changes: { from: 0, to: 2, insert: "好😀" } });
-    a.binding.finishComposition();
+    a.compose.type({ changes: { from: 0, to: 2, insert: "好😀" } });
+    await a.compose.end();
     assert.equal(a.pending(), 1);
     assert.equal(f.server.snapshot().serverSeq, 0);
     await until(() => a.sync.status === "retrying", "A's offline submission failing");
@@ -149,7 +180,8 @@ describe("Text editor on the sync adapter", { timeout: 30_000 }, () => {
     assert.equal(a.text(), "");
     assert.equal(a.sync.doc.replayConflict?.batch.seq, 2);
     assert.deepEqual(describeSync(a.sync.status, a.sync.push, false).state, "blocked");
-    assert.throws(() => a.edit({ changes: { from: 0, insert: "not yet" } }));
+    a.edit({ changes: { from: 0, insert: "not yet" } });
+    assert.equal(a.text(), "", "the edit is refused while blocked");
     assert.equal(await a.sync.rejectPending(), true);
     a.edit({ changes: { from: 0, insert: "ok😀" } });
     await until(() => b.text() === "ok😀" && a.pending() === 0, "the edit after discarding");
@@ -223,7 +255,8 @@ describe("Text editor on the sync adapter", { timeout: 30_000 }, () => {
     assert.deepEqual(a.sync.doc.checkpoint().pendingBatches, []);
     assert.equal(a.sync.doc.state.body.toString(), "X");
     assert.equal(a.text(), "x", "the listener failed before observers ran");
-    assert.throws(() => a.edit({ changes: { from: 0, insert: "more" } }));
+    a.edit({ changes: { from: 0, insert: "more" } });
+    assert.equal(a.text(), "x", "the failed writer refuses edits");
   });
 
   it("shares cursor presence that outruns commits, then resolves it once the text arrives", async (t) => {
@@ -235,33 +268,32 @@ describe("Text editor on the sync adapter", { timeout: 30_000 }, () => {
       return holdBatches && url.endsWith("/batches") ? Promise.reject(new TypeError("batch held")) : fetch(input, init);
     } });
     await until(() => a.sync.push === "open" && b.sync.push === "open", "both push channels");
-    const showB = () => a.binding.setRemote([...a.sync.presence.peers.values()].flatMap((state) => {
+    const showB = () => a.setRemote([...a.sync.presence.peers.values()].flatMap((state) => {
       const selection = selectionOf(state);
       return selection === null ? [] : [{ label: "B", selection }];
     }));
-    const shown = () => a.binding.state.field(remoteRanges).map(({ from, to }) => a.binding.state.doc.sliceString(from, to) + "@" + to);
     const peerSelection = () => JSON.stringify([...a.sync.presence.peers.values()].map(selectionOf));
     a.edit({ changes: { from: 0, insert: "Hello 😀 world" } });
     await until(() => b.text() === "Hello 😀 world", "B to receive the text");
 
     b.edit({ selection: EditorSelection.range(9, 14) });
-    b.sync.presence.set({ selection: b.binding.selectionCursors() });
+    b.sync.presence.set({ selection: b.selectionCursors() });
     await until(() => a.sync.presence.peers.size === 1, "A to receive B's selection over the push channel");
-    assert.deepEqual(showB(), [{ label: "B", resolved: true, from: 8, to: 13 }]);
-    assert.deepEqual(shown(), ["world@14"]);
+    assert.deepEqual(showB(), [{ label: "B", resolved: true }]);
+    assert.deepEqual(a.shown(), ["world@14"]);
 
     holdBatches = true;
     b.edit({ changes: { from: 14, insert: "!!" }, selection: EditorSelection.cursor(16) });
-    const ahead = b.binding.selectionCursors();
+    const ahead = b.selectionCursors();
     b.sync.presence.set({ selection: ahead });
     await until(() => peerSelection() === JSON.stringify([ahead]), "B's caret, ahead of B's edit");
     assert.equal(a.text(), "Hello 😀 world", "B's edit is still held");
     assert.deepEqual(showB(), [{ label: "B", resolved: false }], "B's caret is in text A has not received");
-    assert.deepEqual(shown(), []);
+    assert.deepEqual(a.shown(), []);
     holdBatches = false;
     await b.sync.sync();
-    await until(() => (showB(), shown().length === 1), "the caret to resolve");
-    assert.deepEqual(shown(), ["@16"]);
+    await until(() => a.shown().length === 1, "the caret to resolve");
+    assert.deepEqual(a.shown(), ["@16"]);
 
     b.sync.close();
     await until(() => a.sync.presence.peers.size === 0, "B's caret to go when B stops");
@@ -274,7 +306,7 @@ describe("Text editor on the sync adapter", { timeout: 30_000 }, () => {
     const f = await fixture(t, createServer(Note), 200), a = await f.connect(), b = await f.connect({ http: true });
     await until(() => a.sync.push === "open" && b.sync.push === "open", "both push channels");
     b.sync.presence.set({ selection: null });
-    b.sync.presence.set({ selection: b.binding.selectionCursors() });
+    b.sync.presence.set({ selection: b.selectionCursors() });
     await until(() => a.sync.presence.peers.size === 1, "B's caret");
     // B's page goes away without leaving: its re-sends stop, and the host expires its state.
     b.network.set(true);
@@ -284,7 +316,7 @@ describe("Text editor on the sync adapter", { timeout: 30_000 }, () => {
   it("drops a WebSocket writer's caret as soon as its socket closes, and an HTTP writer edits alongside", async (t) => {
     const f = await fixture(t), a = await f.connect({ http: true }), b = await f.connect();
     await until(() => a.sync.push === "open" && b.sync.push === "open", "both push channels");
-    b.sync.presence.set({ selection: b.binding.selectionCursors() });
+    b.sync.presence.set({ selection: b.selectionCursors() });
     await until(() => a.sync.presence.peers.size === 1, "B's caret over the socket");
     b.network.set(true); // Closes B's socket; the 30-second TTL never comes into play.
     await until(() => a.sync.presence.peers.size === 0, "B's caret to go with its socket", 2000);
@@ -316,7 +348,7 @@ describe("Text editor on the sync adapter", { timeout: 30_000 }, () => {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Parses this example's fixed import map, which is independently checked by fetching every target.
     const map = JSON.parse(match[1]!) as { imports: Record<string, string> };
     for (const route of [...Object.values(map.imports), "/dist/sync/index.js", "/text-editor/page.js", "/text-editor/editor.js",
-      "/text-editor/binding.js", "/text-editor/changes.js", "/text-editor/schema.js",
+      "/dist/codemirror/index.js", "/text-editor/schema.js",
       "/shared/sync-ui.js", "/shared/presence.js"]) {
       const asset = await fetch(f.host.url + route);
       assert.equal(asset.status, 200, route);
@@ -325,19 +357,19 @@ describe("Text editor on the sync adapter", { timeout: 30_000 }, () => {
       assert.equal(asset.headers.get("Cache-Control"), "no-store");
       assert.ok((await asset.text()).length > 0);
     }
-    for (const route of ["/src/index.ts", "/server.ts", "/presence-relay.ts", "/presence", "/sync-ui.js", "/browser-http-smoke/smoke.js", "/text-editor/actions.js", "/text-editor/presence.js", "/package.json",
+    for (const route of ["/src/index.ts", "/server.ts", "/presence-relay.ts", "/presence", "/sync-ui.js", "/browser-http-smoke/smoke.js", "/text-editor/actions.js", "/text-editor/presence.js", "/text-editor/binding.js", "/package.json",
       "/pnpm-lock.yaml", "/node_modules/@codemirror/view/dist/index.js", "/dist/core/index.js.map", "/dist/core/index.d.ts", "/sync/unknown"]) {
       const asset = await fetch(f.host.url + route); assert.equal(asset.status, 404, route); await asset.text();
     }
     const commits = await fetch(f.host.url + "/sync/commits?since=0");
     assert.equal(commits.status, 200); assert.deepEqual(await commits.json(), []);
-    const wrong = await fetch(f.host.url + "/text-editor/binding.js", { method: "POST", body: "ignored" });
+    const wrong = await fetch(f.host.url + "/text-editor/editor.js", { method: "POST", body: "ignored" });
     assert.equal(wrong.status, 405); await wrong.text();
     await f.host.close(); await f.host.close();
   });
 
   it("imports without DOM, fetch, registration or listening side effects", async () => {
-    const modules = ["server.ts", "page.js", "editor.js", "binding.js", "changes.js", "../shared/presence.js"];
+    const modules = ["server.ts", "page.js", "editor.js", "../shared/presence.js"];
     const script = `
       const { Server } = await import("node:http");
       Server.prototype.listen = () => { throw new Error("Unexpected listen"); };

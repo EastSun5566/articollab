@@ -383,6 +383,9 @@ importers:
 
   examples/text-editor:
     dependencies:
+      '@articollab/codemirror':
+        specifier: workspace:*
+        version: link:../../packages/codemirror
       '@articollab/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -402,6 +405,12 @@ importers:
       '@types/ws':
         specifier: ^8.18.2
         version: 8.18.2
+      happy-dom:
+        specifier: ^21.0.4
+        version: 21.0.4
+      playwright:
+        specifier: ^1.65.1
+        version: 1.65.1
 
   examples/tiptap-react:
     dependencies:

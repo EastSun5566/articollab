@@ -9,9 +9,12 @@
     "start": "node server.ts",
     "check": "tsc -p tsconfig.json",
     "lint": "oxlint --deny-warnings --report-unused-disable-directives",
-    "test": "node --unhandled-rejections=strict --test --test-concurrency=2 test/*.test.ts"
+    "test": "node --unhandled-rejections=strict --test --test-concurrency=2 test/*.test.ts",
+    "install:browser": "playwright install --only-shell chromium",
+    "test:browser": "node --unhandled-rejections=strict --test test/browser/*.test.ts"
   },
   "dependencies": {
+    "@articollab/codemirror": "workspace:*",
     "@articollab/core": "workspace:*",
     "@articollab/sync": "workspace:*",
     "@codemirror/state": "^6.7.6",
@@ -19,6 +22,8 @@
     "ws": "^8.23.0"
   },
   "devDependencies": {
-    "@types/ws": "^8.18.2"
+    "@types/ws": "^8.18.2",
+    "happy-dom": "^21.0.4",
+    "playwright": "^1.65.1"
   }
 }
