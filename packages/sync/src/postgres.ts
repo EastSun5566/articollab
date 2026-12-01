@@ -28,6 +28,11 @@ export interface PostgresServerStoreOptions {
   readonly table?: string;
   /** With `pool`: milliseconds a lease lasts unless renewed. The store renews it every third of this. Default 30000. */
   readonly leaseTtl?: number;
+  /**
+   * With `pool`: where other hosts can reach this one, such as `http://10.0.0.5:3000`, kept with the
+   * lease. A store that cannot open the document because this one holds it reports it as `holder`.
+   */
+  readonly address?: string;
 }
 
 const TABLE = /^[a-z_][a-z0-9_]{0,47}$/;
@@ -99,6 +104,11 @@ export async function openPostgresServerStore(options: PostgresServerStoreOption
   }
   const leaseTtl = pool === undefined ? 0 : integerOption(options.leaseTtl ?? 30_000, "leaseTtl", 1);
   if (pool === undefined && options.leaseTtl !== undefined) throw new TypeError("leaseTtl needs a pool");
+  const { address } = options;
+  if (address !== undefined) {
+    if (pool === undefined) throw new TypeError("address needs a pool");
+    if (typeof address !== "string" || address.length === 0) throw new TypeError("address must be a nonempty string");
+  }
   const checkpoints = `${table}_checkpoints`, entries = `${table}_entries`;
   const documents = opened.get(connection) ?? new Map<string, true | Promise<void>>();
   opened.set(connection, documents);
@@ -113,7 +123,8 @@ export async function openPostgresServerStore(options: PostgresServerStoreOption
   try {
     const leaseTable = pool === undefined ? "" :
       `CREATE TABLE IF NOT EXISTS ${table}_leases (document text PRIMARY KEY, epoch bigint NOT NULL,
-        owner text, expires_at timestamptz NOT NULL);`;
+        owner text, expires_at timestamptz NOT NULL);
+      ALTER TABLE ${table}_leases ADD COLUMN IF NOT EXISTS address text;`;
     // Bootstrap once per transaction on one connection, even when query() uses a pool.
     // The bigint lock key space is separate from the document guard's two integers.
     await connection.query(`
@@ -128,7 +139,7 @@ export async function openPostgresServerStore(options: PostgresServerStoreOption
       $articollab$`);
     guard = pool === undefined
       ? await lockedGuard(connection, table, document, checkpoints, entries)
-      : await leasedGuard(connection, table, document, checkpoints, entries, leaseTtl);
+      : await leasedGuard(connection, table, document, checkpoints, entries, leaseTtl, address);
   } catch (error) {
     documents.delete(name);
     throw error;
@@ -229,17 +240,25 @@ async function lockedGuard(
  * lease was taken over writes nothing.
  */
 async function leasedGuard(
-  pool: PostgresClient, table: string, document: string, checkpoints: string, entries: string, ttl: number
+  pool: PostgresClient, table: string, document: string, checkpoints: string, entries: string, ttl: number,
+  address: string | undefined
 ): Promise<Guard> {
   const leases = `${table}_leases`;
   const owner = crypto.randomUUID();
   const duration = "$3::bigint * interval '1 millisecond'";
   // Time comes from the database, so hosts with different clocks agree on when a lease expires.
-  const { rows } = await pool.query(`INSERT INTO ${leases} AS lease (document, epoch, owner, expires_at) ` +
-    `VALUES ($1, 1, $2, now() + ${duration}) ON CONFLICT (document) DO UPDATE ` +
-    "SET epoch = lease.epoch + 1, owner = EXCLUDED.owner, expires_at = EXCLUDED.expires_at " +
-    "WHERE lease.owner IS NULL OR lease.expires_at <= now() RETURNING epoch::text AS epoch", [document, owner, ttl]);
-  if (rows.length === 0) throw new CheckpointLockedError(`Server store is in use elsewhere: ${table} ${document}`);
+  const { rows } = await pool.query(`INSERT INTO ${leases} AS lease (document, epoch, owner, expires_at, address) ` +
+    `VALUES ($1, 1, $2, now() + ${duration}, $4) ON CONFLICT (document) DO UPDATE ` +
+    "SET epoch = lease.epoch + 1, owner = EXCLUDED.owner, expires_at = EXCLUDED.expires_at, address = EXCLUDED.address " +
+    "WHERE lease.owner IS NULL OR lease.expires_at <= now() RETURNING epoch::text AS epoch", [document, owner, ttl, address ?? null]);
+  if (rows.length === 0) {
+    // Who holds it, if it recorded where it can be reached; the lease may have lapsed meanwhile.
+    const { rows: holders } = await pool.query(
+      `SELECT address FROM ${leases} WHERE document = $1 AND owner IS NOT NULL AND expires_at > now()`, [document]);
+    const holder = holders.length === 0 ? null : column(holders, 0, "address");
+    throw new CheckpointLockedError(`Server store is in use elsewhere: ${table} ${document}`,
+      typeof holder === "string" && holder !== "" ? { holder } : {});
+  }
   const epoch = textColumn(rows, 0, "epoch");
   const lost = () => new CheckpointLockedError(`Server store lease was taken over: ${table} ${document}`);
   const held = `held AS (SELECT 1 FROM ${leases} WHERE document = $1 AND owner = $2 AND epoch = $3::bigint ` +
@@ -274,7 +293,7 @@ async function leasedGuard(
       clearInterval(renew);
       await renewing;
       // A lease already taken over stays with its new holder.
-      await pool.query(`UPDATE ${leases} SET owner = NULL, expires_at = now() WHERE document = $1 AND owner = $2 AND epoch = $3::bigint`,
+      await pool.query(`UPDATE ${leases} SET owner = NULL, address = NULL, expires_at = now() WHERE document = $1 AND owner = $2 AND epoch = $3::bigint`,
         [document, owner, epoch]);
     },
   };
