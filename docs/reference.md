@@ -4,7 +4,7 @@ Look up the public API and exact collaboration contracts here. For a runnable in
 
 ## Compatibility
 
-The next release adds [`restoreSnapshot`](#restore-a-snapshot), `handler.restore` and `host.restore`, [ranges](#ranges) on Text and editor [highlights](#highlights) for [comments](comments.md). Articollab 0.13 added the [CodeMirror binding](#codemirror), `toNodeListener`, `toFetchRequest` and the `registered` hook. Articollab 0.12 added Text range reads, [Text embeds](#text-embeds), the [ProseMirror plugin](#prosemirror), the [Tiptap extension](#tiptap), the [sync host](#sync-host), `handler.close()` and Postgres stores on a `pool`. Articollab 0.11 added the [React hooks](#react) and [server stores](#server-persistence). Articollab 0.10 added Text marks and paragraph attributes, undo and redo, `track()` and `settled()`, payload schemas, Counters, presence, store `slots` and the WebSocket transport. Articollab 0.9 added List moves and the `transform` event.
+The next release adds [`doc.rebase`](#rebase-after-a-history-gap) and resuming after a history gap, [`restoreSnapshot`](#restore-a-snapshot), `handler.restore` and `host.restore`, [ranges](#ranges) on Text and editor [highlights](#highlights) for [comments](comments.md). Articollab 0.13 added the [CodeMirror binding](#codemirror), `toNodeListener`, `toFetchRequest` and the `registered` hook. Articollab 0.12 added Text range reads, [Text embeds](#text-embeds), the [ProseMirror plugin](#prosemirror), the [Tiptap extension](#tiptap), the [sync host](#sync-host), `handler.close()` and Postgres stores on a `pool`. Articollab 0.11 added the [React hooks](#react) and [server stores](#server-persistence). Articollab 0.10 added Text marks and paragraph attributes, undo and redo, `track()` and `settled()`, payload schemas, Counters, presence, store `slots` and the WebSocket transport. Articollab 0.9 added List moves and the `transform` event.
 
 Upgrade every runtime that reads a document before it exchanges new operations or snapshot formats; see [Upgrading](upgrading.md).
 
@@ -27,6 +27,7 @@ Import from `"@articollab/core"`; internal modules and example helpers are not p
 | `doc.on("discard", listener)` | Subscribes to this writer's List `set()` and `move()` operations that the server applied after their element was deleted. |
 | `doc.on("transform", listener)` | Subscribes to this writer's batches that the server transformed or rejected. |
 | `doc.track(callback)`, `doc.settled(batch)` | Like `transact`, and also return the batch and a promise of its outcome; or that promise for any pending batch. |
+| `doc.rebase(snapshot, processedSeq)` | Starts again from a newer snapshot after a history gap, replaying the pending batches the server has not processed; see [Rebase after a history gap](#rebase-after-a-history-gap). |
 | `createUndoManager(doc, options?)` | Undo and redo for this writer's own changes; optional `captureTimeout` (default 500 ms), `maxSteps` (default 1000) and `paths`. |
 | `restoreSnapshot(doc, snapshot)` | Edits the document so that it reads as a snapshot, in one batch; see [Restore a snapshot](#restore-a-snapshot). |
 | `doc.state.body.observe(listener)` | Opt-in visible Text edits and format changes; returns an unsubscribe function. |
@@ -286,6 +287,7 @@ Edge cases:
 #### Server `change` events
 
 - Server events are `{ origin: "server", commit }`. They fire only when visible state or the replay-conflict descriptor changes, not just because an acknowledgement or watermark advanced.
+- In the next release, a [rebase](#rebase-after-a-history-gap) fires `{ origin: "rebase", serverSeq }` under the same condition.
 - Value, List and Map payloads compare with `Object.is`. List also compares visible permanent element IDs and their order, Text visible stable IDs, their marks and paragraph attributes, and Map visible keys.
 - List moves can require comparing the whole List. For a single remote move with no pending work or replay conflict, the moved element's index decides whether the order changed.
 - An accepted own commit is silent when that comparison and the conflict are unchanged.
@@ -523,6 +525,19 @@ An operation that is well formed but cannot apply to the current state is a coll
 - Trusted code may acknowledge abandoned batches with `server.reject(originalBatch)` and deliver the commits normally. Keep the original payload: the cancellation can meet an already accepted result.
 - Cancellation is not undo, and later edits that depend on cancelled insertions may stay blocked.
 
+### Rebase after a history gap
+
+In the next release, `doc.rebase(snapshot, processedSeq)` starts a writer again from a newer snapshot when `commitsSince` returns `null` for its watermark. `processedSeq` is the writer's session `lastSeq` from `server.listClients()`. Read it in the same turn as the snapshot, with no batch from this writer processed between them.
+
+- Pending batches with `seq <= processedSeq` are dropped: the snapshot holds their effect. Their `settled` promises never settle, as for batches never acknowledged.
+- The rest are replayed on top of the snapshot, as after any commit, and can set a replay conflict. Local sequences and ID allocation continue; the session is the same.
+- Collections are compared in full. Observers get the visible difference, elements both states hold keep their identity, and `change` listeners get `{ origin: "rebase", serverSeq }` when anything visible or the replay conflict changed.
+- It throws, changing nothing:
+  - inside a transaction or while listeners are being notified;
+  - for a snapshot of another schema, or one older than the writer's watermark;
+  - when `processedSeq` is not a safe integer from the last acknowledged sequence to the last local sequence.
+- It costs a full load of the snapshot, a replay of the remaining batches, and a comparison of every collection: about 100 ms for a 20,000-character Text with 50 pending batches.
+
 ### Server policy, rejection and retries
 
 #### Processing order
@@ -711,7 +726,7 @@ Import from `"@articollab/sync"`. It uses Core's document and adapter interfaces
 
 | API | Purpose |
 | --- | --- |
-| `connectSync(schema, { transport, checkpoint?, save?, store?, pollInterval?, retry?, push?, pushTimeout?, presence? })` | Creates or restores a `ClientDocument` that owns its `onBatch` and returns a `SyncClient`. Without `checkpoint`, or a checkpoint in `store`, it registers a session. |
+| `connectSync(schema, { transport, checkpoint?, save?, store?, pollInterval?, retry?, push?, pushTimeout?, presence?, resume? })` | Creates or restores a `ClientDocument` that owns its `onBatch` and returns a `SyncClient`. Without `checkpoint`, or a checkpoint in `store`, it registers a session. |
 | `openIndexedDbStore({ database, key, slots?, indexedDB?, locks? })`, `openFileStore(path, { locks?, fs? })` | Open a `CheckpointStore` after taking an exclusive lock; a lock held elsewhere throws `CheckpointLockedError`. The IndexedDB store is an `IndexedDbCheckpointStore` with the `slot` and `key` it took. |
 | `client.doc`, `client.status`, `client.error`, `client.push` | The document, the current `SyncStatus`, the failure while `status` is `"failed"`, and the push channel's `SyncPushState`. |
 | `client.sync()`, `client.rejectPending()` | Run a pass now, or confirm cancellation of the pending batches that exist when called. Both resolve `true` on success. |
@@ -848,7 +863,11 @@ With `pool`, any connections:
 - A pass saves the checkpoint if it changed and catches up. It then saves, submits the earliest pending batch and catches up until that batch is acknowledged.
 - Catch-up decodes every commit and checks that server sequences are consecutive before applying any.
 - Overlapping calls share one pass. Work created after its final pending check starts another pass.
-- A `null` catch-up result sets `"gap"` and keeps pending work.
+- A `null` catch-up result resumes, in the next release, unless `resume` is `false` or the transport has no `resume(clientId)`:
+  - It calls `transport.resume(clientId)` for `{ snapshot, lastSeq }`, decodes the snapshot, rebases onto it with `lastSeq`, saves, and goes on with the pass in the same session.
+  - A snapshot older than the watermark fails the client with `watermark_ahead`. An invalid snapshot, or a `lastSeq` the rebase refuses, also fails it.
+  - A retryable error retries the pass. Any other error from `resume`, such as 403 or 409, sets `"gap"`.
+- Otherwise a `null` catch-up result sets `"gap"` and keeps pending work.
 - A replay conflict sets `"blocked"` once the batches before the conflict are acknowledged. Submission waits for the conflict to clear or for `rejectPending()` to confirm cancellation.
 
 #### Retries and failure
@@ -892,7 +911,8 @@ With `pool`, any connections:
 - A failed save makes it answer 503 to every later request; recreate the server from its last saved checkpoint.
 - Catch-up and event streams read commits only between queued writes and their saves, so no commit is served or pushed before it is saved.
 - Catch-up and subscription requests with malformed watermarks return 400. A valid watermark ahead of the server returns 409 with `{ error, code: "watermark_ahead" }` over HTTP and WebSocket. The client enters `"failed"` and keeps pending work. See [how to diagnose this](sync.md#status-and-failures).
-- `authorize` receives the request and `{ action, clientId? }`; `false` answers 403.
+- `authorize` receives the request and `{ action, clientId? }`; `false` answers 403. The actions are `register`, `submit`, `reject`, `catchUp`, `presence` and, in the next release, `resume`, which names the session.
+- `POST resume` with `{ clientId }` answers, in the write queue, `{ snapshot, lastSeq }`: the current snapshot and the last batch sequence the server processed from that session. An unknown or closed session answers 409.
 - `registered(request, { clientId })` runs for each new session after it is saved and before the registration is answered, outside the write queue. If it throws or rejects, the session is closed, the close is saved and the request is answered with 500 `{ error: "Client session could not be recorded" }`. See [Authenticate writers](sync.md#authenticate-writers).
 - `notify()` pushes commits made outside the handler; call it after saving them.
 - `restore(snapshot)`, in the next release, runs in the write queue. It opens a writer session on the server, makes the edits [`restoreSnapshot`](#restore-a-snapshot) finds against `server.snapshot()`, has the server receive them as one batch through `resolve`, and closes the session; under `maxClients`, it needs a free session. It saves with `persist` or `saveCheckpoint`, pushes the commit and resolves to `{ commit }`. Where nothing differs it saves nothing and resolves to `undefined`. It loads the document and the snapshot once each, so a long restore holds the queue about as long as two writers joining from snapshots. A snapshot of another schema rejects with `WireDecodeError` before the server changes. It rejects after `close()`, and a failed save rejects it and fails the handler as for a writer's batch.
@@ -936,6 +956,7 @@ Messages are JSON objects. Each request has a non-negative integer `id`. Its rep
 | `{ id, type: "reject", batch }` | `POST rejections` | 204; 404 unless `allowRejections` |
 | `{ id, type: "commits", since }` | `GET commits` | 200, the commits or `null` |
 | `{ id, type: "presence", clientId, state }` | `POST presence` | 204; 404 unless `presence` |
+| `{ id, type: "resume", clientId }` | `POST resume` | 200, `{ snapshot, lastSeq }` |
 | `{ id, type: "subscribe", since }` | `GET events` | 200, then pushes |
 | `{ id, type: "unsubscribe" }` | — | 204 |
 

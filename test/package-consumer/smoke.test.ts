@@ -461,6 +461,18 @@ rangeWriter.state.body.insert(0, "hello world");
 const range = decodeCursorRange(roundTrip(rangeWriter.state.body.rangeAt(6, 5)));
 rangeWriter.state.body.insert(6, "big ");
 assert.deepEqual(rangeWriter.state.body.rangeIndex(range), { index: 10, count: 5 });
+const gapServer = createServer(Board, { maxHistory: 1 });
+const awayId = gapServer.openClient();
+const away = createClient(Board, { clientId: awayId, snapshot: gapServer.snapshot(), onBatch() {} });
+away.state.items.push("offline");
+const busy = createClient(Board, { clientId: gapServer.openClient(), onBatch: (batch) => gapServer.receive(batch) });
+busy.state.items.push("x"); busy.state.items.push("y");
+assert.equal(gapServer.commitsSince(0), null);
+const rebased = [];
+away.on("change", (event) => rebased.push(event.origin));
+away.rebase(gapServer.snapshot(), gapServer.listClients().find((each) => each.clientId === awayId).lastSeq);
+assert.deepEqual(rebased, ["rebase"]);
+assert.deepEqual(away.state.items.toArray().toSorted(), ["offline", "x", "y"]);
 assert.ok(Object.isFrozen(caret) && Object.isFrozen(caret.anchor));
 assert.equal(cursorReader.state.body.cursorIndex(caret), undefined);
 cursorReader.receive(decodeServerCommit(Board, roundTrip(cursorServer.receive(cursorBatches.at(-1)).commit)));
@@ -550,7 +562,7 @@ import {
   assertClientBatchNamespace,
   createClient, createServer, defineDocument, list, map, text, value,
   decodeClientBatch, decodeServerCommit, decodeClientCheckpoint, decodeServerCheckpoint, decodeSnapshot, decodeCursor,
-  decodeCursorRange, type CursorRange,
+  decodeCursorRange, type CursorRange, type ChangeEvent,
   type MapChange, type MapChangeEvent, type MapCollection, type MapSetOperation, type MapSnapshotData,
   counter, counterMap, type Counter, type CounterMap, type CounterAddOperation, type CounterMapOperation,
   type CounterMapChangeEvent, type CounterMapSnapshotData,
@@ -564,7 +576,7 @@ import {
 import {
   connectSync, createSyncHandler, type SyncClient, type SyncHandler, type SyncHandlerOptions, type SyncPushState, type SyncStatus,
   type PresenceSyncClient, type SyncPresence, type SyncPresenceOptions, type SyncHandlerPresenceOptions,
-  type SyncSubscription, type SyncTransport, type CheckpointStore, type ConnectSyncOptions, openIndexedDbStore,
+  type SyncSubscription, type SyncTransport, type CheckpointStore, type ConnectSyncOptions, openIndexedDbStore, type SyncAction,
   type IndexedDbCheckpointStore,
 } from "@articollab/sync";
 import { openFileStore, openFileServerStore, toFetchRequest, toNodeListener, type FetchRequestOptions, type FileStoreOptions, type ServerStore } from "@articollab/sync/node";
@@ -749,6 +761,10 @@ type Handler = Expect<Equal<ReturnType<typeof createSyncHandler<Shape>>, SyncHan
 const asPlainHandler: (request: Request) => Promise<Response> = createSyncHandler(Board, server);
 type Notify = Expect<Equal<ReturnType<SyncHandler["notify"]>, Promise<void>>>;
 type HandlerRestore = Expect<Equal<ReturnType<SyncHandler["restore"]>, Promise<{ readonly commit: ServerCommit } | undefined>>>;
+type Resume = Expect<Equal<NonNullable<SyncTransport["resume"]>, (clientId: string) => Promise<{ readonly snapshot: unknown; readonly lastSeq: number }>>>;
+type ResumeOption = Expect<Equal<ConnectSyncOptions<Shape>["resume"], boolean | undefined>>;
+type RebaseEvent = Expect<Equal<Extract<ChangeEvent<DocumentOperation<Shape>>, { origin: "rebase" }>, { readonly origin: "rebase"; readonly serverSeq: number }>>;
+type ResumeAction = Expect<Equal<Extract<SyncAction, "resume">, "resume">>;
 type PushState = Expect<Equal<SyncClient<Shape>["push"], SyncPushState>>;
 type Subscribe = Expect<Equal<Parameters<NonNullable<SyncTransport["subscribe"]>>, [watermark: number, handlers: SyncSubscription]>>;
 void asPlainHandler;

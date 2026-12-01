@@ -186,8 +186,9 @@ export const handleSync = createSyncHandler(Board, server, {
     const user = userOf(request); // For example, from a signed session cookie.
     if (user === undefined) return false;
     if (action === "register" || action === "catchUp") return true;
-    // Submissions, rejections and presence name a session: only its owner may use it.
-    return clientId !== undefined && writers.owner(clientId) === user.id && (action === "presence" || user.canEdit);
+    // Submissions, rejections, presence and resuming name a session: only its owner may use it.
+    return clientId !== undefined && writers.owner(clientId) === user.id &&
+      (action === "presence" || action === "resume" || user.canEdit);
   },
 });
 ```
@@ -351,13 +352,34 @@ Presence lives only in the handler's memory: it is not saved, not part of checkp
 | `syncing` | A pass is running | — |
 | `retrying` | A network request failed | Catches up before retrying |
 | `blocked` | Pending work cannot replay (`doc.replayConflict`) | Receives commits while waiting for the conflict to clear |
-| `gap` | History no longer covers this writer's watermark | Stops; pending work and the checkpoint are kept |
+| `gap` | History no longer covers this writer's watermark, and it could not resume | Stops; pending work and the checkpoint are kept |
 | `failed` | An unrecoverable error | Stops syncing. Inspect `sync.error`. |
 | `closed` | `close()` was called | Later responses are ignored |
 
 If you choose to discard blocked work, call `rejectPending()`. It cancels batches pending when you call it and catches up first to confirm any edits the server already accepted. Each cancelled batch is reported by the document's [`transform`](server-wire.md#accept-transform-or-reject) event, so ignore those events while your own call runs.
 
-After a history gap, preserve the checkpoint if pending work remains. With an empty pending queue, call `restartFromSnapshot()` and use the returned client. Close the old session on the server if your application manages sessions.
+When the server's history no longer reaches a writer, for example after a long time offline, the next release resumes it.
+
+1. It asks the handler for the current snapshot and how far the server got with this writer's session.
+2. It [rebases](recovery.md#coming-back-after-a-long-time-offline) the document onto that snapshot.
+3. It sends the edits the server has not processed, in the same session.
+
+Editors update in place. To tell the user, listen for it:
+
+```ts
+sync.doc.on("change", (event) => {
+  if (event.origin === "rebase") notify("Caught up with the latest version; your unsent edits were kept.");
+});
+```
+
+The client stops in `gap` instead in four cases:
+
+- with `resume: false`;
+- with a transport without `resume`;
+- for a session the server closed;
+- when `authorize` refuses the `"resume"` action.
+
+Then preserve the checkpoint if pending work remains. With an empty pending queue, call `restartFromSnapshot()` and use the returned client. Close the old session on the server if your application manages sessions.
 
 If `sync.error` is a `SyncRequestError` with `code: "watermark_ahead"`, the client has already seen a sequence newer than the server's. For example, the client may be at sequence 12 after the server was restored to sequence 8. Preserve the client checkpoint and check the server's document identity and saved history. If the server was rolled back, restore the authoritative checkpoint and log before reconnecting. To start over with a different document, use a fresh checkpoint key and writer session.
 
