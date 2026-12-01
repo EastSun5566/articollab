@@ -5,7 +5,7 @@ import { describe, it, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import { Window } from "happy-dom";
 import { createServer } from "@articollab/core";
-import { keepSafeLinks, Note, REMOVED_IMAGE } from "../schema.js";
+import { notePolicy, Note, REMOVED_IMAGE } from "../schema.js";
 import { startTiptapServer } from "../server.ts";
 
 // A DOM for React, Tiptap and ProseMirror, and the flag that lets act() flush updates.
@@ -16,7 +16,20 @@ const { act } = await import("react");
 const { mountEditors } = await import("../page.js");
 // happy-dom's classes, typed as the DOM's: the page only sees the DOM's.
 // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- happy-dom implements these DOM classes.
-const dom = window as unknown as { HTMLElement: typeof HTMLElement; HTMLSelectElement: typeof HTMLSelectElement; Event: typeof Event };
+const dom = window as unknown as {
+  HTMLElement: typeof HTMLElement; HTMLSelectElement: typeof HTMLSelectElement; HTMLTextAreaElement: typeof HTMLTextAreaElement;
+  HTMLInputElement: typeof HTMLInputElement; Event: typeof Event;
+};
+
+/** Types into a React text field, as the browser would. */
+function fill(field: Element | null, value: string) {
+  assert.ok(field instanceof dom.HTMLTextAreaElement || field instanceof dom.HTMLInputElement, "a text field");
+  const prototype = field instanceof dom.HTMLTextAreaElement ? dom.HTMLTextAreaElement.prototype : dom.HTMLInputElement.prototype;
+  act(() => {
+    Object.getOwnPropertyDescriptor(prototype, "value")?.set?.call(field, value);
+    field.dispatchEvent(new dom.Event("input", { bubbles: true }));
+  });
+}
 
 type Editor = import("@tiptap/core").Editor;
 
@@ -31,7 +44,7 @@ async function until(condition: () => boolean, what: string, detail?: () => stri
 
 /** The page with both writers, served by a fresh host. */
 async function page(t: TestContext) {
-  const server = createServer(Note, { resolve: keepSafeLinks });
+  const server = createServer(Note, { resolve: notePolicy });
   const host = await startTiptapServer(server);
   const root = document.createElement("div");
   document.body.append(root);
@@ -174,6 +187,64 @@ describe("Tiptap React example", { timeout: 30_000 }, () => {
     act(() => { a().commands.setTextSelection(a().state.doc.content.size); a().commands.setImage({ src: "data:image/png;base64,AAAA" }); });
     await until(() => doc.state.body.length === 7 && html("Writer A") === html("Writer B"), "both to converge");
     assert.deepEqual(doc.state.body.embedAt(6), { image: REMOVED_IMAGE });
+  });
+
+  it("comments on text: the highlight follows it, replies reach both writers, and a thread outlives its text", async (t) => {
+    const { mounted, editor, button, pane } = await page(t);
+    const a = () => editor("Writer A"), b = () => editor("Writer B");
+    await until(() => pane("Writer A").querySelector(".badge")?.textContent === "Live" &&
+      pane("Writer B").querySelector(".badge")?.textContent === "Live", "both writers to connect");
+    const highlighted = (label: string) => [...pane(label).querySelectorAll(".ProseMirror .comment")].map((element) => element.textContent).join("|");
+    const threads = (label: string) => [...pane(label).querySelectorAll(".thread")];
+    act(() => { a().commands.insertContent("The meeting is on Friday."); });
+    await until(() => b().getText() === "The meeting is on Friday.", "B to see the text");
+
+    // A selects "Friday" and starts a thread.
+    act(() => { a().commands.setTextSelection({ from: 19, to: 25 }); });
+    act(() => { button("Writer A", "Comment").click(); });
+    fill(pane("Writer A").querySelector("textarea"), "Can we make it Monday?");
+    act(() => { button("Writer A", "Post").click(); });
+    await until(() => highlighted("Writer B") === "Friday" && threads("Writer B").length === 1, "B to see the thread",
+      () => highlighted("Writer B") + " / " + String(threads("Writer B").length));
+    assert.equal(threads("Writer B")[0]?.querySelector("blockquote")?.textContent, "Friday");
+    assert.match(threads("Writer B")[0]?.textContent ?? "", /Writer A Can we make it Monday\?/);
+    assert.equal(highlighted("Writer A"), "Friday");
+
+    // B types right before "Friday": the highlight stays on it.
+    act(() => { b().commands.setTextSelection(19); b().commands.insertContent("next "); });
+    await until(() => a().getText() === "The meeting is on next Friday.", "A to see B's edit");
+    assert.equal(highlighted("Writer A"), "Friday");
+
+    // B replies.
+    fill(threads("Writer B")[0]!.querySelector("input"), "Monday works.");
+    act(() => { [...threads("Writer B")[0]!.querySelectorAll("button")].find((each) => each.textContent === "Reply")?.click(); });
+    await until(() => (threads("Writer A")[0]?.textContent ?? "").includes("Writer B Monday works."), "A to see the reply");
+
+    // Clicking the commented text in B shows its thread as active.
+    act(() => { b().commands.setTextSelection(28); });
+    await until(() => threads("Writer B")[0]?.getAttribute("data-active") === "true", "B's thread to become active");
+    assert.match(pane("Writer B").querySelector(".ProseMirror .comment")?.className ?? "", /comment-active/);
+
+    // A deletes "Friday": the thread stays, under "Original text deleted", with its quote.
+    act(() => { a().commands.setTextSelection({ from: 24, to: 30 }); a().commands.deleteSelection(); });
+    await until(() => highlighted("Writer B") === "" && (pane("Writer B").querySelector(".comments h4")?.textContent ?? "") === "Original text deleted",
+      "the thread to lose its text");
+    assert.equal(threads("Writer B")[0]?.querySelector("blockquote")?.textContent, "Friday");
+    assert.equal([...threads("Writer B")[0]!.querySelectorAll("button")].some((each) => each.textContent === "Attach to selection"), false,
+      "only its author can move it");
+
+    // A attaches it to "meeting".
+    act(() => { a().commands.setTextSelection({ from: 5, to: 12 }); });
+    act(() => { [...threads("Writer A")[0]!.querySelectorAll("button")].find((each) => each.textContent === "Attach to selection")?.click(); });
+    await until(() => highlighted("Writer B") === "meeting", "B to see the thread on meeting");
+
+    // B resolves it: the highlight goes, and the thread folds away in both.
+    act(() => { [...threads("Writer B")[0]!.querySelectorAll("button")].find((each) => each.textContent === "Resolve")?.click(); });
+    await until(() => highlighted("Writer A") === "" && pane("Writer A").querySelector(".comments summary")?.textContent === "Resolved (1)",
+      "A to see it resolved");
+    const doc = mounted.writers[0]!.sync.doc;
+    assert.equal(Object.values(doc.state.threads.toObject()).length, 1);
+    assert.equal(Object.values(doc.state.comments.toObject()).length, 2);
   });
 
   it("imports its host and page without DOM, fetch or listening side effects", async () => {

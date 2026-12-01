@@ -23,8 +23,9 @@ export async function mountEditors(root, url) {
       transport: createWebSocketTransport({ url: socketUrl, WebSocket: network.WebSocket }),
       presence: { schema: selectionSchema },
     });
-    names.set(sync.doc.checkpoint().clientId, label);
-    writers.push({ label, sync, network, history: createUndoManager(sync.doc, { paths: ["body"] }) });
+    const { clientId } = sync.doc.checkpoint();
+    names.set(clientId, label);
+    writers.push({ label, clientId, sync, network, history: createUndoManager(sync.doc, { paths: ["body"] }) });
   }
   // Loaded here: React DOM, Tiptap and ProseMirror look for the DOM as soon as they are imported.
   const [{ createElement }, { createRoot }, { App }] = await Promise.all([import("react"), import("react-dom/client"), import("./app.js")]);
