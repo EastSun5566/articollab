@@ -87,18 +87,26 @@ Install instructions list the scoped packages the example imports, without a tag
 
 ## Benchmarks
 
-The benchmark builds the packages and runs each workload in its own worker process. Save JSON results outside the repository, and compare two runs on the same machine before drawing conclusions. There is no latency target in CI.
+The benchmark builds the packages. Collection workloads run in separate worker processes. Save JSON results outside the repository, and compare two runs on the same machine before drawing conclusions. There is no latency target in CI.
 
 | Command | Measures |
 | --- | --- |
 | `pnpm bench` | Local edits, sync, receive, snapshots and heap for List and Text at 1,000 to 50,000 elements |
 | `pnpm bench --prosemirror` | A keystroke in a ProseMirror editor at 5,000 and 50,000 characters, written locally and received by another writer |
+| `pnpm bench --prosemirror --fragmented-paste` | A keystroke into a long paste with deletions at the end or scattered throughout |
 | `pnpm bench --list-move` | Moving an element locally and receiving the move, with and without an observer |
 | `pnpm bench --extended` | Fragmented Text up to 100,000 code points, and server submission with large history |
 | `pnpm bench --checkpoint-storage` | Server checkpoint size and save/restore time as JSON, gzip and Brotli |
 | `pnpm bench --profile-remote-replace <dir>` | CPU profiles of receiving a remote Text replacement, written to an existing directory |
 
-Add `--smoke` for a quick run with tiny fixtures, or `--json` (with `pnpm --silent`) for machine-readable output.
+Add `--smoke` for a quick run with tiny fixtures. For a JSON report, build first so the build output stays out of the report.
+
+```sh
+pnpm build
+node --expose-gc scripts/bench.ts --prosemirror --fragmented-paste --json > /tmp/fragmented-paste.json
+```
+
+The fragmented-paste benchmark keeps the visible text and deleted ID counts the same in both fixtures. Each sample starts from a fresh editor pair on happy-dom. It times the local dispatch and the peer receiving the commit separately. Setup, server submission, and the original writer's acknowledgement happen outside the timed intervals.
 
 ## Maintain the vendored map and reconciliation shortcuts
 

@@ -1094,22 +1094,29 @@ async function main(args: string[]): Promise<void> {
   }
   const { values } = parseArgs({ args, options: { json: { type: "boolean" }, smoke: { type: "boolean" },
     extended: { type: "boolean" }, "checkpoint-storage": { type: "boolean" }, "profile-remote-replace": { type: "string" },
-    "list-move": { type: "boolean" }, prosemirror: { type: "boolean" } } });
+    "list-move": { type: "boolean" }, prosemirror: { type: "boolean" }, "fragmented-paste": { type: "boolean" } } });
+  const fragmentedPaste = values["fragmented-paste"] === true;
+  assert.ok(!fragmentedPaste || values.prosemirror, "--fragmented-paste requires --prosemirror");
   if (values.prosemirror) {
     assert.ok(!values.extended && !values["checkpoint-storage"] && !values["list-move"] && values["profile-remote-replace"] === undefined,
       "--prosemirror is a separate mode");
-    const { prosemirrorBench, prosemirrorSettings } = await import("./bench-prosemirror.ts");
-    const smoke = values.smoke === true, environment = await metadata(), results = await prosemirrorBench(smoke);
+    const { fragmentedPasteBench, fragmentedPasteSettings, prosemirrorBench, prosemirrorSettings } = await import("./bench-prosemirror.ts");
+    const smoke = values.smoke === true, environment = await metadata();
+    const config = fragmentedPaste ? fragmentedPasteSettings(smoke) : prosemirrorSettings(smoke);
+    const results = await (fragmentedPaste ? fragmentedPasteBench(smoke) : prosemirrorBench(smoke));
     if (values.json) {
-      console.log(JSON.stringify({ environment, config: prosemirrorSettings(smoke), results }, null, 2));
+      console.log(JSON.stringify({ environment, config, results }, null, 2));
       return;
     }
     console.log(`Articollab ${environment.packageVersion} · ${environment.node} · ${environment.os}/${environment.architecture}`);
-    console.log("size\tscenario\tmedian\tmin\tmax\tunit");
+    console.log((fragmentedPaste ? "fixture\t" : "") + "size\tscenario\tmedian\tmin\tmax\tunit");
     for (const row of results) {
-      console.log([row.size, row.scenario, row.median.toFixed(3), row.min.toFixed(3), row.max.toFixed(3), row.unit].join("\t"));
+      const fixtureColumn = "fixture" in row ? [row.fixture] : [];
+      console.log([...fixtureColumn, row.size, row.scenario, row.median.toFixed(3), row.min.toFixed(3), row.max.toFixed(3), row.unit].join("\t"));
     }
-    console.log("A keystroke in the middle of a ProseMirror editor on happy-dom: local includes the write to the Text, remote the other writer's receive.");
+    console.log(fragmentedPaste
+      ? "ProseMirror on happy-dom. Local dispatch and peer receive are timed separately. Setup, server submission and writer acknowledgement are untimed."
+      : "A keystroke in the middle of a ProseMirror editor on happy-dom: local includes the write to the Text, remote the other writer's receive.");
     return;
   }
   if (values["list-move"]) {
