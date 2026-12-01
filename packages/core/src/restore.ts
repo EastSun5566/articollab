@@ -14,7 +14,8 @@ type Attributes = { readonly [key: string]: JsonValue | undefined };
 type Collection =
   | RuntimeList<JsonValue> | RuntimeText | RuntimeMap<JsonValue> | RuntimeCounter | RuntimeCounterMap | Value<JsonValue>;
 
-const keyOf = (id: Readonly<ElementId>) => `${id.bunchId}\u0000${String(id.counter)}`;
+/** An element ID as a string. It starts with "e", so it never equals a placeholder key ("p…"). */
+const keyOf = (id: Readonly<ElementId>) => `e${String(id.counter)}:${id.bunchId}`;
 
 /** The longest increasing subsequence of `values`, as the set of its positions. */
 function increasingRun(values: readonly number[]): Set<number> {
@@ -41,51 +42,59 @@ function increasingRun(values: readonly number[]): Set<number> {
  * the same value, if there is one; the rest are inserted again, as new elements.
  */
 function restoreList(list: RuntimeList<JsonValue>, target: RuntimeList<JsonValue>): void {
-  const keys = () => Array.from({ length: list.length }, (_, index) => keyOf(list.state.logicalAt(index)));
-  const currentKeys = keys();
-  const targetKeys = Array.from({ length: target.length }, (_, index) => keyOf(target.state.logicalAt(index)));
+  // Every read is in bulk: reading one index at a time walks the ID list again for each.
+  const currentKeys = list.state.logicalIds().map(keyOf), currentValues = list.state.toArray();
+  const targetKeys = target.state.logicalIds().map(keyOf), targetValues = target.state.toArray();
   const present = new Set(currentKeys), claimed = new Set(targetKeys.filter((key) => present.has(key)));
   // Leftover elements by value, for the target elements this List no longer has.
-  const leftovers = new Map<string, string[]>();
+  const leftovers = new Map<string, { readonly keys: string[]; next: number }>();
   currentKeys.forEach((key, index) => {
     if (claimed.has(key)) return;
-    const value = JSON.stringify(list.get(index));
-    leftovers.set(value, [...(leftovers.get(value) ?? []), key]);
+    const value = JSON.stringify(currentValues[index]);
+    const entry = leftovers.get(value);
+    if (entry === undefined) leftovers.set(value, { keys: [key], next: 0 });
+    else entry.keys.push(key);
   });
+  /** Target elements to insert again, by the placeholder key that stands for them until then. */
+  const missing = new Set<string>();
   targetKeys.forEach((key, index) => {
     if (present.has(key)) return;
-    const reuse = leftovers.get(JSON.stringify(target.get(index)))?.shift();
-    if (reuse !== undefined) targetKeys[index] = reuse;
+    const entry = leftovers.get(JSON.stringify(targetValues[index]));
+    if (entry !== undefined && entry.next < entry.keys.length) { targetKeys[index] = entry.keys[entry.next++]!; return; }
+    targetKeys[index] = `p${String(index)}`;
+    missing.add(targetKeys[index]);
   });
   const wanted = new Set(targetKeys);
-  for (let index = list.length - 1; index >= 0; index--) {
-    if (!wanted.has(keyOf(list.state.logicalAt(index)))) list.delete(index);
+  for (let index = currentKeys.length - 1; index >= 0; index--) {
+    if (!wanted.has(currentKeys[index]!)) list.delete(index);
   }
   const targetIndex = new Map(targetKeys.map((key, index) => [key, index]));
-  const shared = keys();
-  shared.forEach((key, index) => {
-    const value = target.get(targetIndex.get(key)!);
-    if (!jsonEquals(list.get(index), value)) list.set(index, value);
+  // The List's keys in order, kept up to date by every edit below instead of read again.
+  const order: string[] = [];
+  currentKeys.forEach((key, index) => {
+    if (!wanted.has(key)) return;
+    const value = targetValues[targetIndex.get(key)!]!;
+    if (!jsonEquals(currentValues[index], value)) list.set(order.length, value);
+    order.push(key);
   });
   // Elements in this run stay; every other one goes right after the element before it in `target`.
-  const order = shared.map((key) => targetIndex.get(key)!);
-  const staying = new Set([...increasingRun(order)].map((position) => shared[position]!));
-  for (let index = 0; index < targetKeys.length; index++) {
-    const key = targetKeys[index]!;
-    if (staying.has(key)) continue;
-    const current = keys();
-    const after = index === 0 ? 0 : current.indexOf(targetKeys[index - 1]!) + 1;
-    const at = current.indexOf(key);
-    if (at === -1) {
-      list.insert(after, target.get(index));
-      // An element inserted again has a new identity; later lookups follow it.
-      targetKeys[index] = keyOf(list.state.logicalAt(after));
-      continue;
+  const staying = new Set([...increasingRun(order.map((key) => targetIndex.get(key)!))].map((position) => order[position]!));
+  targetKeys.forEach((key, index) => {
+    if (staying.has(key)) return;
+    const after = index === 0 ? 0 : order.indexOf(targetKeys[index - 1]!) + 1;
+    if (missing.has(key)) {
+      list.insert(after, targetValues[index]!);
+      order.splice(after, 0, key);
+      return;
     }
+    const at = order.indexOf(key);
     // move() takes the final index: past the element's own place, everything after it shifts left.
     const to = at < after ? after - 1 : after;
-    if (at !== to) list.move(at, to);
-  }
+    if (at === to) return;
+    list.move(at, to);
+    order.splice(at, 1);
+    order.splice(to, 0, key);
+  });
 }
 
 /** Keys of the attributes that differ between two attribute sets. */
@@ -99,60 +108,68 @@ function differingKeys(left: Attributes, right: Attributes): string[] {
  * marks, each paragraph's attributes and each embed's value are set where they differ.
  */
 function restoreText(text: RuntimeText, target: RuntimeText): void {
-  const targetElements = [...target];
-  /** What an element compares as: its character, or an embed's kind. */
-  const token = (source: RuntimeText, elements: readonly string[], index: number) => {
-    const embed = source.embedAt(index);
-    return embed === undefined ? elements[index]! : "\ufffc" + Object.keys(embed)[0]!;
+  // Every read is in bulk: reading one index at a time walks the ID list again for each.
+  const elements = (source: RuntimeText) => {
+    const { state } = source, ids = state.visibleIds(), values = [...state.values()];
+    const embeds = ids.map((id) => state.embedOf(id));
+    /** What each element compares as: its character, or an embed's kind. */
+    const tokens = values.map((value, index) => {
+      const embed = embeds[index];
+      return embed === undefined ? value : "\ufffc" + embed.key;
+    });
+    return { ids, values, embeds, tokens };
   };
-  const currentElements = [...text];
-  const currentIndex = new Map(Array.from({ length: text.length }, (_, index) => [keyOf(text.state.idAt(index)), index]));
+  const current = elements(text), wanted = elements(target);
+  const currentIndex = new Map(current.ids.map((id, index) => [keyOf(id), index]));
   // Elements both hold, as [current index, target index]; Text elements keep their order, so both rise.
   const shared: [number, number][] = [];
-  for (let index = 0; index < target.length; index++) {
-    const at = currentIndex.get(keyOf(target.state.idAt(index)));
+  wanted.ids.forEach((id, index) => {
+    const at = currentIndex.get(keyOf(id));
     if (at !== undefined) shared.push([at, index]);
-  }
+  });
   // Each gap between shared elements: keep the ends that read the same, replace the middle. From the
   // last gap back, so the edits leave the earlier gaps' indices alone.
-  const bounds: [number, number][] = [[-1, -1], ...shared, [text.length, target.length]];
+  const bounds: [number, number][] = [[-1, -1], ...shared, [current.ids.length, wanted.ids.length]];
   for (let gap = bounds.length - 1; gap > 0; gap--) {
     const [currentBefore, targetBefore] = bounds[gap - 1]!;
     const currentStart = currentBefore + 1, targetStart = targetBefore + 1;
     const [currentEnd, targetEnd] = bounds[gap]!;
     let prefix = 0, suffix = 0;
     while (currentStart + prefix < currentEnd && targetStart + prefix < targetEnd &&
-      token(text, currentElements, currentStart + prefix) === token(target, targetElements, targetStart + prefix)) prefix++;
+      current.tokens[currentStart + prefix] === wanted.tokens[targetStart + prefix]) prefix++;
     while (currentEnd - suffix - 1 >= currentStart + prefix && targetEnd - suffix - 1 >= targetStart + prefix &&
-      token(text, currentElements, currentEnd - suffix - 1) === token(target, targetElements, targetEnd - suffix - 1)) suffix++;
+      current.tokens[currentEnd - suffix - 1] === wanted.tokens[targetEnd - suffix - 1]) suffix++;
     const from = currentStart + prefix, deleteCount = currentEnd - suffix - from;
     if (deleteCount > 0) text.delete(from, deleteCount);
     // Insert the target's middle in runs: text, then each embed on its own.
     let position = from;
     for (let index = targetStart + prefix; index < targetEnd - suffix;) {
-      const embed = target.embedAt(index);
+      const embed = wanted.embeds[index];
       if (embed !== undefined) {
-        const [key] = Object.keys(embed);
-        text.insertEmbed(position, key!, embed[key!]!);
+        text.insertEmbed(position, embed.key, embed.value);
         index++; position++;
         continue;
       }
       let end = index;
-      while (end < targetEnd - suffix && target.embedAt(end) === undefined) end++;
-      text.insert(position, targetElements.slice(index, end).join(""));
+      while (end < targetEnd - suffix && wanted.embeds[end] === undefined) end++;
+      text.insert(position, wanted.values.slice(index, end).join(""));
       position += end - index;
       index = end;
     }
   }
-  // Marks, in runs of elements that need the same value for a key.
-  for (let index = 0; index < text.length;) {
-    const keys = differingKeys(text.attributesAt(index), target.attributesAt(index));
-    if (keys.length === 0) { index++; continue; }
-    const key = keys[0]!, value = target.attributesAt(index)[key] ?? null;
-    let end = index + 1;
-    while (end < text.length && jsonEquals(target.attributesAt(end)[key] ?? null, value) &&
-      !jsonEquals(text.attributesAt(end)[key] ?? null, value)) end++;
-    text.format(index, end - index, key, value);
+  // Marks: read every element's marks once, then set each key over the runs that need one value.
+  const have = text.state.visibleAttributes(), want = target.state.visibleAttributes();
+  const keys = new Set<string>();
+  for (const attributes of new Set([...have, ...want])) for (const key of Object.keys(attributes)) keys.add(key);
+  for (const key of keys) {
+    for (let index = 0; index < have.length;) {
+      const value = want[index]![key] ?? null;
+      if (jsonEquals(have[index]![key] ?? null, value)) { index++; continue; }
+      let end = index + 1;
+      while (end < have.length && jsonEquals(want[end]![key] ?? null, value) && !jsonEquals(have[end]![key] ?? null, value)) end++;
+      text.format(index, end - index, key, value);
+      index = end;
+    }
   }
   // Paragraph attributes: both now have the same paragraphs.
   const targetBlocks = target.blocks();
@@ -162,13 +179,12 @@ function restoreText(text: RuntimeText, target: RuntimeText): void {
       text.formatBlocks(block.index, 0, key, wantedAttributes[key] ?? null);
     }
   });
-  // Embed values: an embed both hold keeps its kind.
-  for (let index = 0; index < text.length; index++) {
-    const embed = target.embedAt(index), current = text.embedAt(index);
-    if (embed === undefined || current === undefined || jsonEquals(embed, current)) continue;
-    const [key] = Object.keys(embed);
-    text.setEmbed(index, embed[key!]!);
-  }
+  // Embed values: both now have an embed of the same kind at the same index.
+  const { state } = text;
+  state.visibleIds().forEach((id, index) => {
+    const embed = state.embedOf(id), goal = wanted.embeds[index];
+    if (embed !== undefined && goal !== undefined && !jsonEquals(embed.value, goal.value)) text.setEmbed(index, goal.value);
+  });
 }
 
 /**
@@ -184,7 +200,16 @@ function restoreText(text: RuntimeText, target: RuntimeText): void {
 export function restoreSnapshot<S extends SchemaShape>(doc: ClientDocument<S>, snapshot: unknown): void {
   const schema = clientSchemas.get(doc);
   if (schema === undefined) throw new TypeError("restoreSnapshot needs a ClientDocument");
-  const target = createClient(schema, { clientId: "restore", snapshot: decodeSnapshot(schema, snapshot), onBatch() {} });
+  restoreFrom(doc, createClient(schema, { clientId: "restore", snapshot: decodeSnapshot(schema, snapshot), onBatch() {} }));
+}
+
+/**
+ * Internal, for sync adapters: `restoreSnapshot` with the snapshot already loaded as a client of the
+ * same schema, so that one version can be restored more than once without decoding it again.
+ */
+export function restoreFrom<S extends SchemaShape, T extends SchemaShape>(doc: ClientDocument<S>, target: ClientDocument<T>): void {
+  const schema = clientSchemas.get(doc);
+  if (schema === undefined || clientSchemas.get(target) !== schema) throw new TypeError("restoreFrom needs two clients of one schema");
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Every document path holds one runtime collection.
   const collections = doc.state as unknown as Readonly<Record<string, Collection>>;
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The same schema, so the same collection at each path.

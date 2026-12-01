@@ -5,6 +5,9 @@ import {
   counter, counterMap, createClient, createServer, defineDocument, list, map, restoreSnapshot, text, value,
   WireDecodeError, type ClientBatch, type DocumentOperation, type ServerResolver,
 } from "@articollab/core";
+import { ListState } from "../packages/core/dist/list.js";
+import { TextState } from "../packages/core/dist/text.js";
+import { restoreFrom } from "@articollab/core/adapter";
 
 const Board = defineDocument({
   title: value(""),
@@ -139,6 +142,28 @@ describe("restoreSnapshot", () => {
     const Other = defineDocument({ count: value(0) });
     const other = createServer(Other).snapshot();
     assert.throws(() => { restoreSnapshot(a, other); }, WireDecodeError);
+    assert.throws(() => { restoreFrom(a, createClient(Other, { clientId: "o", snapshot: other, onBatch() {} })); }, TypeError);
     assert.throws(() => { restoreSnapshot({ state: {} } as unknown as typeof a, createServer(Board).snapshot()); }, TypeError); // oxlint-disable-line typescript/no-unsafe-type-assertion -- Not a client on purpose.
+  });
+
+  it("reads each List and Text once, not again for every element it moves or formats", (t) => {
+    const { server, a, deliver } = network();
+    const size = 400;
+    a.transact(() => { for (let index = 0; index < size; index++) a.state.items.push(String(index)); });
+    a.state.body.insert(0, "x".repeat(size * 5));
+    for (let index = 0; index < size * 5; index += 20) a.state.body.format(index, 10, "bold", true);
+    deliver();
+    const version = server.snapshot();
+    // Reverse the List and remove every mark.
+    a.transact(() => { for (let index = 0; index < size - 1; index++) a.state.items.move(size - 1, index); });
+    a.state.body.format(0, size * 5, "bold", null);
+    deliver();
+    const logical = t.mock.method(ListState.prototype, "logicalAt");
+    const attributes = t.mock.method(TextState.prototype, "attributesAt");
+    restoreSnapshot(a, version);
+    assert.deepEqual(a.state.items.toArray(), Array.from({ length: size }, (_, index) => String(index)));
+    assert.equal(JSON.stringify(a.state.body.toDelta()), JSON.stringify(createClient(Board, { clientId: "v", snapshot: version, onBatch() {} }).state.body.toDelta()));
+    assert.ok(logical.mock.callCount() <= 6 * size, `List reads: ${logical.mock.callCount()}`);
+    assert.ok(attributes.mock.callCount() <= 10, `Text attribute reads: ${attributes.mock.callCount()}`);
   });
 });
