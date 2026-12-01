@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  createClient, createServer, createUndoManager, decodeCursorRange, defineDocument, text, WireDecodeError,
+  createClient, createServer, createUndoManager, decodeCursorRange, defineDocument, map, text, WireDecodeError,
   type ClientBatch, type CursorRange, type DocumentOperation,
 } from "@articollab/core";
 import { RuntimeText } from "../packages/core/dist/text.js";
 
-const Note = defineDocument({ body: text() });
+// A range is a JSON value, so a Map can hold one, as comment threads do.
+const Note = defineDocument({ body: text(), threads: map<{ readonly range: CursorRange; readonly note: string }>() });
 type Shape = typeof Note.definition;
 
 function network() {
@@ -82,6 +83,15 @@ describe("Text ranges", () => {
     deliver();
     assert.equal(covered(a.state.body, decoded), "three");
     assert.equal(covered(b.state.body, decoded), "three");
+  });
+
+  it("is stored in a Map and read back by another writer", () => {
+    const { a, b, deliver } = network();
+    a.state.body.insert(0, "Hello world");
+    a.state.threads.set("t1", { range: a.state.body.rangeAt(6, 5), note: "Which world?" });
+    deliver();
+    const stored = b.state.threads.get("t1")!;
+    assert.equal(covered(b.state.body, stored.range), "world");
   });
 
   it("checks its arguments and decodes only exact ranges", () => {

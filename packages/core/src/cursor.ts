@@ -1,24 +1,26 @@
-import type { ElementId, IdList } from "articulated";
+import type { IdList } from "articulated";
 import { requireNumber } from "./options.ts";
 
 /**
  * A stable position in the gap between two elements of one Text or List.
  * It follows its anchor element through concurrent edits instead of keeping a fixed index.
+ * A JSON value: store it in a Value or Map, or send it as presence.
  */
-export interface Cursor {
+// A type, not an interface, so that it is a JsonValue.
+export type Cursor = {
   /** The element left ("left") or right ("right") of the gap; null for the list start or end. */
-  readonly anchor: Readonly<ElementId> | null;
+  readonly anchor: { readonly bunchId: string; readonly counter: number } | null;
   readonly bind: "left" | "right";
-}
+};
 
 /**
  * A stable range of a Text: `from` is bound to its first element and `to` to its last, so text
- * inserted at either edge stays outside and text inserted inside joins it.
+ * inserted at either edge stays outside and text inserted inside joins it. A JSON value, like a cursor.
  */
-export interface CursorRange {
+export type CursorRange = {
   readonly from: Cursor;
   readonly to: Cursor;
-}
+};
 
 function requireBind(bind: unknown): asserts bind is Cursor["bind"] {
   if (bind !== "left" && bind !== "right") {
