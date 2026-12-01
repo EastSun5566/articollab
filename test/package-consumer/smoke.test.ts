@@ -414,7 +414,7 @@ assert.equal(ArticollabText.configure({ document: tiptapWriter, path: "body" }).
 await assert.rejects(openPostgresServerStore({ client: {}, document: "d" }), TypeError);
 const serverStore = await openFileServerStore("server");
 await assert.rejects(openFileServerStore("server"), CheckpointLockedError);
-const persisted = await openServer(Board, serverStore, { compactEvery: 2 });
+const persisted = await openServer(Board, serverStore, { compactEvery: 2, compactBytes: 1 << 20 });
 const persistedWriter = createClient(Board, { clientId: persisted.server.openClient(), onBatch: (batch) => persisted.server.receive(batch) });
 persistedWriter.state.items.push("saved");
 persistedWriter.state.count.value = 4;

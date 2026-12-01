@@ -776,9 +776,24 @@ Types: `SyncClient`, `PresenceSyncClient`, `SyncStatus`, `SyncPushState`, `SyncT
 
 #### `openFileStore`
 
-- It locks `articollab:file:<absolute path>` within the process only.
+- It locks `articollab:file:<absolute path>` within the process. In the next release, unless `fs` is given, it also creates the file's directory when missing and takes the [lock file](#lock-files) `<path>.lock`.
 - It writes each checkpoint to a temporary file in the same directory, flushes it and renames it over the target.
 - Unparsable contents are an error, not an empty store.
+
+#### Lock files
+
+In the next release, the file stores take a lock file that excludes other processes:
+
+- **Taking it.** The store creates the file only if it does not exist, with `{ host, pid, token }`: the machine's host name, the process ID and a random token.
+- **Refreshing it.** The holder updates the file's time every 10 seconds.
+- **Checking it.** Each refresh, and each store operation before it starts, reads the token. Once the file is gone or holds another token, every later operation rejects with `CheckpointLockedError`. An operation that started before a takeover can still finish.
+- **Abandoned.** Another store takes over a lock file that:
+  - names a process on its machine that no longer runs;
+  - names its own process ID with a token it does not hold, as after a container restart reuses the ID; or
+  - was last refreshed more than 30 seconds ago.
+- **Taking it over.** The store first renames the file aside and checks that it still holds what it read. If another store took the lock over meanwhile, it links that file back and throws.
+- **Refused.** A lock file that is not abandoned throws `CheckpointLockedError`, naming the file, the process and its host. So does one that is still empty or unreadable and was refreshed within 30 seconds.
+- **Closing.** `close()` stops the refreshes and removes the file if it still holds the store's token, then releases the in-process lock.
 
 #### Closing a store
 
@@ -798,11 +813,13 @@ A `ServerStore` holds one server's latest checkpoint and the log entries after i
 
 #### Flushes
 
-- `persistServer(server, store, { compactEvery? })` records the server's entries from then on; `store` must already hold a checkpoint they follow. `compactEvery` is a positive integer, default 1000.
-- `flush()` appends the entries recorded since the last flush, one flush at a time. Once `compactEvery` entries are in the store after its checkpoint, and none is waiting, it also compacts with `server.checkpoint()`.
+- `persistServer(server, store, { compactEvery?, compactBytes? })` records the server's entries from then on; `store` must already hold a checkpoint they follow. `compactEvery` is a positive integer, default 1000. `compactBytes`, in the next release, is a positive integer, default 16 MiB (16,777,216).
+- `flush()` appends the entries recorded since the last flush, one flush at a time. It also compacts with `server.checkpoint()` once both of these hold:
+  - none is waiting;
+  - the store holds, after its checkpoint, `compactEvery` entries or, in the next release, `compactBytes` bytes of them as UTF-8 JSON.
 - After a failed append or compaction, every flush rejects with that error: the server has changes the store lacks, so open it again from the store.
 - `close()` stops recording, finishes the last flush and waits for the store to close. It closes the store even if the flush fails. If both fail, it rejects with the flush error. Later flushes reject, and repeated closes share the same result.
-- `openServer(schema, store, options)` loads the store and passes its checkpoint and entries to `createServer` with `options`. An empty store gets a new server's checkpoint first. Entries already past `compactEvery` are compacted at the first flush. If it rejects, the caller still owns the store.
+- `openServer(schema, store, options)` loads the store and passes its checkpoint and entries to `createServer` with `options`. An empty store gets a new server's checkpoint first. Entries already past `compactEvery`, or `compactBytes`, are compacted at the first flush. If it rejects, the caller still owns the store.
 - With `persist`, the sync handler calls `flush()` where it would call `saveCheckpoint`, and at the start of `notify()`. A rejected flush fails the handler as a failed save does.
 
 #### `openFileServerStore`
@@ -812,7 +829,7 @@ A `ServerStore` holds one server's latest checkpoint and the log entries after i
 - A compaction writes `checkpoint-<n+1>.json` through a temporary file, flush and rename, then removes generation `n`. An interrupted compaction leaves generation `n` or `n+1` complete.
 - A load uses the newest checkpoint, removes older and temporary files, and truncates a last line without a line break, which no append reported as stored. The first append without a load truncates it too.
 - `append()` before any checkpoint rejects.
-- It takes the lock `articollab:server-file:<absolute path>` within the process only.
+- It takes the lock `articollab:server-file:<absolute path>` within the process. In the next release it also takes the [lock file](#lock-files) `lock` in the directory.
 
 #### `openPostgresServerStore`
 
@@ -926,6 +943,11 @@ In the next release, a host whose `open` rejects with a `CheckpointLockedError` 
 
 - The handler checks JSON content types and uses `decodeClientBatch` for submissions and rejections.
 - It opens sessions, receives batches and, with `allowRejections`, rejects them, one at a time. When the server changed, it calls `saveCheckpoint` before answering.
+- In the next release, batches gather in groups that save once:
+  - Batches that arrive while an earlier write or save runs join one group.
+  - The group applies each batch in arrival order and then, if any changed the server, saves once and pushes.
+  - Each batch gets its own answer, such as 409 for one that could not be applied.
+  - If the save fails, every batch whose commit it held answers 500.
 - A failed save makes it answer 503 to every later request; recreate the server from its last saved checkpoint.
 - Catch-up and event streams read commits only between queued writes and their saves, so no commit is served or pushed before it is saved.
 - Catch-up and subscription requests with malformed watermarks return 400. A valid watermark ahead of the server returns 409 with `{ error, code: "watermark_ahead" }` over HTTP and WebSocket. The client enters `"failed"` and keeps pending work. See [how to diagnose this](sync.md#status-and-failures).

@@ -91,6 +91,34 @@ describe("Server persistence", () => {
     assert.equal(memory.saved.entries.length, 0, "six saved entries already passed compactEvery");
   });
 
+  it("compacts once the entries since the checkpoint reach compactBytes, counted as UTF-8, also after a restore", async () => {
+    const memory = memoryStore();
+    const opened = await openServer(Board, memory.store, { compactBytes: 2500 });
+    const { server } = opened;
+    const a = server.openClient();
+    const big = (seq: number, item: string): Batch => ({
+      clientId: a, seq, operations: [{
+        type: "list/insert", path: "items", before: null, id: { bunchId: JSON.stringify([a, "items", seq]), counter: 0 }, value: item,
+      }],
+    });
+    // An entry holds the item twice, in the batch and in its commit: about 1000 characters but 1600 bytes.
+    server.receive(big(1, "é".repeat(300)));
+    await opened.flush();
+    assert.deepEqual(memory.calls, ["compact", "append 2"]);
+    server.receive(big(2, "é".repeat(300)));
+    await opened.flush();
+    assert.deepEqual(memory.calls.slice(2), ["append 1", "compact"], "past 2500 bytes in UTF-8, though not in characters");
+    server.receive(big(3, "x".repeat(100)));
+    await opened.close();
+    assert.equal(memory.saved.entries.length, 1);
+    // Reopened with a lower limit, the saved entry is already past it.
+    const reopened = await openServer(Board, memoryStore(memory.saved).store, { compactBytes: 500 });
+    reopened.server.receive(big(4, "y"));
+    await reopened.flush();
+    assert.equal(memory.saved.entries.length, 0, "compacted at the first flush");
+    await reopened.close();
+  });
+
   it("waits to compact until nothing is pending, so the checkpoint holds exactly the appended entries", async () => {
     const memory = memoryStore();
     const opened = await openServer(Board, memory.store, { compactEvery: 2 });
@@ -170,7 +198,7 @@ describe("Server persistence", () => {
     }
   });
 
-  it("persists a server it did not open, and checks compactEvery", async () => {
+  it("persists a server it did not open, and checks compactEvery and compactBytes", async () => {
     const server = createServer(Board);
     const memory = memoryStore();
     await memory.store.compact(server.checkpoint());
@@ -181,6 +209,9 @@ describe("Server persistence", () => {
     assert.throws(() => persistServer(server, memory.store, { compactEvery: 0 }), RangeError);
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A wrong type on purpose.
     await assert.rejects(openServer(Board, memoryStore().store, { compactEvery: "1" as unknown as number }), TypeError);
+    assert.throws(() => persistServer(server, memory.store, { compactBytes: 0 }), RangeError);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A wrong type on purpose.
+    await assert.rejects(openServer(Board, memoryStore().store, { compactBytes: "1" as unknown as number }), TypeError);
   });
 
   it("refuses a store whose entries do not follow its checkpoint, leaving the store open", async () => {
@@ -819,7 +850,7 @@ describe("Server store example", () => {
     const root = await mkdtemp(join(tmpdir(), "articollab-server-"));
     t.after(() => rm(root, { recursive: true, force: true }));
     assert.deepEqual(await runServerStoreDemo(join(root, "board")), {
-      items: ["Plan", "Build", "Ship"], serverSeq: 3, files: ["checkpoint-2.json", "log-2.jsonl"],
+      items: ["Plan", "Build", "Ship"], serverSeq: 3, files: ["checkpoint-2.json", "lock", "log-2.jsonl"],
     });
   });
 });
