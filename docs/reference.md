@@ -4,7 +4,7 @@ Look up the public API and exact collaboration contracts here. For a runnable in
 
 ## Compatibility
 
-The next release adds [`doc.rebase`](#rebase-after-a-history-gap) and resuming after a history gap, [`restoreSnapshot`](#restore-a-snapshot), `handler.restore` and `host.restore`, [ranges](#ranges) on Text and editor [highlights](#highlights) for [comments](comments.md). Articollab 0.13 added the [CodeMirror binding](#codemirror), `toNodeListener`, `toFetchRequest` and the `registered` hook. Articollab 0.12 added Text range reads, [Text embeds](#text-embeds), the [ProseMirror plugin](#prosemirror), the [Tiptap extension](#tiptap), the [sync host](#sync-host), `handler.close()` and Postgres stores on a `pool`. Articollab 0.11 added the [React hooks](#react) and [server stores](#server-persistence). Articollab 0.10 added Text marks and paragraph attributes, undo and redo, `track()` and `settled()`, payload schemas, Counters, presence, store `slots` and the WebSocket transport. Articollab 0.9 added List moves and the `transform` event.
+The next release adds forwarding between [several hosts](#several-hosts), [`doc.rebase`](#rebase-after-a-history-gap) and resuming after a history gap, [`restoreSnapshot`](#restore-a-snapshot), `handler.restore` and `host.restore`, [ranges](#ranges) on Text and editor [highlights](#highlights) for [comments](comments.md). Articollab 0.13 added the [CodeMirror binding](#codemirror), `toNodeListener`, `toFetchRequest` and the `registered` hook. Articollab 0.12 added Text range reads, [Text embeds](#text-embeds), the [ProseMirror plugin](#prosemirror), the [Tiptap extension](#tiptap), the [sync host](#sync-host), `handler.close()` and Postgres stores on a `pool`. Articollab 0.11 added the [React hooks](#react) and [server stores](#server-persistence). Articollab 0.10 added Text marks and paragraph attributes, undo and redo, `track()` and `settled()`, payload schemas, Counters, presence, store `slots` and the WebSocket transport. Articollab 0.9 added List moves and the `transform` event.
 
 Upgrade every runtime that reads a document before it exchanges new operations or snapshot formats; see [Upgrading](upgrading.md).
 
@@ -738,12 +738,13 @@ Import from `"@articollab/sync"`. It uses Core's document and adapter interfaces
 | `handler.notify()` | Pushes commits applied without the handler to open event streams and subscribed sockets. |
 | `handler.restore(snapshot)` | Restores the document to a snapshot as a new commit, saved and pushed; see [Versions and restore](sync.md#versions-and-restore). |
 | `handler.close()` | Ends event streams and sockets, answers later requests with 503 and resolves once accepted writes are saved. |
-| `createSyncHost(schema, { open, authorizeDocument?, authorize?, registered?, documentId?, idleTimeout?, maxDocuments?, onError?, … })` | A `SyncHost`: one handler for every document of a schema, each opened on first use and unloaded when idle; see [Sync host](#sync-host). It takes the handler's options except `saveCheckpoint` and `persist`. |
-| `host.accept(socket, request)`, `host.use(id, work)`, `host.restore(id, snapshot)`, `host.documents`, `host.close()` | Serve a WebSocket for the document its URL names, run a server-side change, restore a document to a snapshot, list the open documents, unload them all. |
+| `createSyncHost(schema, { open, authorizeDocument?, authorize?, registered?, documentId?, idleTimeout?, maxDocuments?, onError?, forward?, … })` | A `SyncHost`: one handler for every document of a schema, each opened on first use and unloaded when idle; see [Sync host](#sync-host). It takes the handler's options except `saveCheckpoint` and `persist`. |
+| `host.accept(socket, request)`, `host.use(id, work)`, `host.restore(id, snapshot)`, `host.holderOf(request)`, `host.documents`, `host.close()` | Serve a WebSocket for the document its URL names, run a server-side change, restore a document to a snapshot, find the host that holds a request's document, list the open documents, unload them all. |
 | `SyncRequestError` | A sync request answered with an unexpected status, with `status` and `retryable`. Its `code` is `"watermark_ahead"` when the server reports that the requested watermark is newer than its current sequence, and `undefined` otherwise. The sync client retries HTTP 408, 429 and 5xx, as well as network failures during a pass. |
 | `openServer(schema, store, options?)`, `persistServer(server, store, options?)` | Restore a server from a `ServerStore` and keep the store up to date, or keep it up to date for a server you created; see [Server persistence](#server-persistence). |
-| `openFileServerStore(directory, { locks? })`, `openPostgresServerStore({ client \| pool, document, table?, leaseTtl? })` | Open a `ServerStore` in a directory, or in Postgres, after taking its lock or lease; one held elsewhere throws `CheckpointLockedError`. |
+| `openFileServerStore(directory, { locks? })`, `openPostgresServerStore({ client \| pool, document, table?, leaseTtl?, address? })` | Open a `ServerStore` in a directory, or in Postgres, after taking its lock or lease; one held elsewhere throws `CheckpointLockedError`. |
 | `toNodeListener(handler)` | A `node:http` request listener for a Fetch API handler, such as a `SyncHandler` or `SyncHost`. It streams the response, waits while the connection is backed up, aborts the request's `signal` when the client disconnects and sends every `Set-Cookie` header. A handler that throws answers 500, or ends the connection once the response has started. |
+| `forwardRequest(request, holder)`, `forwardUpgrade(incoming, socket, head, holder)` | Forward a request, or from `"@articollab/sync/node"` a WebSocket upgrade, to the host that holds its document; see [Several hosts](#several-hosts). |
 | `toFetchRequest(incoming, { signal? })` | A `Request` for a `node:http` request, with every header. The URL's host comes from the `Host` header, which the client chooses, or is `localhost` when that header would change the path. The body streams in for methods other than GET and HEAD. Give a WebSocket upgrade request to `accept` this way. |
 
 Types: `SyncClient`, `PresenceSyncClient`, `SyncStatus`, `SyncPushState`, `SyncTransport`, `SyncSubscription`, `ConnectSyncOptions`, `SyncRetryOptions`, `SyncPresence`, `SyncPresenceOptions`, `SyncHandlerPresenceOptions`, `HttpTransportOptions`, `WebSocketTransportOptions`, `WebSocketLike`, `SyncHandler`, `SyncHandlerOptions`, `SyncAction`, `SyncSocket`, `SyncConnection`, `SyncHost`, `SyncHostOptions`, `HostedDocument`, `CheckpointStore`, `IndexedDbCheckpointStore`, `IndexedDbStoreOptions`, `IdbFactoryLike`, `LockManagerLike`, `ServerStore`, `ServerPersistence`, `PersistedServer`, `PersistServerOptions`, `OpenServerOptions`; from `"@articollab/sync/node"` also `FileStoreOptions`, `FileStoreFileSystem`, `FileServerStoreOptions` and `FetchRequestOptions`; from `"@articollab/sync/postgres"`, `PostgresClient` and `PostgresServerStoreOptions`.
@@ -815,7 +816,7 @@ A `ServerStore` holds one server's latest checkpoint and the log entries after i
 
 #### `openPostgresServerStore`
 
-- Pass exactly one of `client` or `pool`; both need only `query(text, values?)` returning `{ rows }`. Anything else throws `TypeError`, and so does `leaseTtl` without `pool`.
+- Pass exactly one of `client` or `pool`; both need only `query(text, values?)` returning `{ rows }`. Anything else throws `TypeError`, and so do `leaseTtl` and `address` without `pool`.
 - It creates `<table>_checkpoints (document, checkpoint)` and `<table>_entries (document, position, entry)` when missing, with `json` values kept as written. `table` matches `[a-z_][a-z0-9_]*`, at most 48 characters, default `"articollab"`.
 - A second store of the same document in this process throws `CheckpointLockedError` at once, unless the first is closing: then it waits for that close.
 
@@ -826,6 +827,7 @@ With `client`, one dedicated connection:
 With `pool`, any connections:
 - It also creates `<table>_leases (document, epoch, owner, expires_at)`. Opening takes the document's lease in one statement when it is free or expired, incrementing `epoch`; otherwise it throws `CheckpointLockedError`. Times come from the database's `now()`.
 - `leaseTtl` is a positive integer of milliseconds, default 30000. The store renews the lease every third of it while open, and `close()` releases it.
+- In the next release, the lease table also has an `address` column, added when missing. A store opened with `address`, a nonempty string, records it with its lease, and releasing clears it. A store that cannot take the lease reads the current holder's `address` and throws `CheckpointLockedError` with it as `holder`. `holder` is `undefined` when the holder recorded none, such as an older host, and for every other store and error.
 - An append and a compaction are each one statement that first locks the lease row and checks that this store's `owner` and `epoch` still hold an unexpired lease. When they do not, nothing is written and it throws `CheckpointLockedError`, which fails the server's persistence.
 - A failed renewal is not reported; the lease then expires, and the next write fails.
 - Do not open one document with both `client` and `pool`.
@@ -838,7 +840,7 @@ With `pool`, any connections:
 
 - The document ID comes from `documentId(request)`; by default it is the URL path segment before the last one, percent-decoded, when it matches `^[A-Za-z0-9._~-]{1,200}$`. No ID answers 404 `{ error: "Unknown document" }`.
 - `authorizeDocument(request, id)` runs before the document is opened or used; `false` answers 403. Then the request goes to the document's handler, whose `authorize` receives `{ document, action, clientId? }` and whose `registered` receives `{ document, clientId }`.
-- `open(id)` returning `undefined` answers 404. A rejected `open` answers 503 with `Retry-After: 1`, goes to `onError`, and the next request tries again.
+- `open(id)` returning `undefined` answers 404. A rejected `open` answers 503 with `Retry-After: 1`, goes to `onError`, and the next request tries again. A rejection with a `CheckpointLockedError` that has a `holder` is handled as below, without `onError`.
 
 #### Lifecycle
 
@@ -855,6 +857,22 @@ With `pool`, any connections:
 - `restore(id, snapshot)` runs `handler.restore(snapshot)`'s change through `use(id, …)`, and rejects as `use` does.
 - `documents` lists the IDs of open documents, as a frozen array.
 - `close()` unloads every document; later requests answer 503 and sockets close with 1001. Repeated calls share the same result.
+
+#### Several hosts
+
+In the next release, a host whose `open` rejects with a `CheckpointLockedError` that has a `holder` treats the document as served there:
+
+- **HTTP requests.**
+  - With `forward(request, holder)`, the host answers with its response; a rejection answers 502 `{ error }` with `Retry-After: 1`.
+  - Without `forward`, the host answers 421 `{ error, holder }` with `Retry-After: 1`.
+  - A request with an `Articollab-Forwarded` header answers 503 with `Retry-After: 1`, never forwarded again.
+- **Sockets.** `accept` closes the socket with 1013 and the reason `Held by <holder>`, cut to 120 characters.
+- **`holderOf(request)`.** It resolves the request's document as a request would, opening it when it can.
+  - It returns `undefined` when the document is served here, unknown, refused by `authorizeDocument` or the host is full, so that `accept` answers those.
+  - It returns `holder` when another host holds the document.
+  - It returns `undefined` for a request with `Articollab-Forwarded`, or once the host is closing.
+- **`forwardRequest(request, holder)`.** It fetches the request's path and query from `holder` with the same method, body and `signal`. It sends the request's headers without connection headers and `Host`, adds `Articollab-Forwarded: 1`, and does not follow redirects. The response keeps its status and headers, without connection headers, `Content-Encoding` and `Content-Length`, and its body streams through. It rejects when the holder cannot be reached.
+- **`forwardUpgrade(incoming, socket, head, holder)`.** From `"@articollab/sync/node"`, it opens a TCP connection to `holder`, or TLS for `https:` and `wss:`. It sends the upgrade request with every header as received, `Host` set to the holder's and `Articollab-Forwarded: 1` added, then the `head` bytes, and pipes both ways. When either side closes, so does the other. A holder that cannot be reached is answered with `502 Bad Gateway`.
 
 ### Submission and recovery
 
