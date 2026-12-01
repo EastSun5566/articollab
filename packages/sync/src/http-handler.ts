@@ -34,7 +34,7 @@ import {
   type SyncSocket,
 } from "./socket-handler.ts";
 
-export type SyncAction = "register" | "submit" | "reject" | "catchUp" | "presence";
+export type SyncAction = "register" | "submit" | "reject" | "catchUp" | "presence" | "resume";
 
 export interface SyncHandlerPresenceOptions {
   /** Validates each writer's state; invalid ones are answered with 400. */
@@ -137,7 +137,7 @@ export function handlerInternals(handler: SyncHandler) {
 
 function routeMethod(route: string): "GET" | "POST" | undefined {
   switch (route) {
-    case "clients": case "batches": case "rejections": case "presence": return "POST";
+    case "clients": case "batches": case "rejections": case "presence": case "resume": return "POST";
     case "commits": case "events": return "GET";
     default: return undefined;
   }
@@ -380,6 +380,16 @@ export function createSyncHandler<S extends SchemaShape>(
         return checkWatermark(watermark) ?? { status: 200, body: server.commitsSince(watermark) };
       });
     },
+    async resume(clientId, allowed) {
+      if (!(await allowed("resume", clientId))) return failure(403, "Forbidden");
+      return admit(() => {
+        if (failed) return failure(503, STORAGE_FAILED);
+        // Read inside the queue, as catch-up is: only saved state, and the session's progress with it.
+        const session = server.listClients().find((each) => each.clientId === clientId);
+        if (session === undefined) return failure(409, "Unknown client session");
+        return { status: 200, body: { snapshot: server.snapshot(), lastSeq: session.lastSeq } };
+      });
+    },
     async publish(clientId, state, allowed, owner) {
       if (state !== null) {
         try {
@@ -512,6 +522,12 @@ export function createSyncHandler<S extends SchemaShape>(
     let input: unknown;
     try { input = JSON.parse(message); } catch { return error(400, "Invalid JSON"); }
 
+    if (route === "resume") {
+      if (!isJsonObject(input) || Object.keys(input).length !== 1 || typeof input.clientId !== "string") {
+        return error(400, "Expected { clientId }");
+      }
+      return toResponse(await core.resume(input.clientId, allowed));
+    }
     if (route === "presence") {
       if (!isJsonObject(input) || Object.keys(input).length !== 2 || typeof input.clientId !== "string" || !("state" in input)) {
         return error(400, "Expected { clientId, state }");

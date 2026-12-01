@@ -1,7 +1,7 @@
 import type { ClientBatch, JsonValue } from "@articollab/core";
 import type { SyncSubscription, SyncTransport } from "./client.ts";
 import { syncRequestError, SyncResponseError } from "./errors.ts";
-import { readRegistration } from "./http-client.ts";
+import { readRegistration, readResume } from "./http-client.ts";
 import { isJsonObject } from "@articollab/core/adapter";
 
 /** The part of the standard `WebSocket` the transport uses. */
@@ -147,6 +147,7 @@ export function createWebSocketTransport(options: WebSocketTransportOptions): Sy
     async submit(batch: ClientBatch) { expect(await request({ type: "submit", batch }), 204); },
     async reject(batch: ClientBatch) { expect(await request({ type: "reject", batch }), 204); },
     async commitsSince(watermark: number) { return expect(await request({ type: "commits", since: watermark }), 200).body; },
+    async resume(clientId: string) { return readResume(expect(await request({ type: "resume", clientId }), 200).body); },
     async publishPresence(clientId: string, state: JsonValue | null) {
       expect(await request({ type: "presence", clientId, state }), 204);
     },

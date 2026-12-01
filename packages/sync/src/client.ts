@@ -7,6 +7,7 @@ import {
   type ClientCheckpoint,
   type ClientDocument,
   type DocumentOperation,
+  type DocumentSnapshot,
   type DocumentSchema,
   type JsonValue,
   type SchemaShape,
@@ -16,6 +17,7 @@ import {
   readClientProgress,
   integerOption,
 } from "@articollab/core/adapter";
+import { SyncRequestError, WATERMARK_AHEAD } from "./errors.ts";
 import { createPresence, type PresenceController, type SyncPresenceOptions, type SyncPresence } from "./presence.ts";
 import type { CheckpointStore } from "./store.ts";
 
@@ -31,6 +33,11 @@ export interface SyncTransport {
   reject(batch: ClientBatch): Promise<void>;
   /** Parsed JSON: the commits after `watermark`, or null when history no longer covers them. */
   commitsSince(watermark: number): Promise<unknown>;
+  /**
+   * Optional, for after a history gap: the server's encoded snapshot and the last batch sequence it
+   * processed from `clientId`. Without it, a gap stops the client.
+   */
+  resume?(clientId: string): Promise<{ readonly snapshot: unknown; readonly lastSeq: number }>;
   /**
    * Optional push channel: delivers commits after `watermark` as the server saves them until the
    * returned function closes it. Without it the client polls.
@@ -93,6 +100,12 @@ export interface ConnectSyncOptions<S extends SchemaShape> {
   readonly pushTimeout?: number;
   /** Shares ephemeral per-writer state over the push channel; requires a transport with `publishPresence`. */
   readonly presence?: SyncPresenceOptions;
+  /**
+   * After a history gap, start again from the server's current document and replay the edits it has
+   * not processed, in the same session, when the transport has `resume`. Default true; false stops
+   * in "gap" instead.
+   */
+  readonly resume?: boolean;
 }
 
 export interface SyncClient<S extends SchemaShape> {
@@ -208,19 +221,20 @@ async function start<S extends SchemaShape>(
     const saved = await store.load();
     if (saved !== undefined) restored = decodeClientCheckpoint(schema, saved);
   }
+  let clientId: string;
   if (restored !== undefined) {
-    doc = createClient(schema, { clientId: restored.clientId, checkpoint: restored, onBatch });
+    clientId = restored.clientId;
+    doc = createClient(schema, { clientId, checkpoint: restored, onBatch });
   } else {
     const registration = await transport.register();
+    clientId = registration.clientId;
     doc = createClient(schema, {
-      clientId: registration.clientId, snapshot: decodeSnapshot(schema, registration.snapshot), onBatch,
+      clientId, snapshot: decodeSnapshot(schema, registration.snapshot), onBatch,
     });
   }
   const document = doc;
-  const presence: PresenceController<JsonValue> | undefined = options.presence === undefined ? undefined : (() => {
-    const { clientId } = document.checkpoint();
-    return createPresence(options.presence, clientId, (state) => transport.publishPresence!(clientId, state));
-  })();
+  const presence: PresenceController<JsonValue> | undefined = options.presence === undefined ? undefined :
+    createPresence(options.presence, clientId, (state) => transport.publishPresence!(clientId, state));
 
   function setStatus(next: SyncStatus): void {
     if (status === next || status === "closed" || status === "failed") return;
@@ -283,13 +297,35 @@ async function start<S extends SchemaShape>(
     const watermark = readClientProgress(document).serverSeq;
     const input = await transport.commitsSince(watermark);
     usable();
-    if (input === null) return false;
+    if (input === null) return resume();
     const commits = decodeCommits(input);
     // Validate the whole response before applying any of it; never reorder or skip.
     for (const [index, commit] of commits.entries()) {
       if (commit.serverSeq !== watermark + index + 1) throw new SyncFailure("Catch-up commits must be consecutive");
     }
     apply(commits);
+    await persist();
+    return true;
+  }
+
+  /**
+   * After a history gap: rebases onto the server's snapshot, keeping the edits it has not processed.
+   * False, so the client stops in "gap", without `resume` or when the server refuses or no longer
+   * knows this session.
+   */
+  async function resume(): Promise<boolean> {
+    if (options.resume === false || transport.resume === undefined) return false;
+    let answer: { readonly snapshot: unknown; readonly lastSeq: number };
+    try { answer = await transport.resume(clientId); }
+    catch (cause) { if (isRetryable(cause)) throw cause; usable(); return false; }
+    usable();
+    let snapshot: DocumentSnapshot<S>;
+    try { snapshot = decodeSnapshot(schema, answer.snapshot); }
+    catch (cause) { throw new SyncFailure("Invalid resume snapshot", { cause }); }
+    // A server behind this writer was rolled back: as for catch-up, keep everything and stop.
+    if (snapshot.serverSeq < readClientProgress(document).serverSeq) throw new SyncRequestError(409, WATERMARK_AHEAD);
+    try { document.rebase(snapshot, answer.lastSeq); }
+    catch (cause) { throw new SyncFailure("Could not rebase onto the server's snapshot", { cause }); }
     await persist();
     return true;
   }
