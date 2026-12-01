@@ -127,6 +127,16 @@ The host keeps one proposal in memory, so reloading the tab keeps it and restart
 
 A version is what `server.snapshot()` returned. [`versions.ts`](rich-editor/versions.ts) keeps them in memory, so restarting the host starts fresh; an application stores them in its database. Restoring one calls [`handle.restore(snapshot)`](../docs/sync.md#versions-and-restore). It is a new commit, so it does not rewrite history and the server's link policy checks it. To undo a restore, save a version first and restore that one.
 
+### Come back after a long time offline
+
+This host keeps only the last 20 changes, as a server keeps a limited history.
+
+1. Turn writer A **Offline** and type a sentence.
+2. In writer B, type more than 20 characters: each one is a change.
+3. Turn writer A **Offline** off. Its history is gone from the server, so A starts again from the server's text and replays the edits it had not sent, in the same writer session. Both writers converge, and A says it came back this way.
+
+`connectSync` does this on its own when the server's history no longer reaches a writer; see [Coming back after a long time offline](../docs/recovery.md#coming-back-after-a-long-time-offline).
+
 [`editor.js`](rich-editor/editor.js) adds the [`textSync`](../docs/prosemirror.md) plugin from `@articollab/prosemirror`, which keeps the editor in one standard shape and writes each transaction's change to the Text. It compares only the top-level nodes a change touched, so a keystroke costs about the same in a long document as in a short one. During a composition, edits from elsewhere wait, so the input method's text is left alone; the confirmed text is then written into the Text as it is by then.
 
 ## Tiptap in React

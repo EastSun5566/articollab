@@ -95,11 +95,12 @@ export function canOpen(user: User | undefined, list: string): boolean {
 
 /**
  * Whether `user` may perform `action`. A request that names a writer session must come from the
- * user who opened it, and only users who can edit may submit or cancel changes.
+ * user who opened it, and only users who can edit may submit or cancel changes. Resuming a session
+ * after a history gap only reads, so its owner may.
  */
 export function canDo(user: User | undefined, action: SyncAction, owner: User | undefined, clientId: string | undefined): boolean {
   if (user === undefined) return false;
   if (action === "register" || action === "catchUp") return true;
   if (clientId === undefined || owner !== user) return false;
-  return action === "presence" || USERS[user].canEdit;
+  return action === "presence" || action === "resume" || USERS[user].canEdit;
 }
