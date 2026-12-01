@@ -7,7 +7,9 @@ import { acquireLock, closable, type CheckpointStore, type LockManagerLike } fro
 export { CheckpointLockedError, type CheckpointStore } from "./store.ts";
 export { openFileServerStore, type FileServerStoreOptions } from "./server-file-store.ts";
 export type { ServerStore } from "./server-store.ts";
-export { forwardUpgrade, toFetchRequest, toNodeListener, type FetchRequestOptions } from "./node-http.ts";
+export {
+  forwardUpgrade, toFetchRequest, toNodeListener, type FetchRequestOptions, type ForwardUpgradeOptions,
+} from "./node-http.ts";
 
 /** The `node:fs/promises` functions the file store uses. */
 export interface FileStoreFileSystem {

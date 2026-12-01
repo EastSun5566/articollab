@@ -208,7 +208,7 @@ http.on("upgrade", async (incoming, socket, head) => {
 - **Without `forward`.** The host answers 421 with `{ error, holder }`, for your own proxy to act on.
 - **Use an internal address.** Make `address` one that other hosts can reach, not a public one.
 - **No forwarding loops.** A request another host forwarded is never forwarded again: it gets 503.
-- **Unreachable holder.** Such a request gets 502. Clients retry either way.
+- **Unreachable holder.** Such a request gets 502, as does a socket whose holder sends nothing back within `forwardUpgrade`'s `timeout`, 10 seconds by default. Clients retry either way.
 
 ### When the holder changes
 

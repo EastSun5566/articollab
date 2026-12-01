@@ -582,7 +582,7 @@ import {
   type SyncSubscription, type SyncTransport, type CheckpointStore, type ConnectSyncOptions, openIndexedDbStore, type SyncAction,
   type IndexedDbCheckpointStore,
 } from "@articollab/sync";
-import { openFileStore, openFileServerStore, toFetchRequest, toNodeListener, type FetchRequestOptions, type FileStoreOptions, type ServerStore } from "@articollab/sync/node";
+import { openFileStore, openFileServerStore, toFetchRequest, toNodeListener, type FetchRequestOptions, type ForwardUpgradeOptions, type FileStoreOptions, type ServerStore } from "@articollab/sync/node";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { openPostgresServerStore, type PostgresClient } from "@articollab/sync/postgres";
 import { CheckpointLockedError, forwardRequest, openServer, persistServer, type PersistedServer, type ServerPersistence } from "@articollab/sync";
@@ -618,6 +618,7 @@ type CodeMirrorOptions = Expect<Equal<keyof CodeMirrorSyncOptions, "history" | "
 type NodeListener = Expect<Equal<ReturnType<typeof toNodeListener>, (incoming: IncomingMessage, outgoing: ServerResponse) => void>>;
 type NodeRequest = Expect<Equal<ReturnType<typeof toFetchRequest>, Request>>;
 type NodeRequestOptions = Expect<Equal<keyof FetchRequestOptions, "signal">>;
+type NodeForwardOptions = Expect<Equal<keyof ForwardUpgradeOptions, "timeout">>;
 type Registered = Expect<Equal<Parameters<NonNullable<SyncHandlerOptions<Shape>["registered"]>>[1], { readonly clientId: string }>>;
 type HostRegistered = Expect<Equal<Parameters<NonNullable<SyncHostOptions<Shape>["registered"]>>[1], { readonly document: string; readonly clientId: string }>>;
 // @ts-expect-error A store needs a database and key.

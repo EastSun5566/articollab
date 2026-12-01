@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer as createHttpServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect as netConnect, createServer as createNetServer, type AddressInfo, type Socket } from "node:net";
 import { describe, it, type TestContext } from "node:test";
 
 import { PGlite } from "@electric-sql/pglite";
@@ -172,5 +172,37 @@ describe("several hosts", () => {
     assert.equal(await writer.sync(), true);
     assert.deepEqual(b.host.documents, ["board"]);
     assert.deepEqual(items(writer), ["before", "after"]);
+  });
+
+  it("answers a forwarded upgrade with 502 when the holder is unreachable, closes without answering, or stalls", async (t) => {
+    // Holders that do not answer the handshake: one that is gone, one that hangs up, one that says nothing.
+    const silent = createNetServer((connection) => { connection.on("error", () => {}); });
+    const hangUp = createNetServer((connection) => { connection.on("data", () => { connection.end(); }); });
+    const holders: string[] = ["http://127.0.0.1:1"];
+    for (const server of [hangUp, silent]) {
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      holders.push(`http://127.0.0.1:${(server.address() as AddressInfo).port}`); // oxlint-disable-line typescript/no-unsafe-type-assertion -- A TCP listener.
+      t.after(() => { server.close(); });
+    }
+    let holder = "";
+    const front = createHttpServer();
+    front.on("upgrade", (incoming, socket, head) => { forwardUpgrade(incoming, socket, head, holder, { timeout: 200 }); });
+    const address = await listen(front);
+    t.after(() => { front.closeAllConnections(); front.close(); });
+    const port = Number(new URL(address).port);
+    /** What the client hears back before the connection closes. */
+    const upgrade = (): Promise<string> => new Promise((resolve, reject) => {
+      const client: Socket = netConnect({ host: "127.0.0.1", port }, () => {
+        client.write("GET /sync/board/socket HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+          + "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
+      });
+      let heard = "";
+      client.on("data", (chunk) => { heard += chunk.toString(); });
+      client.on("error", reject);
+      client.on("close", () => { resolve(heard); });
+      setTimeout(() => { client.destroy(); reject(new Error("The client socket still hangs")); }, 3000).unref();
+    });
+    for (holder of holders) assert.match(await upgrade(), /^HTTP\/1\.1 502 Bad Gateway\r\n/, holder);
   });
 });
