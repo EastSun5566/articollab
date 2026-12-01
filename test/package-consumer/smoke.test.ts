@@ -51,7 +51,7 @@ import {
   EMBED_CHARACTER,
   assertClientBatchNamespace,
   createClient, createServer, createUndoManager, defineDocument, list, map, text, value, PayloadValidationError,
-  decodeClientBatch, decodeServerCommit, decodeClientCheckpoint, decodeServerCheckpoint, decodeCursor, counter, counterMap,
+  decodeClientBatch, decodeServerCommit, decodeClientCheckpoint, decodeServerCheckpoint, decodeCursor, decodeCursorRange, counter, counterMap,
   CollectionConflictError, decodeSnapshot, restoreSnapshot,
 } from "@articollab/core";
 import {
@@ -62,14 +62,15 @@ import { openPostgresServerStore, CheckpointLockedError as PostgresLockedError }
 import { useCollection, useDocument } from "@articollab/react";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
-import { basicMapping, selectionCursors, textSync, textToDoc } from "@articollab/prosemirror";
-import { ArticollabText, starterKitMapping } from "@articollab/tiptap";
+import { basicMapping, highlights, highlightsAt, selectionCursors, setHighlights, textSync, textToDoc } from "@articollab/prosemirror";
+import { ArticollabText, setHighlights as setTiptapHighlights, starterKitMapping } from "@articollab/tiptap";
 import { getSchema } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
 import { Schema } from "prosemirror-model";
 import { EditorState } from "prosemirror-state";
 
 const Board = defineDocument({ count: value(0), items: list(), body: text() });
+assert.deepEqual([highlights, highlightsAt, setHighlights, setTiptapHighlights].map((each) => typeof each), ["function", "function", "function", "function"]);
 const roundTrip = (input) => JSON.parse(JSON.stringify(input));
 const visible = (doc) => ({ count: doc.state.count.value,
   items: doc.state.items.toArray(), body: doc.state.body.toString() });
@@ -455,6 +456,11 @@ const cursorWriter = createClient(Board, { clientId: cursorServer.openClient(), 
 const cursorReader = createClient(Board, { clientId: cursorServer.openClient(), onBatch() {} });
 cursorWriter.state.body.insert(0, "abc");
 const caret = decodeCursor(roundTrip(cursorWriter.state.body.cursorAt(2)));
+const rangeWriter = createClient(Board, { clientId: "ranges", onBatch() {} });
+rangeWriter.state.body.insert(0, "hello world");
+const range = decodeCursorRange(roundTrip(rangeWriter.state.body.rangeAt(6, 5)));
+rangeWriter.state.body.insert(6, "big ");
+assert.deepEqual(rangeWriter.state.body.rangeIndex(range), { index: 10, count: 5 });
 assert.ok(Object.isFrozen(caret) && Object.isFrozen(caret.anchor));
 assert.equal(cursorReader.state.body.cursorIndex(caret), undefined);
 cursorReader.receive(decodeServerCommit(Board, roundTrip(cursorServer.receive(cursorBatches.at(-1)).commit)));
@@ -544,6 +550,7 @@ import {
   assertClientBatchNamespace,
   createClient, createServer, defineDocument, list, map, text, value,
   decodeClientBatch, decodeServerCommit, decodeClientCheckpoint, decodeServerCheckpoint, decodeSnapshot, decodeCursor,
+  decodeCursorRange, type CursorRange,
   type MapChange, type MapChangeEvent, type MapCollection, type MapSetOperation, type MapSnapshotData,
   counter, counterMap, type Counter, type CounterMap, type CounterAddOperation, type CounterMapOperation,
   type CounterMapChangeEvent, type CounterMapSnapshotData,
@@ -753,6 +760,13 @@ createSyncHandler(Board, server, { allowRejection: true });
 type TextCursor = Expect<Equal<ReturnType<typeof doc.state.body.cursorAt>, Cursor>>;
 type ListCursorIndex = Expect<Equal<ReturnType<typeof doc.state.items.cursorIndex>, number | undefined>>;
 type DecodedCursor = Expect<Equal<ReturnType<typeof decodeCursor>, Cursor>>;
+type DecodedRange = Expect<Equal<ReturnType<typeof decodeCursorRange>, CursorRange>>;
+type TextRangeOf = Expect<Equal<ReturnType<typeof doc.state.body.rangeAt>, CursorRange>>;
+// Ranges and cursors are JSON values, so Maps and Values hold them.
+const rangeAsJson: JsonValue = doc.state.body.rangeAt(0, 0);
+void rangeAsJson;
+const ThreadBoard = defineDocument({ threads: map<{ range: CursorRange; resolved: boolean }>() });
+void ThreadBoard;
 type CursorBind = Expect<Equal<Cursor["bind"], "left" | "right">>;
 const cursor = doc.state.items.cursorAt(0, "right");
 const takeIndex = (index: number) => index;
@@ -1019,6 +1033,8 @@ try {
   sync();
   assert.equal(left.state.body.toString(), "Bold\nnext! 😀");
   assert.deepEqual(codemirror.textFormatting(code.state).marks, [{ from: 0, to: 5, attributes: { bold: true } }]);
+  assert.throws(() => codemirror.setHighlights(code, []), /needs the textSync and highlights/);
+  assert.deepEqual(codemirror.highlightsAt(code.state), []);
 } finally {
   code.destroy();
   view.destroy();

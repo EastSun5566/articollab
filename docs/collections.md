@@ -403,7 +403,7 @@ console.log(bob.state.body.cursorIndex(caret)); // 13
 
 Deleted elements stay known, so cursors keep resolving after snapshot loads and checkpoint restores. [Undo](transactions.md#undo-and-redo) brings a deleted element back with a new ID, so a cursor bound to the old element keeps resolving to the nearest gap, not to the restored element.
 
-Validate received cursors with `decodeCursor()`, like other wire data. Articollab provides the positions, and the sync adapter can [share them as presence](sync.md#share-presence), with expiry; drawing remote carets is up to the application. Text cursor indices count elements, like every other Text index, so convert them to editor offsets at the UI boundary. Both Text and List support cursors with the same methods.
+To follow a range of text rather than one position, such as the text a comment is about, use a [range](comments.md#start-a-thread) of two cursors. Validate received cursors with `decodeCursor()`, like other wire data. Articollab provides the positions, and the sync adapter can [share them as presence](sync.md#share-presence), with expiry; drawing remote carets is up to the application. Text cursor indices count elements, like every other Text index, so convert them to editor offsets at the UI boundary. Both Text and List support cursors with the same methods.
 
 See the [canonical collection contracts](reference.md#collections-and-immutable-values) for the full immutable-value and bounds rules.
 

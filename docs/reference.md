@@ -4,7 +4,7 @@ Look up the public API and exact collaboration contracts here. For a runnable in
 
 ## Compatibility
 
-The next release adds [`restoreSnapshot`](#restore-a-snapshot), `handler.restore` and `host.restore`. Articollab 0.13 added the [CodeMirror binding](#codemirror), `toNodeListener`, `toFetchRequest` and the `registered` hook. Articollab 0.12 added Text range reads, [Text embeds](#text-embeds), the [ProseMirror plugin](#prosemirror), the [Tiptap extension](#tiptap), the [sync host](#sync-host), `handler.close()` and Postgres stores on a `pool`. Articollab 0.11 added the [React hooks](#react) and [server stores](#server-persistence). Articollab 0.10 added Text marks and paragraph attributes, undo and redo, `track()` and `settled()`, payload schemas, Counters, presence, store `slots` and the WebSocket transport. Articollab 0.9 added List moves and the `transform` event.
+The next release adds [`restoreSnapshot`](#restore-a-snapshot), `handler.restore` and `host.restore`, [ranges](#ranges) on Text and editor [highlights](#highlights) for [comments](comments.md). Articollab 0.13 added the [CodeMirror binding](#codemirror), `toNodeListener`, `toFetchRequest` and the `registered` hook. Articollab 0.12 added Text range reads, [Text embeds](#text-embeds), the [ProseMirror plugin](#prosemirror), the [Tiptap extension](#tiptap), the [sync host](#sync-host), `handler.close()` and Postgres stores on a `pool`. Articollab 0.11 added the [React hooks](#react) and [server stores](#server-persistence). Articollab 0.10 added Text marks and paragraph attributes, undo and redo, `track()` and `settled()`, payload schemas, Counters, presence, store `slots` and the WebSocket transport. Articollab 0.9 added List moves and the `transform` event.
 
 Upgrade every runtime that reads a document before it exchanges new operations or snapshot formats; see [Upgrading](upgrading.md).
 
@@ -38,6 +38,7 @@ Import from `"@articollab/core"`; internal modules and example helpers are not p
 | `doc.state.settings.observe(listener)` | Opt-in visible Map sets and deletes, with previous values; returns an unsubscribe function. |
 | `doc.state.votes.observe(listener)` | Opt-in visible `counterMap()` changes, each key's new and previous count; returns an unsubscribe function. |
 | `cursorAt(index, bind?)`, `cursorIndex(cursor)` on Text and List | Stable gap positions: create a frozen cursor, then resolve its current index or `undefined`. |
+| `rangeAt(index, count)`, `rangeIndex(range)` on Text | A `CursorRange` that follows `count` elements from `index`, such as the text of a comment thread, and where it is now; see [Ranges](#ranges). |
 | `doc.receive(commit)` | Applies the next authoritative commit, acknowledges own pending work and replays the rest. |
 | `doc.replayConflict`, `doc.checkpoint()` | Read the first replay failure or save authoritative state and pending work. |
 | `createServer(schema, options?)` | Optional synchronous `resolve`, restore `checkpoint` and the `log` recorded after it, `maxHistory` (default 1000), `maxClients` (optional open-session bound), and `allowCustomClientNamespaces` (default false). |
@@ -48,6 +49,7 @@ Import from `"@articollab/core"`; internal modules and example helpers are not p
 | `server.on("entry", listener)` | Subscribes to each session opened or closed and each new batch processed, as [log entries](#server-log); returns an unsubscribe function. |
 | `decodeClientBatch`, `decodeServerCommit`, `decodeSnapshot`, `decodeClientCheckpoint`, `decodeServerCheckpoint`, `decodeServerLogEntry` | Each takes `(schema, unknown)`, validates parsed wire data and returns an owned frozen object. |
 | `decodeCursor(unknown)` | Validates a parsed cursor, such as one from an application presence channel, and returns an owned frozen copy. |
+| `decodeCursorRange(unknown)` | Validates a parsed `{ from, to }` range, such as one stored with a comment, and returns an owned frozen copy. |
 | `assertClientBatchNamespace(batch, expectedClientId)` | Explicit authenticated writer binding and canonical insertion namespace check; returns `void` or throws `TypeError`. |
 | `WireDecodeError` | Decoder error with `name`, JSON Pointer `path` (root `/`) and a readable message. |
 | `CollectionConflictError` | Thrown by `server.receive()` for an operation that cannot apply to the current state, such as an unknown List anchor; the server is unchanged. |
@@ -397,6 +399,19 @@ See the [incremental List example](transactions.md#update-a-list-view-incrementa
 - Both methods read the optimistic state, including inside a transaction, never notify and cost O(log n). Text cursor indices count elements.
 - A non-number index throws `TypeError`; out-of-range indices and invalid binds throw `RangeError`; malformed cursor shapes throw `TypeError`.
 - `decodeCursor` rejects missing or extra fields with a `WireDecodeError`.
+- `Cursor` and `CursorRange` are object types of JSON fields, so a Value or Map can hold them.
+
+#### Ranges
+
+In the next release, `text.rangeAt(index, count): CursorRange` takes safe integers with `index + count <= length` and returns a frozen `{ from, to }`, with `from = cursorAt(index, "right")` and `to = cursorAt(index + count, "left")`. A count of 0 gives an empty range at the gap.
+
+- Text inserted at either edge stays outside, and text inserted between its first and last elements joins it. Deleting part of it shrinks it.
+- `text.rangeIndex(range)` resolves both cursors. It returns `{ index, count }`, or `undefined` while either anchor is unknown here.
+  - Once every element in the range is deleted, the ends meet or cross. It then returns `count: 0` at the lower of the two gaps. Text typed there later is outside.
+  - Undo and `restoreSnapshot` bring deleted text back with new IDs, so it is not part of the range again.
+  - A range that is not an object throws `TypeError`, as malformed cursors do.
+- Both read the optimistic state and cost O(log n).
+- `decodeCursorRange` rejects anything but exactly `from` and `to`, each a valid cursor, with a `WireDecodeError`.
 
 See [Stable positions with cursors](collections.md#stable-positions-with-cursors).
 
@@ -1019,7 +1034,8 @@ Import from `"@articollab/prosemirror"`; it needs `prosemirror-model`, `prosemir
 | `isComposing(view)` | Whether an input method composition is open. |
 | `selectionCursors(state)`, `resolveSelection(state, cursors)` | The selection as `CursorSelection` cursors, and another writer's cursors as positions in this editor. |
 | `remoteSelections(options?)`, `setRemoteSelections(view, selections)` | A plugin that draws other writers' selections, and the function that sets them. |
-| `TextPath<S>`, `TextSyncOptions`, `CursorSelection`, `RemoteSelection`, `RemoteSelectionStatus`, `RemoteSelectionsOptions` | Types. |
+| `highlights(options?)`, `setHighlights(view, highlights)`, `highlightsAt(state)` | A plugin that marks ranges of the Text, the function that sets them, and the IDs of those at the selection; see [Highlights](#highlights). |
+| `TextPath<S>`, `TextSyncOptions`, `CursorSelection`, `RemoteSelection`, `RemoteSelectionStatus`, `RemoteSelectionsOptions`, `Highlight`, `HighlightStatus`, `HighlightsOptions` | Types. |
 
 **Mapping**
 - Each top-level node stands for one or more Text lines, joined by `"\n"`. A line's paragraph attributes come from the nodes around its text, and its marks from the mapping's marks.
@@ -1063,12 +1079,12 @@ Import from `"@articollab/tiptap"`; it needs `@tiptap/core` 3 as a peer dependen
 
 | API | Purpose |
 | --- | --- |
-| `ArticollabText` | A Tiptap extension named `articollabText`. Options: `document` and `path` (required), `history`, `mapping` (default `starterKitMapping`), `canEdit`, `onError`, `onUnsentComposition`, `remoteSelections` (`RemoteSelectionsOptions` or `false`). |
+| `ArticollabText` | A Tiptap extension named `articollabText`. Options: `document` and `path` (required), `history`, `mapping` (default `starterKitMapping`), `canEdit`, `onError`, `onUnsentComposition`, `remoteSelections` (`RemoteSelectionsOptions` or `false`), `highlights` (`HighlightsOptions` or `false`). |
 | `starterKitMapping` | The mapping for StarterKit: its marks, headings, code blocks with `language`, blockquotes, lists and `hardBreak`. It maps no embeds. |
-| `basicMapping`, `textToDoc`, `isComposing`, `selectionCursors`, `resolveSelection`, `remoteSelections`, `setRemoteSelections` | As in [ProseMirror](#prosemirror). |
-| `ArticollabTextOptions`, `CollaborativeDocument`, `TextMapping`, `MarkMapping`, `EmbedMapping`, `TextPath`, `CursorSelection`, `RemoteSelection`, `RemoteSelectionStatus`, `RemoteSelectionsOptions` | Types. |
+| `basicMapping`, `textToDoc`, `isComposing`, `selectionCursors`, `resolveSelection`, `remoteSelections`, `setRemoteSelections`, `highlights`, `setHighlights`, `highlightsAt` | As in [ProseMirror](#prosemirror). |
+| `ArticollabTextOptions`, `CollaborativeDocument`, `TextMapping`, `MarkMapping`, `EmbedMapping`, `TextPath`, `CursorSelection`, `RemoteSelection`, `RemoteSelectionStatus`, `RemoteSelectionsOptions`, `Highlight`, `HighlightStatus`, `HighlightsOptions` | Types. |
 
-- `addProseMirrorPlugins` returns a new `textSync` plugin, then a `remoteSelections` plugin unless `remoteSelections` is `false`. It throws `TypeError` without a `document`, and as `textSync` does for a path that is not a Text.
+- `addProseMirrorPlugins` returns a new `textSync` plugin, then a `remoteSelections` plugin unless `remoteSelections` is `false`, then a `highlights` plugin unless `highlights` is `false`. It throws `TypeError` without a `document`, and as `textSync` does for a path that is not a Text.
 - Creating an editor that also has an extension named `undoRedo` or `trailingNode` throws `TypeError`.
 - Commands `undo()` and `redo()` run `undo(history)` and `redo(history)`. Without `history` they return `false`. When they change the Text, the command's own transaction is not dispatched (`preventDispatch`), so other commands chained with them are dropped.
 - Keys: <kbd>Mod</kbd>+<kbd>Z</kbd> runs `undo`; <kbd>Shift</kbd>+<kbd>Mod</kbd>+<kbd>Z</kbd> and <kbd>Mod</kbd>+<kbd>Y</kbd> run `redo`.
@@ -1087,7 +1103,8 @@ Import from `"@articollab/codemirror"`; it needs `@codemirror/state` and `@codem
 | `isComposing(view)` | Whether an input method composition is open. |
 | `selectionCursors(state)`, `resolveSelection(state, cursors)` | The selection as `CursorSelection` cursors, and another writer's cursors as offsets in this editor. |
 | `remoteSelections(options?)`, `setRemoteSelections(view, selections)` | Extensions that draw other writers' selections, and the function that sets them. |
-| `TextPath<S>`, `TextSyncOptions`, `TextDecorations`, `TextFormatting`, `MarkRange`, `LineAttributes`, `EmbedAt`, `Attributes`, `Embed`, `CursorSelection`, `RemoteSelection`, `RemoteSelectionStatus`, `RemoteSelectionsOptions` | Types. |
+| `highlights(options?)`, `setHighlights(view, highlights)`, `highlightsAt(state)` | Extensions that mark ranges of the Text, the function that sets them, and the IDs of those at the main selection; see [Highlights](#highlights). `setHighlights` throws `TypeError` without both `textSync` and `highlights`. |
+| `TextPath<S>`, `TextSyncOptions`, `TextDecorations`, `TextFormatting`, `MarkRange`, `LineAttributes`, `EmbedAt`, `Attributes`, `Embed`, `CursorSelection`, `RemoteSelection`, `RemoteSelectionStatus`, `RemoteSelectionsOptions`, `Highlight`, `HighlightStatus`, `HighlightsOptions` | Types. |
 
 **Local changes**
 - After each editor update, each transaction that changes the document is written in one `doc.transact()`: each changed range, widened to whole elements, as a delete and an insert, in descending order. A range whose text is the same afterwards is left out.
@@ -1114,6 +1131,17 @@ Import from `"@articollab/codemirror"`; it needs `@codemirror/state` and `@codem
 - `resolveSelection()` returns `undefined` while composing, without `textSync`, or while a cursor's anchor is unknown here. A selection whose text was deleted collapses instead of inverting.
 - `remoteSelections()` places selections from their cursors when they are set and after each change, and maps them through edits in between. It draws none while a composition is open. `setRemoteSelections` throws `TypeError` without both extensions.
 
+## Highlights
+
+In the next release, the ProseMirror, Tiptap and CodeMirror bindings mark ranges of their Text with the same API. See [Comments](comments.md).
+
+- `setHighlights(view, highlights)` replaces every highlight with `{ id, range, class? }`. It returns `{ id, resolved }` for each one, where `resolved` is `false` while either end of its range is unknown here; such a range is drawn once its text arrives.
+- A highlight is placed from its cursors when it is set and whenever the editor shows a change from the Text. In between, edits move it, and text inserted at either edge stays outside.
+- Each one is drawn as one inline decoration (ProseMirror) or mark decoration (CodeMirror) with the class `articollab-highlight`, or the plugin's `class` option, then its own `class`, and the attribute `data-highlight-id`. A range with `count: 0` is not drawn.
+- Nothing is drawn from `compositionstart` until the editor shows the Text after the composition ends.
+- `highlightsAt(state)` returns the IDs of the drawn highlights at the selection, in the order they start, without duplicates. For a caret, those with `from <= caret < to`; for a range, those it overlaps. Without the plugin it returns `[]`.
+- They are placed again after each change from the Text, so the cost of a remote change grows with the number of highlights. Setting 800 highlights in a 40,000-character document takes tens of milliseconds, and each remote keystroke a few milliseconds more.
+
 ## Boundaries
 
 - The server uses explicit writer sessions.
@@ -1126,4 +1154,4 @@ Import from `"@articollab/codemirror"`; it needs `@codemirror/state` and `@codem
 - Not promised: same-ID server rollback or forks, power-loss durability, or cross-file transactions.
 - These gaps are not a roadmap.
 
-[Previous: CodeMirror](codemirror.md) · [Next: Upgrading](upgrading.md)
+[Previous: Comments](comments.md) · [Next: Upgrading](upgrading.md)
