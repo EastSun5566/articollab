@@ -115,6 +115,7 @@ export {
   type Operation,
   type PendingReplayConflict,
   type ServerChangeEvent,
+  type RebaseChangeEvent,
   type ServerClientSession,
   type ServerCheckpoint,
   type ServerCommit,

@@ -76,7 +76,7 @@ import {
 } from "./state.ts";
 import { canonicalJson, jsonEquals, validateJsonValue } from "./json.ts";
 import { checkPayload, type PayloadSchema } from "./payload.ts";
-import { integerOption } from "./options.ts";
+import { integerOption, requireNumber } from "./options.ts";
 
 export interface ValueSetOperation<
   Path extends string = string,
@@ -224,9 +224,17 @@ export interface TransformEvent<TOperation extends Operation = Operation> {
   readonly added: readonly TOperation[];
 }
 
+/** The document was rebased onto a newer snapshot with `rebase()`; there is no commit to show. */
+export interface RebaseChangeEvent {
+  readonly origin: "rebase";
+  /** The snapshot's server sequence: the document's new watermark. */
+  readonly serverSeq: number;
+}
+
 export type ChangeEvent<TOperation extends Operation = Operation> =
   | LocalChangeEvent<TOperation>
-  | ServerChangeEvent<TOperation>;
+  | ServerChangeEvent<TOperation>
+  | RebaseChangeEvent;
 
 export type DocumentSnapshotData<S extends SchemaShape> = Readonly<{
   [K in keyof S]: SnapshotType<S[K]>;
@@ -1041,6 +1049,63 @@ export class ClientDocument<S extends SchemaShape> {
         const event = Object.freeze({ commit, operations: Object.freeze(discarded) });
         for (const listener of [...this.discardListeners]) listener(event);
       }
+    } finally {
+      this.notificationDepth--;
+    }
+    this.flushObservers();
+  }
+
+  /**
+   * Starts again from a newer snapshot, for when the server's history no longer reaches this
+   * writer's watermark. The server processed this writer's batches up to `processedSeq`, as its
+   * session's `lastSeq` says: those are already in the snapshot and are dropped; the later ones are
+   * replayed on top, as after any commit. Their `settled` promises stay pending, as for a batch never
+   * acknowledged. Visible changes reach observers and `change` listeners, with `origin: "rebase"`.
+   */
+  rebase(snapshot: DocumentSnapshot<S>, processedSeq: number): void {
+    if (this.transactionDepth !== 0) throw new Error("Cannot rebase during a transaction");
+    if (this.notificationDepth !== 0) throw new Error("Cannot rebase while notifying listeners");
+    requireNumber(processedSeq, "processedSeq");
+    const acknowledged = (this.pendingBatches[0]?.seq ?? this.nextSeq) - 1;
+    if (!Number.isSafeInteger(processedSeq) || processedSeq < acknowledged || processedSeq > this.nextSeq - 1) {
+      throw new RangeError(`processedSeq must be from ${acknowledged} to ${this.nextSeq - 1}: ${processedSeq}`);
+    }
+    if (typeof snapshot !== "object" || snapshot === null || !Number.isSafeInteger(snapshot.serverSeq)) {
+      throw new TypeError("Expected a document snapshot");
+    }
+    if (snapshot.serverSeq < this.lastServerSeq) {
+      throw new RangeError(`The snapshot is at server sequence ${snapshot.serverSeq}, before this writer's ${this.lastServerSeq}`);
+    }
+    const schema = clientSchemas.get(this)!;
+    // Validates the snapshot before anything changes.
+    const nextAuthoritativeStates = initialStates(schema, snapshot);
+    const remainingBatches = this.pendingBatches.filter((batch) => batch.seq > processedSeq);
+    const { states: nextOptimisticStates, conflict } = replayPending(nextAuthoritativeStates, remainingBatches);
+    const previous = this.currentReplayConflict;
+    const sameConflict = previous === null || conflict === null
+      ? previous === conflict
+      : previous.batch === conflict.batch && previous.operationIndex === conflict.operationIndex && previous.message === conflict.message;
+    let changed = !sameConflict;
+    for (const [path, runtime] of this.collections) {
+      if (!runtimeVisibleEquals(runtime, nextOptimisticStates.get(path)!, path, changed, false)) changed = true;
+    }
+
+    this.batchBefore = undefined;
+    for (const batch of this.pendingBatches.splice(0, this.pendingBatches.length - remainingBatches.length)) {
+      // Its commit is not in the snapshot's history, so its outcome cannot be told.
+      this.waiters.delete(batch.seq);
+    }
+    this.authoritativeStates = nextAuthoritativeStates;
+    this.lastServerSeq = snapshot.serverSeq;
+    this.checkpointSnapshot = undefined;
+    this.currentReplayConflict = sameConflict ? previous : conflict;
+    for (const [path, runtime] of this.collections) {
+      restoreRuntime(runtime, nextOptimisticStates.get(path)!, path);
+      if (isObservable(runtime)) runtime.requireFullComparison();
+    }
+    this.notificationDepth++;
+    try {
+      if (changed) this.emitChange(Object.freeze({ origin: "rebase", serverSeq: snapshot.serverSeq }));
     } finally {
       this.notificationDepth--;
     }
