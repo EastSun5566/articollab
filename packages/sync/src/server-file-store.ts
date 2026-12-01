@@ -24,8 +24,8 @@ function isMissing(error: unknown): boolean {
  * removes generation `n`, so an interrupted step leaves either the old or the new generation
  * complete. A line cut short by a crash was never reported as saved and is dropped on load.
  *
- * Opening the same directory twice in one process throws `CheckpointLockedError`; separate
- * processes are not coordinated, so give each process its own directory. Power-loss durability
+ * Opening a directory that another store holds, in this process or another, throws
+ * `CheckpointLockedError`: the store takes the lock file `lock` in it. Power-loss durability
  * depends on the file system and is not promised.
  */
 export async function openFileServerStore(directory: string, options: FileServerStoreOptions = {}): Promise<ServerStore> {

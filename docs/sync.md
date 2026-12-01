@@ -61,7 +61,7 @@ createHttpServer((request, response) => {
 
 The server store examples require Articollab 0.11 or later. If you are switching an existing server to a store, see [Upgrading from 0.10 to 0.11](upgrading.md#upgrading-from-010-to-011).
 
-A server store appends each change, a few hundred bytes, and writes a full checkpoint only every `compactEvery` changes (1,000 by default). With a file store:
+A server store appends each change, a few hundred bytes. It writes a full checkpoint only every `compactEvery` changes (1,000 by default) or `compactBytes` of them (16 MiB by default), whichever comes first. With a file store:
 
 ```ts
 import { defineDocument, list } from "@articollab/core";
@@ -79,6 +79,8 @@ export const handleSync = createSyncHandler(Board, persisted.server, {
 
 `openServer` restores the server from the store: its latest checkpoint, then every change saved after it. An empty store starts a new server. It takes the same options as `createServer`, such as `resolve` and `maxHistory`, except `checkpoint`. With `persist`, the handler saves at the same points as with `saveCheckpoint`: before it answers a write and before it pushes a commit. A failed save also answers 503 until you open the server again from the store.
 
+In the next release, writes that arrive while a save is running share the next save: the handler applies them all, saves once, then answers each. Many writers sending at once then wait for a few disk flushes instead of one each.
+
 For Postgres, pass a pool:
 
 ```ts
@@ -91,7 +93,14 @@ const persisted = await openServer(Board, await openPostgresServerStore({ pool, 
 
 The store creates the tables `articollab_checkpoints`, `articollab_entries` and `articollab_leases` when they are missing; `table` changes that prefix. Any client with a `query(text, values)` method that returns `{ rows }`, such as [PGlite](https://pglite.dev), works.
 
-Only one server may write a document. Opening a second store for it throws `CheckpointLockedError`: from any host for Postgres, and within the process for files, so give each process its own directory.
+Only one server may write a document. Opening a second store for it throws `CheckpointLockedError`: from any host for Postgres. For files, before the next release, only within the process.
+
+In the next release, a file store also takes a lock file, `lock` in its directory, so a second process is refused as well. The holder refreshes it every 10 seconds and removes it on close. If a process stops without closing its store, another takes the lock over:
+
+- **On the same machine**, as soon as that process has exited.
+- **Elsewhere**, such as a container replaced by a new one, once the lock goes 30 seconds without a refresh.
+
+To avoid that wait, close stores when your process gets `SIGTERM`. A disk shared over the network may not create files atomically; give each machine its own directory there.
 
 With `pool`, the store holds a lease on the document, renewed every third of `leaseTtl` (30 seconds by default). Each write checks the lease in the same statement. If a host stops renewing, for example because it crashed or stalled, another host can open the document once the lease expires. From then on, the first host's writes throw `CheckpointLockedError` instead of landing.
 
@@ -332,7 +341,7 @@ const sync = await connectSync(Board, { transport, store: await openFileStore("w
 
 The default file lock uses [`navigator.locks`](https://nodejs.org/download/release/latest-v24.x/docs/api/globals.html#navigatorlocks), which is available from Node.js 24.5. On an earlier Node.js 24 release, pass a lock manager in `openFileStore(path, { locks })`.
 
-Give each process its own checkpoint file. If the stored checkpoint cannot be decoded, `connectSync` rejects. Inspect the data before clearing it.
+Before the next release, give each process its own checkpoint file; in the next release, the store takes the lock file `<path>.lock` as server file stores do, so a second process is refused. If the stored checkpoint cannot be decoded, `connectSync` rejects. Inspect the data before clearing it.
 
 For application-managed storage, pass a checkpoint decoded with `decodeClientCheckpoint` and a `save` callback instead. Local edits queue a save even when a network request is pending.
 

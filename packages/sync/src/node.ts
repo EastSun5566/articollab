@@ -40,9 +40,10 @@ function isMissing(error: unknown): boolean {
 
 /**
  * Opens a checkpoint file. Each save writes a temporary file in the same directory, flushes it and
- * renames it over `path`, so the file always holds a complete checkpoint. Opening the same path
- * twice in one process throws `CheckpointLockedError`; separate processes are not coordinated, so
- * give each process its own file. Power-loss durability depends on the file system and is not promised.
+ * renames it over `path`, so the file always holds a complete checkpoint. Opening a path that another
+ * store holds, in this process or another, throws `CheckpointLockedError`: the store
+ * takes the lock file `<path>.lock`, unless `fs` is given. Power-loss durability depends on the file
+ * system and is not promised.
  */
 export async function openFileStore(path: string, options: FileStoreOptions = {}): Promise<CheckpointStore> {
   if (typeof path !== "string" || path.length === 0) throw new TypeError("path must be a nonempty string");
