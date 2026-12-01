@@ -1,6 +1,9 @@
-import { createServer, type DocumentSchema, type SchemaShape, type ServerDocument } from "@articollab/core";
+import {
+  createServer, type DocumentOperation, type DocumentSchema, type SchemaShape, type ServerCommit, type ServerDocument,
+} from "@articollab/core";
 import { integerOption } from "@articollab/core/adapter";
 
+import { restoreServer } from "./restore.ts";
 import { createSyncHandler, handlerInternals, type SyncAction, type SyncHandler, type SyncHandlerOptions } from "./http-handler.ts";
 import type { SyncConnection, SyncSocket } from "./socket-handler.ts";
 
@@ -64,6 +67,13 @@ export interface SyncHost<S extends SchemaShape> {
    * not know.
    */
   use<T>(id: string, work: (server: ServerDocument<S>) => T | Promise<T>): Promise<T>;
+  /**
+   * Restores a document to `snapshot`, a value its `server.snapshot()` returned, as a new commit:
+   * the server's `resolve` checks it, and it is saved and pushed like any writer's batch. Resolves to
+   * the commit, or `undefined` when the document already reads as `snapshot`. Rejects for a document
+   * `open` does not know, and with `WireDecodeError` for a snapshot of another schema.
+   */
+  restore(id: string, snapshot: unknown): Promise<{ readonly commit: ServerCommit<DocumentOperation<S>> } | undefined>;
   /** The IDs of the documents open now. */
   readonly documents: readonly string[];
   /** Unloads every document and answers later requests with 503. Repeated calls share the outcome. */
@@ -320,6 +330,9 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
         // The change and its save share one turn of the queue, so an unload waits for both.
         return await handlerInternals(handler).apply(() => work(document.server));
       } finally { held.release(); }
+    },
+    restore(id: string, snapshot: unknown) {
+      return made.use(id, (server) => restoreServer(schema, server, snapshot));
     },
     close(): Promise<void> {
       closing ??= (async () => {

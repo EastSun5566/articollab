@@ -143,6 +143,7 @@ export {
 export { assertClientBatchNamespace } from "./namespace.ts";
 export { CollectionConflictError } from "./conflict.ts";
 export { createUndoManager, type UndoManager, type UndoManagerOptions } from "./undo.ts";
+export { restoreSnapshot } from "./restore.ts";
 export {
   PayloadValidationError,
   type PayloadOf,

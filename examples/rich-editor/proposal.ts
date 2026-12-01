@@ -37,7 +37,8 @@ function readReplacement(input: object): Replacement {
   return { start, end, original: input.original, replacement: input.replacement };
 }
 
-async function readJsonBody(request: Request): Promise<unknown> {
+/** Reads a JSON body of at most 16 KiB; RangeError when it is larger, SyntaxError when it is not JSON. */
+export async function readJsonBody(request: Request): Promise<unknown> {
   const reader = request.body?.getReader();
   if (reader === undefined) throw new SyntaxError("Expected a JSON request body.");
   const parts: Uint8Array[] = [];

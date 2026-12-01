@@ -670,6 +670,9 @@ export let isTransacting: <S extends SchemaShape>(document: ClientDocument<S>) =
 /** Internal access for the sync adapter. Initialized by ClientDocument. */
 export let readClientProgress: <S extends SchemaShape>(document: ClientDocument<S>) => ClientProgress<S>;
 
+/** Each client's schema, for `restoreSnapshot`. Internal. */
+export const clientSchemas = new WeakMap<object, DocumentSchema<SchemaShape>>();
+
 /** A client-side optimistic document with server reconciliation. */
 export class ClientDocument<S extends SchemaShape> {
   readonly state: DocumentState<S>;
@@ -738,6 +741,7 @@ export class ClientDocument<S extends SchemaShape> {
 
     this.clientId = options.clientId;
     this.onBatch = options.onBatch;
+    clientSchemas.set(this, schema);
     const snapshot = checkpoint?.snapshot ?? options.snapshot;
     this.authoritativeStates = initialStates(schema, snapshot);
     this.lastServerSeq = snapshot?.serverSeq ?? 0;

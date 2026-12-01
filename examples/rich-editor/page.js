@@ -4,6 +4,7 @@ import { connectSync, createWebSocketTransport } from "@articollab/sync";
 import { Note } from "./schema.js";
 import { createRichEditor } from "./editor.js";
 import { mountProposalPanel } from "./proposal-panel.js";
+import { mountVersionsPanel } from "./versions-panel.js";
 import { selectionOf, selectionSchema } from "../shared/presence.js";
 import { createOfflineSwitch, describeSync } from "../shared/sync-ui.js";
 import { openWriterStore, readDocumentId } from "../shared/writer-store.js";
@@ -80,6 +81,8 @@ export async function mountRichEditors(root, url) {
   let destroyed = false, failed = false;
   /** @type {(() => void) | undefined} */
   let destroyProposal;
+  /** @type {(() => void) | undefined} */
+  let destroyVersions;
   const socketUrl = new URL("/sync/socket", url);
   socketUrl.protocol = socketUrl.protocol === "https:" ? "wss:" : "ws:";
   /** @type {unknown} */
@@ -117,6 +120,7 @@ export async function mountRichEditors(root, url) {
     if (destroyed) return;
     destroyed = true;
     destroyProposal?.();
+    destroyVersions?.();
     for (const pane of panes) { pane.sync.close(); pane.cleanup(); pane.history.destroy(); pane.editor.destroy(); }
   }
   try {
@@ -328,6 +332,7 @@ export async function mountRichEditors(root, url) {
       if (panes.length > 0) {
         destroyProposal = mountProposalPanel(root, url, documentId, (label) =>
           failed || destroyed ? undefined : panes.find((pane) => pane.label === label));
+        destroyVersions = mountVersionsPanel(root, url, documentId);
       }
     }
   } catch (error) { stop(error); }

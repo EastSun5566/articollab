@@ -21,7 +21,12 @@
     .toolbar { display: flex; flex-wrap: wrap; gap: .35rem; margin: .75rem 0 .5rem; }
     .toolbar button { padding: .25rem .6rem; }
     .editor:focus-within { outline: 2px solid #205faa; outline-offset: 2px; }
-    .proposal { margin-top: 1.5rem; padding: 1rem; border: 1px solid #c9d4e0; background: white; }
+    .proposal, .versions { margin-top: 1.5rem; padding: 1rem; border: 1px solid #c9d4e0; background: white; }
+    .versions input { box-sizing: border-box; max-width: 100%; font: inherit; padding: .25rem; }
+    .versions li { margin: .35rem 0; }
+    .versions li button { margin-left: .35rem; padding: .2rem .55rem; }
+    .versions figure { margin: .75rem 0 0; }
+    .versions pre { padding: .6rem .8rem; background: #eef2f7; border-radius: .25rem; }
     .proposal dt { font-weight: 600; }
     .proposal dd { margin: 0 0 .5rem; white-space: pre-wrap; overflow-wrap: anywhere; }
     .proposal input { box-sizing: border-box; max-width: 100%; font: inherit; padding: .25rem; }
@@ -92,7 +97,8 @@
         attributes for headings, lists, quotes and code blocks. Edit in either writer, turn one <strong>Offline</strong>
         to keep editing until it reconnects, and press <kbd>Tab</kbd> in a list to nest it. <strong>Image</strong> puts an
         image in the text, or describes the selected one, and <strong>Rule</strong> a horizontal rule. The server drops links, and empties images, that are not
-        <code>http:</code> or <code>https:</code>.</p>
+        <code>http:</code> or <code>https:</code>. Save a version below and restore it later: the restore is a new change
+        that both writers receive.</p>
     </header>
     <div id="app"></div>
   </main>

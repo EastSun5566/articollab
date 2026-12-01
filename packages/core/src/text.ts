@@ -730,6 +730,16 @@ export class TextState {
     return this.knownAttributeCache?.[known] ?? attributesAtKnown(this.idList, this.marks, known);
   }
 
+  /** Every visible element's ID, in order. */
+  visibleIds(): ElementId[] {
+    return [...this.idList];
+  }
+
+  /** Every visible element's attributes, in order. */
+  visibleAttributes(): TextAttributes[] {
+    return Array.from(this.formatted(), ({ attributes }) => attributes);
+  }
+
   /** The attributes of a known element, visible or deleted. */
   attributesOf(id: Readonly<ElementId>): TextAttributes {
     if (this.marks.length === 0) return NO_ATTRIBUTES;

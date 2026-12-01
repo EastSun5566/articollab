@@ -520,7 +520,7 @@ export class ListState<T extends JsonValue> {
   }
 
   /** Permanent IDs in visible order. */
-  private logicalIds(): Readonly<ElementId>[] {
+  logicalIds(): Readonly<ElementId>[] {
     return [...this.idList].map((position) => this.logicalFor(position));
   }
 
