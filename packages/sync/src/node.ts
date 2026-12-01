@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import * as nodeFs from "node:fs/promises";
 import { dirname, basename, join, resolve } from "node:path";
 
+import { acquireFileLock, type FileLock } from "./file-lock.ts";
 import { acquireLock, closable, type CheckpointStore, type LockManagerLike } from "./store.ts";
 
 export { CheckpointLockedError, type CheckpointStore } from "./store.ts";
@@ -26,7 +27,10 @@ export interface FileStoreFileSystem {
 export interface FileStoreOptions {
   /** Defaults to `navigator.locks`; it excludes other stores in this process only. */
   readonly locks?: LockManagerLike;
-  /** Defaults to `node:fs/promises`. */
+  /**
+   * Defaults to `node:fs/promises`. With another file system, the store takes no lock file, so it
+   * excludes other stores in this process only.
+   */
   readonly fs?: FileStoreFileSystem;
 }
 
@@ -44,10 +48,22 @@ export async function openFileStore(path: string, options: FileStoreOptions = {}
   if (typeof path !== "string" || path.length === 0) throw new TypeError("path must be a nonempty string");
   const target = resolve(path);
   const fs = options.fs ?? nodeFs;
-  const state = closable(await acquireLock(`articollab:file:${target}`, options.locks));
+  const unlock = await acquireLock(`articollab:file:${target}`, options.locks);
+  let fileLock: FileLock | undefined;
+  if (options.fs === undefined) {
+    try { fileLock = await acquireFileLock(`${target}.lock`); }
+    catch (error) { await unlock().catch(() => {}); throw error; }
+  }
+  /** Removes the lock file once operations finish, then frees the in-process lock; a reopen waits for both. */
+  const release = (after: Promise<unknown>) => {
+    const removed = after.catch(() => {}).then(() => fileLock?.release());
+    return Promise.all([removed, unlock(removed)]).then(() => {});
+  };
+  const state = closable(release);
+  const run = <T>(operation: () => Promise<T>) => state.run(() => { fileLock?.check(); return operation(); });
 
   return {
-    load: () => state.run(async () => {
+    load: () => run(async () => {
       let text: string;
       try { text = await fs.readFile(target, "utf8"); }
       catch (error) {
@@ -57,7 +73,7 @@ export async function openFileStore(path: string, options: FileStoreOptions = {}
       try { return JSON.parse(text) as unknown; }
       catch (cause) { throw new Error(`Checkpoint file is not valid JSON: ${target}`, { cause }); }
     }),
-    save: (checkpoint) => state.run(async () => {
+    save: (checkpoint) => run(async () => {
       const temporary = join(dirname(target), `.${basename(target)}.${randomUUID()}.tmp`);
       try {
         const file = await fs.open(temporary, "wx");
@@ -73,7 +89,7 @@ export async function openFileStore(path: string, options: FileStoreOptions = {}
         throw error;
       }
     }),
-    clear: () => state.run(async () => { await fs.rm(target, { force: true }); }),
+    clear: () => run(async () => { await fs.rm(target, { force: true }); }),
     close() { state.close().catch(() => {}); },
   };
 }

@@ -850,7 +850,7 @@ describe("Server store example", () => {
     const root = await mkdtemp(join(tmpdir(), "articollab-server-"));
     t.after(() => rm(root, { recursive: true, force: true }));
     assert.deepEqual(await runServerStoreDemo(join(root, "board")), {
-      items: ["Plan", "Build", "Ship"], serverSeq: 3, files: ["checkpoint-2.json", "log-2.jsonl"],
+      items: ["Plan", "Build", "Ship"], serverSeq: 3, files: ["checkpoint-2.json", "lock", "log-2.jsonl"],
     });
   });
 });

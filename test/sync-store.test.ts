@@ -157,7 +157,7 @@ describe("File checkpoint store", () => {
     await store.save({ seq: 1 });
     await store.save({ seq: 2 });
     assert.deepEqual(await store.load(), { seq: 2 });
-    assert.deepEqual(await fs.readdir(dir), ["writer.json"]);
+    assert.deepEqual((await fs.readdir(dir)).toSorted(), ["writer.json", "writer.json.lock"]);
     await store.clear();
     assert.equal(await store.load(), undefined);
     await store.clear();

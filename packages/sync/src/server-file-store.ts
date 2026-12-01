@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import * as nodeFs from "node:fs/promises";
 import { join, resolve } from "node:path";
 
+import { acquireFileLock, type FileLock } from "./file-lock.ts";
 import type { ServerStore } from "./server-store.ts";
 import { acquireLock, closable, type LockManagerLike } from "./store.ts";
 
@@ -30,9 +31,17 @@ function isMissing(error: unknown): boolean {
 export async function openFileServerStore(directory: string, options: FileServerStoreOptions = {}): Promise<ServerStore> {
   if (typeof directory !== "string" || directory.length === 0) throw new TypeError("directory must be a nonempty string");
   const target = resolve(directory);
-  const release = await acquireLock(`articollab:server-file:${target}`, options.locks);
-  try { await nodeFs.mkdir(target, { recursive: true }); }
-  catch (error) { await release().catch(() => {}); throw error; }
+  const unlock = await acquireLock(`articollab:server-file:${target}`, options.locks);
+  let fileLock: FileLock;
+  try {
+    await nodeFs.mkdir(target, { recursive: true });
+    fileLock = await acquireFileLock(join(target, "lock"));
+  } catch (error) { await unlock().catch(() => {}); throw error; }
+  /** Removes the lock file once operations finish, then frees the in-process lock; a reopen waits for both. */
+  const release = (after: Promise<unknown>) => {
+    const removed = after.catch(() => {}).then(() => fileLock.release());
+    return Promise.all([removed, unlock(removed)]).then(() => {});
+  };
   /** The generation of the newest checkpoint, once known. */
   let generation: number | undefined;
   let log: nodeFs.FileHandle | undefined;
@@ -41,7 +50,7 @@ export async function openFileServerStore(directory: string, options: FileServer
   let queue: Promise<unknown> = Promise.resolve();
   function serialized<T>(work: () => Promise<T>): Promise<T> {
     return state.run(() => {
-      const result = queue.then(work);
+      const result = queue.then(() => { fileLock.check(); return work(); });
       queue = result.catch(() => {});
       return result;
     });
