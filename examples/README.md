@@ -1,13 +1,13 @@
 # Articollab examples
 
-Seven runnable examples, from smallest to largest. They need a checkout of this repository: run these once from its root with Node 26 (`.nvmrc`), then start any example below.
+Nine runnable examples. They need a checkout of this repository: run these once from its root with Node 26 (`.nvmrc`), then start any example below.
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm build
 ```
 
-New to Articollab? Read the [quick start](../docs/quick-start.md) first. To build your own app, copy the [Tiptap and React starter](../templates/tiptap-react/README.md) instead: it installs the packages from npm and runs outside this repository. The examples are demos, not production code: none has authentication, and apart from the server store example, the servers keep documents in memory.
+New to Articollab? Read the [quick start](../docs/quick-start.md) first. To build your own app, copy the [Tiptap and React starter](../templates/tiptap-react/README.md) instead: it installs the packages from npm and runs outside this repository. The examples are demos, not production code: none has authentication, and apart from the server store and several servers examples, the servers keep documents in memory.
 
 | Example | Shows |
 | --- | --- |
@@ -17,7 +17,9 @@ New to Articollab? Read the [quick start](../docs/quick-start.md) first. To buil
 | [Kanban board](#kanban-board) | List moves, Maps, Counters, undo, IndexedDB checkpoints and several tabs |
 | [Text editor](#text-editor) | Text in CodeMirror through `@articollab/codemirror`: marks, headings and lists as decorations, cursors and presence over WebSocket, input methods |
 | [Rich text editor](#rich-text-editor) | Text marks and paragraph attributes in ProseMirror: headings, lists, quotes, code |
+| [Tiptap in React](#tiptap-in-react) | Tiptap with StarterKit in React, images and comment threads on text |
 | [Folder tree](#folder-tree) | A server policy that keeps concurrent moves from making cycles |
+| [Several servers](#several-servers) | Two hosts sharing one database, forwarding each document's requests to the host that holds it |
 
 ## Sync adapter
 
@@ -181,6 +183,19 @@ Two writers share a folder tree: `parents`, `names` and `kinds` are Maps, and th
 - Delete a folder, then **Undo**: it comes back with everything in it. A file the other writer moved into a deleted folder is deleted with it.
 
 Movable-tree CRDTs need a dedicated algorithm for concurrent moves; here the server decides, so a few lines of policy are enough.
+
+## Several servers
+
+```sh
+pnpm --dir examples/several-servers start
+```
+
+Hosts A and B share one Postgres database, here [PGlite](https://pglite.dev) in memory, through [server stores](../docs/sync.md#persist-the-server) on a pool. A front hands each sync request to the next running host in turn, as a load balancer that knows nothing about documents would. Try:
+
+- Add notes in both writers. The host that opened the document first holds its lease. The other host [forwards](../docs/sync.md#run-several-servers) its requests to the holder, event streams included. The panel shows the holder and how many requests each host received.
+- Click **Stop** on the host that holds the document. It saves and releases its lease, and the other host takes the document over on the next request. Both writers carry on.
+
+[`server.ts`](several-servers/server.ts) starts the hosts with `forward: forwardRequest`, and stores record each host's `address` with its lease.
 
 ## Shared helpers
 

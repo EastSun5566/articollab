@@ -1,0 +1,19 @@
+{
+  "name": "articollab-several-servers-example",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node server.ts",
+    "check": "tsc -p tsconfig.json",
+    "lint": "oxlint --deny-warnings --report-unused-disable-directives",
+    "test": "node --unhandled-rejections=strict --test --test-concurrency=1 test/*.test.ts"
+  },
+  "dependencies": {
+    "@articollab/core": "workspace:*",
+    "@articollab/sync": "workspace:*",
+    "@electric-sql/pglite": "^0.6.0"
+  }
+}

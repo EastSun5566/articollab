@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Several servers | Articollab</title>
+  <link rel="icon" href="data:,">
+  <style>
+    :root { font: 16px/1.55 system-ui, sans-serif; color: #1b2938; background: #f7f9fc; }
+    body { margin: 0; }
+    main { max-width: 64rem; padding: 2rem clamp(1rem, 4vw, 3rem); margin: auto; }
+    h1 { font-size: clamp(1.7rem, 3vw, 2.4rem); line-height: 1.2; margin: 0 0 1rem; }
+    h2 { margin: 0 0 .5rem; font-size: 1.2rem; }
+    header p { max-width: 70ch; }
+    .hosts, .writers section { background: white; border: 1px solid #c9d4e0; padding: 1rem; }
+    .hosts ul { list-style: none; padding: 0; margin: .5rem 0 0; display: grid; gap: .5rem; }
+    .writers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem; margin-top: 1.5rem; }
+    ol { min-height: 4rem; }
+    form { display: flex; gap: .5rem; }
+    input { flex: 1; font: inherit; padding: .35rem; }
+    button { font: inherit; padding: .35rem .75rem; border: 1px solid #c9d4e0; border-radius: .25rem; background: white; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: default; }
+    .badge { font-size: .8rem; font-weight: 600; padding: .1rem .5rem; border-radius: 999px; border: 1px solid currentColor; vertical-align: middle; }
+    .badge[data-state="live"] { color: #1d6b3a; }
+    .badge[data-state="syncing"], .badge[data-state="polling"] { color: #205faa; }
+    .badge[data-state="offline"] { color: #8a5a00; }
+    .badge[data-state="failed"], .badge[data-state="blocked"], .badge[data-state="closed"] { color: #a5232b; }
+    @media (max-width: 40rem) { .writers { grid-template-columns: 1fr; } }
+  </style>
+  <script type="importmap">
+    { "imports": {
+      "@articollab/core": "/dist/core/index.js",
+      "@articollab/sync": "/dist/sync/index.js",
+      "@articollab/core/adapter": "/dist/core/adapter.js",
+      "articulated": "/vendor/articulated/index.js",
+      "sparse-array-rled": "/vendor/sparse-array-rled/index.js"
+    } }
+  </script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Two hosts, one document.</h1>
+      <p>Hosts A and B share one Postgres database, here PGlite. A front hands each request to the next host in
+        turn, without knowing which host holds which document. The host that opened the document first holds its lease;
+        the other forwards its requests, event streams included, to it. Add notes in either writer, then stop the host
+        that holds the document: the other takes it over, and both writers carry on.</p>
+    </header>
+    <div id="app"></div>
+  </main>
+  <script type="module">
+    import { mountSeveralServers } from "/several-servers/page.js";
+    const page = await mountSeveralServers(document.getElementById("app"), location.origin);
+    window.addEventListener("pagehide", () => page.destroy(), { once: true });
+  </script>
+</body>
+</html>

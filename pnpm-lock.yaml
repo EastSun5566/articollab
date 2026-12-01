@@ -381,6 +381,18 @@ importers:
         specifier: ^1.65.1
         version: 1.65.1
 
+  examples/several-servers:
+    dependencies:
+      '@articollab/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@articollab/sync':
+        specifier: workspace:*
+        version: link:../../packages/sync
+      '@electric-sql/pglite':
+        specifier: ^0.6.0
+        version: 0.6.0
+
   examples/text-editor:
     dependencies:
       '@articollab/codemirror':
