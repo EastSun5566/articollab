@@ -11,6 +11,15 @@ export interface Cursor {
   readonly bind: "left" | "right";
 }
 
+/**
+ * A stable range of a Text: `from` is bound to its first element and `to` to its last, so text
+ * inserted at either edge stays outside and text inserted inside joins it.
+ */
+export interface CursorRange {
+  readonly from: Cursor;
+  readonly to: Cursor;
+}
+
 function requireBind(bind: unknown): asserts bind is Cursor["bind"] {
   if (bind !== "left" && bind !== "right") {
     throw new RangeError(`Cursor bind must be "left" or "right"`);

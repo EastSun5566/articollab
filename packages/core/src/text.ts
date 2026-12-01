@@ -10,7 +10,7 @@ import { CollectionConflictError } from "./conflict.ts";
 import { HamtMap } from "./vendor/hamt.ts";
 import { jsonArray, jsonEquals, jsonPointer, validateJsonValue, type JsonPathSegment } from "./json.ts";
 import { CollectionObservers, elementTargets } from "./observe.ts";
-import { cursorAt, cursorIndex, requireCursor, type Cursor } from "./cursor.ts";
+import { cursorAt, cursorIndex, requireCursor, type Cursor, type CursorRange } from "./cursor.ts";
 import { historyWriter } from "./history-access.ts";
 import { requireNumber } from "./options.ts";
 import {
@@ -247,6 +247,16 @@ export interface Text<M extends MarkShape = {}, B extends BlockShape = {}, E ext
   cursorAt(index: number, bind?: "left" | "right"): Cursor;
   /** The cursor's current element index, or undefined while its anchor is not known here. */
   cursorIndex(cursor: Cursor): number | undefined;
+  /**
+   * A stable range for `count` elements from `index`, bound to its first and last elements: text
+   * inserted at its edges stays outside, and text inserted inside joins it.
+   */
+  rangeAt(index: number, count: number): CursorRange;
+  /**
+   * The range's elements now, or undefined while either end's anchor is not known here. `count` is 0
+   * once every element in it has been deleted.
+   */
+  rangeIndex(range: CursorRange): { readonly index: number; readonly count: number } | undefined;
   /**
    * Sets mark `key` to `value` on `count` elements from `index`, or removes it with `null`. Text typed
    * at the range's edges later takes the mark as the key's `expand` rule says.
@@ -1518,6 +1528,25 @@ export class RuntimeText implements Text<MarkShape, BlockShape, EmbedShape> {
 
   cursorIndex(cursor: Cursor): number | undefined {
     return this.current.cursorIndex(cursor);
+  }
+
+  rangeAt(index: number, count: number): CursorRange {
+    requireNumber(index, "Index");
+    requireNumber(count, "Count");
+    if (!Number.isSafeInteger(index) || index < 0 || index > this.length) {
+      throw new RangeError(`Index out of bounds: ${index} (length: ${this.length})`);
+    }
+    if (!Number.isSafeInteger(count) || count < 0) throw new RangeError(`Invalid count: ${count}`);
+    if (count > this.length - index) throw new RangeError(`Range out of bounds: ${index} + ${count} (length: ${this.length})`);
+    return Object.freeze({ from: this.current.cursorAt(index, "right"), to: this.current.cursorAt(index + count, "left") });
+  }
+
+  rangeIndex(range: CursorRange): { readonly index: number; readonly count: number } | undefined {
+    if (typeof range !== "object" || range === null) throw new TypeError("Range must be an object");
+    const from = this.current.cursorIndex(range.from), to = this.current.cursorIndex(range.to);
+    if (from === undefined || to === undefined) return undefined;
+    // Once its elements are deleted, the ends can cross: the range is empty where they meet.
+    return Object.freeze({ index: Math.min(from, to), count: Math.max(0, to - from) });
   }
 
   observe(listener: (event: TextChangeEvent) => void): () => void {
