@@ -7,7 +7,8 @@ import { EditorState, NodeSelection } from "prosemirror-state";
 
 import { createClient, createUndoManager } from "@articollab/core";
 import {
-  basicMapping, isComposing, redo, resolveSelection, selectionCursors, setRemoteSelections, textSync, textToDoc, undo,
+  basicMapping, highlightsAt, isComposing, redo, resolveSelection, selectionCursors, setHighlights, setRemoteSelections, textSync, textToDoc,
+  undo,
 } from "@articollab/prosemirror";
 import { editorSchema, end, imageMapping, json, network, Note, ruleMapping } from "./prosemirror-helpers.ts";
 
@@ -680,5 +681,71 @@ describe("ProseMirror remote selections", () => {
     // B's caret binds to the space before it, so it stays before the composed text.
     assert.deepEqual(drawn(), [[7, 7], [8, 13], [13, 13]]);
     assert.equal(a.view.dom.querySelectorAll(".articollab-caret").length, 2);
+  });
+});
+
+describe("ProseMirror highlights", () => {
+  it("marks ranges where their text is, follows edits, and drops a range whose text is deleted", () => {
+    const { writer, sync } = open();
+    const a = writer(), b = writer();
+    a.type("hello brave world"); sync();
+    const brave = a.doc.state.body.rangeAt(6, 5), world = a.doc.state.body.rangeAt(12, 5);
+    assert.deepEqual(setHighlights(a.view, [{ id: "t1", range: brave }, { id: "t2", range: world, class: "active" }]),
+      [{ id: "t1", resolved: true }, { id: "t2", resolved: true }]);
+    const drawn = () => a.marked.getState(a.state)!.decorations.find().map(({ from, to }) => [from, to]);
+    assert.deepEqual(drawn(), [[7, 12], [13, 18]]);
+    const elements = [...a.view.dom.querySelectorAll(".articollab-highlight")];
+    assert.deepEqual(elements.map((element) => [element.getAttribute("data-highlight-id"), element.className, element.textContent]),
+      [["t1", "articollab-highlight", "brave"], ["t2", "articollab-highlight active", "world"]]);
+    a.select(1);
+    a.type(">> "); // Local edits map it.
+    assert.deepEqual(drawn(), [[10, 15], [16, 21]]);
+    b.select(13);
+    b.type("new "); sync(); // Text typed at the start of "world" stays outside.
+    assert.deepEqual(drawn(), [[10, 15], [20, 25]]);
+    b.select(b.state.doc.content.size - 1 - 6, b.state.doc.content.size - 1); // "world"... and the space before it
+    b.view.dispatch(b.state.tr.deleteSelection()); sync();
+    assert.equal(a.doc.state.body.toString(), ">> hello brave new");
+    assert.deepEqual(drawn(), [[10, 15]], "a range whose text is gone is not drawn");
+    assert.deepEqual(a.doc.state.body.rangeIndex(world), { index: 18, count: 0 });
+  });
+
+  it("reports the highlights at the selection, and ranges this writer has not received", () => {
+    const { writer, sync } = open();
+    const a = writer(), b = writer();
+    a.type("one two three"); sync();
+    const body = a.doc.state.body;
+    setHighlights(a.view, [{ id: "outer", range: body.rangeAt(0, 7) }, { id: "inner", range: body.rangeAt(4, 3) }]);
+    a.select(5);
+    assert.deepEqual(highlightsAt(a.state), ["outer", "inner"]);
+    a.select(8); // Right after "two": outside both.
+    assert.deepEqual(highlightsAt(a.state), []);
+    a.select(1);
+    assert.deepEqual(highlightsAt(a.state), ["outer"]);
+    a.select(7, 10); // Overlaps the end of both.
+    assert.deepEqual(highlightsAt(a.state), ["outer", "inner"]);
+    b.select(b.state.doc.content.size - 1);
+    b.type(" four");
+    const unseen = b.doc.state.body.rangeAt(14, 4);
+    assert.deepEqual(setHighlights(a.view, [{ id: "four", range: unseen }]), [{ id: "four", resolved: false }]);
+    sync();
+    assert.deepEqual(a.marked.getState(a.state)!.decorations.find().map(({ from, to }) => [from, to]), [[15, 19]], "drawn once it arrives");
+  });
+
+  it("draws none while this writer composes, and draws them again after", async () => {
+    const { writer, sync } = open();
+    const a = writer();
+    a.type("hello world"); sync();
+    setHighlights(a.view, [{ id: "t", range: a.doc.state.body.rangeAt(6, 5) }]);
+    const drawn = () => a.marked.getState(a.state)!.decorations.find().map(({ from, to }) => [from, to]);
+    assert.deepEqual(drawn(), [[7, 12]]);
+    a.select(9);
+    a.view.dom.dispatchEvent(new window.CompositionEvent("compositionstart"));
+    assert.deepEqual(drawn(), []);
+    a.view.dispatch(a.state.tr.insertText("好"));
+    a.view.dom.dispatchEvent(new window.CompositionEvent("compositionend"));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(a.doc.state.body.toString(), "hello wo好rld");
+    assert.deepEqual(drawn(), [[7, 13]], "text composed inside joins it");
   });
 });

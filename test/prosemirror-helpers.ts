@@ -7,7 +7,7 @@ import { EditorState, TextSelection, type Command } from "prosemirror-state";
 import {
   createClient, createServer, defineDocument, text, type ClientBatch, type ClientDocument, type DocumentOperation, type PayloadSchema,
 } from "@articollab/core";
-import { basicMapping, remoteSelections, textSync, type TextMapping, type TextSyncOptions } from "@articollab/prosemirror";
+import { basicMapping, highlights, remoteSelections, textSync, type TextMapping, type TextSyncOptions } from "@articollab/prosemirror";
 
 // A DOM for prosemirror-view, which reads it when it is first imported.
 const window = new Window();
@@ -63,12 +63,13 @@ export function network(schema: Schema = editorSchema) {
     let seen = 0;
     const sync = textSync(doc, "body", { onError(error) { throw error; }, ...(typeof options === "function" ? options(doc) : options) });
     const remote = remoteSelections();
+    const marked = highlights();
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- happy-dom implements the DOM's HTMLElement.
     const view = new EditorView(window.document.createElement("div") as unknown as HTMLElement,
-      { state: EditorState.create({ schema, plugins: [sync, remote] }) });
+      { state: EditorState.create({ schema, plugins: [sync, remote, marked] }) });
     const binding = sync.getState(view.state)!.binding;
     const entry = {
-      doc, view, binding, remote, outbox,
+      doc, view, binding, remote, marked, outbox,
       get state() { return view.state; },
       /** Runs a ProseMirror command as the user would; returns whether it applied. */
       run(command: Command) { return command(view.state, (tr) => { view.dispatch(tr); }, view); },

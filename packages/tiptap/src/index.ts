@@ -3,19 +3,25 @@ import type { Mark } from "prosemirror-model";
 
 import type { ClientDocument, JsonValue, SchemaShape, UndoManager } from "@articollab/core";
 import {
-  redo, remoteSelections, textSync, undo, type RemoteSelectionsOptions, type TextMapping, type TextPath,
+  highlights, redo, remoteSelections, textSync, undo, type HighlightsOptions, type RemoteSelectionsOptions, type TextMapping, type TextPath,
 } from "@articollab/prosemirror";
 
 export {
   basicMapping,
+  highlights,
+  highlightsAt,
   isComposing,
   remoteSelections,
   resolveSelection,
   selectionCursors,
+  setHighlights,
   setRemoteSelections,
   textToDoc,
   type CursorSelection,
   type EmbedMapping,
+  type Highlight,
+  type HighlightsOptions,
+  type HighlightStatus,
   type MarkMapping,
   type RemoteSelection,
   type RemoteSelectionsOptions,
@@ -73,6 +79,8 @@ export interface ArticollabTextOptions {
   onUnsentComposition: ((text: string) => void) | undefined;
   /** How to draw other writers' selections, or `false` to leave them out. */
   remoteSelections: RemoteSelectionsOptions | false;
+  /** How to draw the ranges `setHighlights` marks, such as comment threads, or `false` to leave them out. */
+  highlights: HighlightsOptions | false;
 }
 
 declare module "@tiptap/core" {
@@ -103,7 +111,7 @@ export const ArticollabText = Extension.create<ArticollabTextOptions>({
   addOptions() {
     return {
       document: null, path: "", history: undefined, mapping: undefined,
-      canEdit: undefined, onError: undefined, onUnsentComposition: undefined, remoteSelections: {},
+      canEdit: undefined, onError: undefined, onUnsentComposition: undefined, remoteSelections: {}, highlights: {},
     };
   },
 
@@ -130,7 +138,11 @@ export const ArticollabText = Extension.create<ArticollabTextOptions>({
       ...(onError === undefined ? {} : { onError }),
       ...(onUnsentComposition === undefined ? {} : { onUnsentComposition }),
     });
-    return this.options.remoteSelections === false ? [sync] : [sync, remoteSelections(this.options.remoteSelections)];
+    return [
+      sync,
+      ...(this.options.remoteSelections === false ? [] : [remoteSelections(this.options.remoteSelections)]),
+      ...(this.options.highlights === false ? [] : [highlights(this.options.highlights)]),
+    ];
   },
 
   addCommands() {
