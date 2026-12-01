@@ -10,6 +10,7 @@
 - [ProseMirror](prosemirror.md)
 - [Tiptap](tiptap.md)
 - [CodeMirror](codemirror.md)
+- [Comments](comments.md)
 - [Core reference](reference.md)
 - [Upgrading](upgrading.md)
 - [FAQ](faq.md)

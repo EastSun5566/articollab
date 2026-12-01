@@ -146,7 +146,17 @@ Two writers share one Text, each a React tree with a [Tiptap](https://tiptap.dev
 - Click **Image** to put an inline image in the text, then select it and click **Image** again to describe it.
 - Type `---` at the start of a paragraph, or click **Rule**, for a horizontal rule.
 
-[`app.js`](tiptap-react/app.js) adds the [`ArticollabText`](../docs/tiptap.md) extension from `@articollab/tiptap` and draws the other writers' carets; [`page.js`](tiptap-react/page.js) creates the sync clients outside React.
+### Comment on text
+
+1. In writer A, select “Friday” in “The meeting is on Friday.”, click **Comment**, write a comment and click **Post**. Both writers highlight “Friday” and show the thread.
+2. In writer B, type right before “Friday”: the highlight stays on “Friday”. Type inside it, and the new text joins it.
+3. Reply in writer B, and click the highlighted text to show its thread.
+4. Delete “Friday” in writer A. The thread stays, under **Original text deleted**, with the text it was about. Writer A, who began it, can select other text and click **Attach to selection**.
+5. Click **Resolve**: the highlight goes, and the thread folds away under **Resolved**.
+
+A thread is a [range](../docs/comments.md) of the Text and its comments, in two Maps. The server checks each change in [`schema.js`](tiptap-react/schema.js): a comment's author must be the writer that sent it, only its author edits or deletes it, and anyone can resolve a thread. Undo and restore put text back with new identities, so a thread on deleted text stays detached until its author attaches it again.
+
+[`app.js`](tiptap-react/app.js) adds the [`ArticollabText`](../docs/tiptap.md) extension from `@articollab/tiptap` and draws the other writers' carets; [`page.js`](tiptap-react/page.js) creates the sync clients outside React. The comments panel uses `setHighlights` and `highlightsAt`.
 
 ## Folder tree
 

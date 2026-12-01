@@ -4,7 +4,7 @@ import {
 } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type Command, type ViewUpdate } from "@codemirror/view";
 
-import type { ClientDocument, Cursor, JsonValue, SchemaShape, TextChangeEvent, TextSchema, UndoManager } from "@articollab/core";
+import type { ClientDocument, Cursor, CursorRange, JsonValue, SchemaShape, TextChangeEvent, TextSchema, UndoManager } from "@articollab/core";
 import { createMirror, editorEdits, editorOffset, elementIndexAt, textEdits, type ElementEdit, type TextMirror } from "./mirror.ts";
 
 /** A selection as two cursors; `from === to` is a caret. */
@@ -104,6 +104,17 @@ const restoreFormatting = StateEffect.define<TextFormatting>();
 /** Replaces the remote selections the editor draws. */
 const setRemoteRanges: StateEffectType<readonly RemoteRange[]> = StateEffect.define<readonly RemoteRange[]>();
 
+/** A highlight in UTF-16 offsets, as the editor draws it. */
+interface HighlightRange {
+  readonly id: string;
+  readonly from: number;
+  readonly to: number;
+  readonly className: string | undefined;
+}
+
+/** Replaces the highlights the editor draws. */
+const setHighlightRanges: StateEffectType<readonly HighlightRange[]> = StateEffect.define<readonly HighlightRange[]>();
+
 /** Replaces the marks of each run; a run with no attributes clears it. */
 function applyMarks(ranges: readonly MarkRange[], runs: readonly MarkRange[]): MarkRange[] {
   let result = [...ranges];
@@ -196,6 +207,38 @@ export const remoteRanges = StateField.define<readonly RemoteRange[]>({
   },
 });
 
+/**
+ * Highlights, resolved from their cursors when they are set and after the document changes. In
+ * between, text inserted at either edge stays outside, as it does in the Text.
+ */
+export const highlightRanges = StateField.define<readonly HighlightRange[]>({
+  create: () => [],
+  update(ranges, tr) {
+    for (const effect of tr.effects) if (effect.is(setHighlightRanges)) return effect.value;
+    if (!tr.docChanged || ranges.length === 0) return ranges;
+    return ranges.map((range) => {
+      const to = tr.changes.mapPos(range.to, -1);
+      return { ...range, from: Math.min(tr.changes.mapPos(range.from, 1), to), to };
+    });
+  },
+});
+
+/** A range of the Text to mark in the editor, such as the text a comment thread is about. */
+export interface Highlight {
+  /** Names the highlight: `highlightsAt` returns it, and its element has it as `data-highlight-id`. */
+  readonly id: string;
+  /** Where it is, from `text.rangeAt()`. */
+  readonly range: CursorRange;
+  /** A class added to this highlight's element, after the extension's own. */
+  readonly class?: string;
+}
+
+/** Whether a highlight could be placed: false while its text has not reached this writer. */
+export interface HighlightStatus {
+  readonly id: string;
+  readonly resolved: boolean;
+}
+
 /** A selection whose cursors resolved here or not, by label. */
 export interface RemoteSelectionStatus {
   readonly label: string;
@@ -232,6 +275,8 @@ export class TextBinding {
   private resetting = false;
   /** Selections from `setRemoteSelections`, resolved again after each change. */
   remote: readonly RemoteSelection[] = [];
+  /** Highlights from `setHighlights`, resolved again after each change. */
+  highlights: readonly Highlight[] = [];
 
   private readonly doc: SyncedDocument;
   private readonly text: SyncedText;
@@ -494,17 +539,38 @@ export class TextBinding {
     });
   }
 
-  /** Places the remote selections again from their cursors, once the editor's update has ended. */
+  /** Places the remote selections and highlights again from their cursors, once the editor's update has ended. */
   scheduleRemote(): void {
-    if (this.remote.length === 0 || this.remoteScheduled) return;
+    if ((this.remote.length === 0 && this.highlights.length === 0) || this.remoteScheduled) return;
     this.remoteScheduled = true;
     queueMicrotask(() => {
       this.remoteScheduled = false;
       const view = this.view;
       if (view !== undefined && this.failure === undefined && this.composition === undefined) {
-        this.guard(() => { this.resolveRemote(view); });
+        this.guard(() => {
+          if (this.remote.length > 0) this.resolveRemote(view);
+          if (this.highlights.length > 0) this.resolveHighlights(view);
+        });
       }
     });
+  }
+
+  /** Resolves the highlights and, unless a composition is open, shows them. */
+  resolveHighlights(view: EditorView): HighlightStatus[] {
+    const statuses: HighlightStatus[] = [];
+    const ranges: HighlightRange[] = [];
+    for (const highlight of this.highlights) {
+      const from = this.text.cursorIndex(highlight.range.from);
+      const to = this.text.cursorIndex(highlight.range.to);
+      if (from === undefined || to === undefined) { statuses.push({ id: highlight.id, resolved: false }); continue; }
+      statuses.push({ id: highlight.id, resolved: true });
+      // A range whose text is all deleted is not drawn.
+      if (from < to) ranges.push({ id: highlight.id, from: editorOffset(this.mirror, from), to: editorOffset(this.mirror, to), className: highlight.class });
+    }
+    if (this.composition === undefined && !this.resetting && view.state.field(highlightRanges, false) !== undefined) {
+      view.dispatch({ effects: setHighlightRanges.of(ranges) });
+    }
+    return statuses;
   }
 
   /** Resolves the remote selections and, unless a composition is open, shows them. */

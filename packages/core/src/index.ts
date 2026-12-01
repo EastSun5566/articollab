@@ -127,11 +127,12 @@ export {
   type ValueSetOperation,
 } from "./runtime.ts";
 
-export { type Cursor } from "./cursor.ts";
+export { type Cursor, type CursorRange } from "./cursor.ts";
 
 export {
   decodeClientBatch,
   decodeCursor,
+  decodeCursorRange,
   decodeClientCheckpoint,
   decodeServerCheckpoint,
   decodeServerLogEntry,

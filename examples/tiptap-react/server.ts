@@ -6,7 +6,7 @@ import { WebSocketServer } from "ws";
 import { createServer, type ServerDocument } from "@articollab/core";
 import { createSyncHandler } from "@articollab/sync";
 import { toFetchRequest, toNodeListener } from "@articollab/sync/node";
-import { keepSafeLinks, Note } from "./schema.js";
+import { notePolicy, Note } from "./schema.js";
 import { createBrowserAssetHandler } from "../shared/assets.ts";
 import { selectionSchema } from "../shared/presence.js";
 
@@ -16,7 +16,7 @@ import { selectionSchema } from "../shared/presence.js";
  * http: and https: links.
  */
 export async function startTiptapServer(
-  server: ServerDocument<typeof Note.definition> = createServer(Note, { resolve: keepSafeLinks }), presenceTtl = 30_000
+  server: ServerDocument<typeof Note.definition> = createServer(Note, { resolve: notePolicy }), presenceTtl = 30_000
 ) {
   const directory = import.meta.dirname;
   const javascript = "text/javascript; charset=utf-8";

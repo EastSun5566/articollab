@@ -13,7 +13,7 @@ const { Editor } = await import("@tiptap/core");
 const { StarterKit } = await import("@tiptap/starter-kit");
 const { Image } = await import("@tiptap/extension-image");
 const { Mention } = await import("@tiptap/extension-mention");
-const { ArticollabText, selectionCursors, setRemoteSelections, starterKitMapping, textToDoc } = await import("@articollab/tiptap");
+const { ArticollabText, highlightsAt, selectionCursors, setHighlights, setRemoteSelections, starterKitMapping, textToDoc } = await import("@articollab/tiptap");
 const { TextShape } = await import("../packages/prosemirror/dist/mapping.js");
 
 /** A note whose Text also has StarterKit's strike and underline marks. */
@@ -151,6 +151,32 @@ describe("Tiptap", () => {
     assert.deepEqual(statuses, [{ label: "B", resolved: true }]);
     assert.equal(a.editor.view.dom.querySelector(".articollab-caret")?.getAttribute("data-label"), "B");
     assert.equal(a.editor.view.dom.querySelector(".articollab-selection")?.textContent, "text");
+  });
+
+  it("marks ranges with setHighlights, and leaves them out with highlights: false", () => {
+    const { writer, sync } = network();
+    const a = writer(), b = writer();
+    a.editor.commands.insertContent("shared text");
+    sync();
+    const range = a.doc.state.body.rangeAt(7, 4);
+    assert.deepEqual(setHighlights(a.editor.view, [{ id: "c1", range, class: "comment" }]), [{ id: "c1", resolved: true }]);
+    const element = a.editor.view.dom.querySelector(".articollab-highlight");
+    assert.equal(element?.textContent, "text");
+    assert.equal(element?.getAttribute("data-highlight-id"), "c1");
+    assert.equal(element?.className, "articollab-highlight comment");
+    b.editor.commands.insertContentAt(8, "the "); // At its start edge: outside.
+    b.editor.commands.insertContentAt(14, "x"); // Inside it.
+    sync();
+    assert.equal(a.editor.view.dom.querySelector(".articollab-highlight")?.textContent, "texxt");
+    a.editor.commands.setTextSelection(14); // In "texxt".
+    assert.deepEqual(highlightsAt(a.editor.state), ["c1"]);
+    a.editor.commands.setTextSelection(10); // In "the ".
+    assert.deepEqual(highlightsAt(a.editor.state), []);
+    const plainEditor = new Editor({ extensions: [kit, ArticollabText.configure({ document: a.doc, path: "body", highlights: false })] });
+    editors.push(plainEditor);
+    setHighlights(plainEditor.view, [{ id: "c1", range }]);
+    assert.equal(plainEditor.view.dom.querySelector(".articollab-highlight"), null);
+    assert.deepEqual(highlightsAt(plainEditor.state), []);
   });
 
   it("stores a code block's language, which a mapping without one leaves as it is", () => {

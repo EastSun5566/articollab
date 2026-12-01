@@ -4,7 +4,7 @@ import { decodedCollectionStates, initialStates, replayPending } from "./state.t
 import { PendingReplayError } from "./conflict.ts";
 import { localBunchSeq } from "./namespace.ts";
 import { clientNumber } from "./client-id.ts";
-import type { Cursor } from "./cursor.ts";
+import type { Cursor, CursorRange } from "./cursor.ts";
 
 import {
   ListState,
@@ -743,6 +743,13 @@ function decodeSnapshotCollection(
 /** Decodes a parsed Text or List cursor, such as one received over an application presence channel. */
 export function decodeCursor(input: unknown): Cursor {
   return decodeCursorAt(input, []);
+}
+
+/** Decodes a parsed cursor range, such as one an application stored with a comment. */
+export function decodeCursorRange(input: unknown): CursorRange {
+  const record = decodeRecord(input, [], "Cursor range");
+  requireExactFields(record, [], ["from", "to"]);
+  return Object.freeze({ from: decodeCursorAt(record.from, ["from"]), to: decodeCursorAt(record.to, ["to"]) });
 }
 
 /** Decodes a parsed client batch before passing it to server.receive(). */

@@ -5,6 +5,7 @@ export {
   type RemoteSelectionsOptions,
   type RemoteSelectionStatus,
 } from "./cursors.ts";
+export { highlights, highlightsAt, setHighlights, type Highlight, type HighlightsOptions, type HighlightStatus } from "./highlights.ts";
 export { basicMapping, type EmbedMapping, type MarkMapping, type TextMapping } from "./mapping.ts";
 export {
   isComposing,

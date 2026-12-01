@@ -62,6 +62,21 @@
     .remote-caret::after { content: attr(data-label); position: absolute; z-index: 1; left: -2px; bottom: 100%; padding: 0 .3rem;
       font: .7rem/1.4 system-ui, sans-serif; white-space: nowrap; color: white; background: #b35400; border-radius: .2rem .2rem .2rem 0; pointer-events: none; }
     .ProseMirror-hideselection *::selection { background: transparent; }
+    .comment { background: #fdf0b8; border-bottom: 2px solid #e2c044; }
+    .comment-active { background: #f9d96b; }
+    .comments { margin-top: 1rem; padding: 1rem; background: white; border: 1px solid #c9d4e0; }
+    .comments h3 { margin: 0 0 .5rem; font-size: 1.1rem; }
+    .comments h4 { margin: 1rem 0 .25rem; font-size: .95rem; color: #4e6477; }
+    .comments blockquote { margin: 0 0 .35rem; padding-left: .6rem; border-left: 3px solid #e2c044; color: #4e6477; overflow-wrap: anywhere; }
+    .comments textarea, .comments input { box-sizing: border-box; width: 100%; font: inherit; padding: .3rem; }
+    .threads { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; }
+    .thread { padding: .6rem; border: 1px solid #c9d4e0; border-radius: .25rem; cursor: pointer; }
+    .thread[data-active="true"] { border-color: #b8901a; box-shadow: 0 0 0 1px #b8901a; }
+    .thread-comments { list-style: none; margin: 0 0 .4rem; padding: 0; overflow-wrap: anywhere; }
+    .thread-comments li { margin: .2rem 0; }
+    .thread-comments button, .thread .controls button { padding: .15rem .5rem; font-size: .85rem; }
+    .reply { display: flex; gap: .35rem; }
+    .reply button { padding: .2rem .6rem; }
     @media (max-width: 48rem) { .editors { grid-template-columns: 1fr; } }
   </style>
   <script type="importmap">
@@ -97,7 +112,8 @@
         shortcuts, pick a language for a code block, press <kbd>Shift</kbd>+<kbd>Enter</kbd> for a new line, and turn a
         writer <strong>Offline</strong> to keep editing until it reconnects. <strong>Image</strong> puts an image in the
         text, or describes the selected one; <strong>Rule</strong> or <code>---</code> adds a horizontal rule. Undo takes back only your own edits, and the server drops links, and empties
-        images, that are not <code>http:</code> or <code>https:</code>. React and Tiptap load from esm.sh.</p>
+        images, that are not <code>http:</code> or <code>https:</code>. Select text and click <strong>Comment</strong> to start a
+        thread on it: the highlight follows its text as both writers edit. React and Tiptap load from esm.sh.</p>
     </header>
     <div id="app"></div>
   </main>

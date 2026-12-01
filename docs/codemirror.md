@@ -130,4 +130,4 @@ The change is written as a batch like any other, and the editor shows it through
 
 The [text editor example](https://github.com/EastSun5566/articollab/blob/main/examples/README.md#text-editor) uses every part of the extension, with a toolbar for marks and paragraphs. See the [reference](reference.md#codemirror) for the exact rules.
 
-[Previous: Tiptap](tiptap.md) · [Next: Core reference](reference.md)
+[Previous: Tiptap](tiptap.md) · [Next: Comments](comments.md)
