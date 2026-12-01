@@ -28,6 +28,8 @@ export { createWebSocketTransport, type WebSocketLike, type WebSocketTransportOp
 
 export { SyncRequestError } from "./errors.ts";
 
+export { forwardRequest } from "./forward.ts";
+
 export {
   createSyncHandler,
   type SyncAction,

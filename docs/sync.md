@@ -146,7 +146,78 @@ const sync = await connectSync(Board, { transport: createHttpTransport({ url: "h
 
 `host.documents` lists the open documents. `host.close()` unloads them all.
 
-With Postgres, give every document's store the same [pool](#persist-the-server). A few connections then serve however many documents are open, and a host that stalls past its lease stops writing documents another host has taken over.
+With Postgres, give every document's store the same [pool](#persist-the-server). A few connections then serve however many documents are open, and a host that stalls past its lease stops writing documents another host has taken over. To run several hosts, see [Run several servers](#run-several-servers).
+
+## Run several servers
+
+In the next release, several hosts can share the documents of one database. With Postgres stores on a [pool](#persist-the-server), one host at a time holds each document's lease and serves it. Send each document's requests to that host.
+
+### Route by document
+
+The simplest way is to route by document ID at the load balancer, so all of a document's requests reach the same host. For example, with nginx, hash the ID in `/sync/<id>/…`:
+
+```nginx
+map $uri $articollab_document { ~^/sync/(?<id>[^/]+)/ $id; default ""; }
+map $http_upgrade $connection_upgrade { default upgrade; "" close; }
+
+upstream sync {
+  hash $articollab_document consistent;
+  server 10.0.0.5:3000;
+  server 10.0.0.6:3000;
+}
+
+server {
+  location /sync/ {
+    proxy_pass http://sync;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_buffering off; # Event streams.
+    proxy_read_timeout 1h;
+  }
+}
+```
+
+Consistent hashing moves only a few documents when a host joins or leaves. A moved document's new host cannot open it until the old one releases it, so also forward, as below.
+
+### Forward to the holder
+
+Give each store the address other hosts reach this one at, and let the host forward requests for documents another host holds:
+
+```ts
+import { createSyncHost, forwardRequest, openServer } from "@articollab/sync";
+import { forwardUpgrade, toFetchRequest, toNodeListener } from "@articollab/sync/node";
+import { openPostgresServerStore } from "@articollab/sync/postgres";
+
+const address = "http://10.0.0.5:3000"; // This host, as other hosts reach it.
+
+export const host = createSyncHost(Board, {
+  open: async (id) => openServer(Board, await openPostgresServerStore({ pool, document: id, address })),
+  forward: forwardRequest,
+});
+
+http.on("request", toNodeListener(host));
+http.on("upgrade", async (incoming, socket, head) => {
+  const holder = await host.holderOf(toFetchRequest(incoming));
+  if (holder !== undefined) { forwardUpgrade(incoming, socket, head, holder); return; }
+  sockets.handleUpgrade(incoming, socket, head, (ws) => { /* host.accept(ws, toFetchRequest(incoming)) as before */ });
+});
+```
+
+- **What is forwarded.** When `open` fails because another host holds the document, the store's `CheckpointLockedError` names that host as `holder`. The host forwards the request there with every header, event streams included, and the holder authorizes it again. Let that error out of your `open`.
+- **Without `forward`.** The host answers 421 with `{ error, holder }`, for your own proxy to act on.
+- **Use an internal address.** Make `address` one that other hosts can reach, not a public one. Clients can read it too, in a 421 answer or the close reason of a socket the host refuses, so forward requests and upgrades when it should stay private.
+- **No forwarding loops.** A request another host forwarded is never forwarded again: it gets 503.
+- **Unreachable holder.** Such a request gets 502, as does a socket whose holder sends nothing back within `forwardUpgrade`'s `timeout`, 10 seconds by default. Clients retry either way.
+
+### When the holder changes
+
+- **A host stops with `host.close()`.** It saves and releases its leases at once, and the next request opens each document on another host.
+- **A host crashes.** Its leases expire after `leaseTtl`, 30 seconds by default. Until then, requests for its documents get 502 or 503, and clients retry.
+- **Writers carry on.** Writer sessions are saved with the document, so writers keep their sessions and resubmit what was not saved.
+- **Presence and pushes.** These live on the holder. Forwarded event streams and sockets end when it stops, and clients reconnect.
+
+The [several servers example](https://github.com/EastSun5566/articollab/blob/main/examples/README.md#several-servers) runs two hosts behind a front that knows nothing about documents.
 
 ## Versions and restore
 

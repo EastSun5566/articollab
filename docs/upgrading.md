@@ -22,6 +22,7 @@ No operation or snapshot format changes; 0.13 readers can share documents with i
 - **`change` events.** They can now have `origin: "rebase"`. Handle it where you switch on `origin`.
 - **`SyncAction`.** It now includes `"resume"`.
 - **`Cursor` and `CursorRange`.** They are object types, so `Value`, `Map` and `List` payloads can hold them. Their fields are unchanged.
+- **Postgres lease table.** The lease table of Postgres stores on a pool gains an `address` column the first time a store opens. Hosts of both versions can share a database. A lease an older host holds reports no holder, or the address of a newer host that held it before and did not release it. A request for its document then gets 502 or 503, as before, and clients retry. Upgrade every host to forward reliably.
 
 ## Upgrading from 0.11 to 0.12
 

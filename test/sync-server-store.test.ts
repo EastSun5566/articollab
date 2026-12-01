@@ -521,6 +521,72 @@ describe("Postgres server store leases", () => {
     await next.close();
   });
 
+  it("reports the address of the host that holds a document, and none once it is released or expired", async (t) => {
+    const database = new PGlite();
+    t.after(() => database.close());
+    const other = { query: database.query.bind(database) };
+    const first = await openPostgresServerStore({ pool: database, document: "board", address: "http://host-a:3000" });
+    const refused = await openPostgresServerStore({ pool: other, document: "board", address: "http://host-b:3000" })
+      .then(() => assert.fail("opened twice"), (error: unknown) => error);
+    assert.ok(refused instanceof CheckpointLockedError);
+    assert.equal(refused.holder, "http://host-a:3000");
+    // A holder that recorded no address is reported as unknown.
+    const anonymous = await openPostgresServerStore({ pool: database, document: "notes" });
+    const unknown = await openPostgresServerStore({ pool: other, document: "notes", address: "http://host-b:3000" })
+      .then(() => assert.fail("opened twice"), (error: unknown) => error);
+    assert.ok(unknown instanceof CheckpointLockedError);
+    assert.equal(unknown.holder, undefined);
+    await anonymous.close();
+    await first.close();
+    const { rows } = await database.query<{ address: string | null }>("SELECT address FROM articollab_leases WHERE document = 'board'");
+    assert.equal(rows[0]?.address, null, "released with its lease");
+    const second = await openPostgresServerStore({ pool: other, document: "board", address: "http://host-b:3000" });
+    await expire(database, "board");
+    const late = await openPostgresServerStore({ pool: database, document: "board", address: "http://host-a:3000" });
+    assert.ok(late, "an expired lease is taken over, whatever address it had");
+    await late.close();
+    await second.close();
+  });
+
+  it("adds the address column to a lease table made before it", async (t) => {
+    const database = new PGlite();
+    t.after(() => database.close());
+    await database.query(`CREATE TABLE articollab_leases (document text PRIMARY KEY, epoch bigint NOT NULL,
+      owner text, expires_at timestamptz NOT NULL)`);
+    // An older host's lease, which records no address.
+    await database.query("INSERT INTO articollab_leases VALUES ('board', 1, 'older-host', now() + interval '1 hour')");
+    const refused = await openPostgresServerStore({ pool: database, document: "board", address: "http://host-b:3000" })
+      .then(() => assert.fail("opened twice"), (error: unknown) => error);
+    assert.ok(refused instanceof CheckpointLockedError);
+    assert.equal(refused.holder, undefined);
+    const again = await openPostgresServerStore({ pool: database, document: "other", address: "http://host-b:3000" });
+    await again.close();
+  });
+
+  it("does not lock the lease table to open a document once the address column is there", async (t) => {
+    const database = new PGlite();
+    t.after(() => database.close());
+    await (await openPostgresServerStore({ pool: database, document: "board" })).close();
+    // A pool that runs the schema bootstrap in a transaction, to see which locks it takes before they are released.
+    const modes: string[] = [];
+    const watching: PostgresClient = {
+      async query(sql, params) {
+        if (!sql.includes("DO $articollab$")) return database.query(sql, params);
+        await database.query("BEGIN");
+        try {
+          const result = await database.query(sql, params);
+          const { rows } = await database.query<{ mode: string }>(
+            "SELECT mode FROM pg_locks WHERE relation = 'articollab_leases'::regclass AND pid = pg_backend_pid()");
+          modes.push(...rows.map((row) => row.mode));
+          return result;
+        } finally { await database.query("COMMIT"); }
+      },
+    };
+    const store = await openPostgresServerStore({ pool: watching, document: "notes", address: "http://host-a:3000" });
+    await store.close();
+    assert.ok(!modes.includes("AccessExclusiveLock"), `the bootstrap took ${modes.join(", ")}`);
+  });
+
   it("keeps documents apart, and checks its options", async (t) => {
     const database = new PGlite();
     t.after(() => database.close());
@@ -533,6 +599,8 @@ describe("Postgres server store leases", () => {
     await assert.rejects(openPostgresServerStore({ client: database, pool: database, document: "a" }), /client or pool, not both/);
     await assert.rejects(openPostgresServerStore({ client: database, document: "a", leaseTtl: 10 }), /leaseTtl needs a pool/);
     await assert.rejects(openPostgresServerStore({ pool: database, document: "a", leaseTtl: 0 }), RangeError);
+    await assert.rejects(openPostgresServerStore({ client: database, document: "a", address: "http://a" }), /address needs a pool/);
+    await assert.rejects(openPostgresServerStore({ pool: database, document: "a", address: "" }), /address must be a nonempty string/);
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A wrong option on purpose.
     await assert.rejects(openPostgresServerStore({ pool: {} as PostgresClient, document: "a" }), /pool must have a query\(\) method/);
   });

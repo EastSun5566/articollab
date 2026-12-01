@@ -56,8 +56,9 @@ import {
 } from "@articollab/core";
 import {
   CheckpointLockedError, connectSync, createHttpTransport, createSyncHandler, createSyncHost, createWebSocketTransport, openIndexedDbStore, openServer, SyncRequestError,
+  forwardRequest,
 } from "@articollab/sync";
-import { openFileServerStore, openFileStore, toFetchRequest, toNodeListener, CheckpointLockedError as NodeLockedError } from "@articollab/sync/node";
+import { forwardUpgrade, openFileServerStore, openFileStore, toFetchRequest, toNodeListener, CheckpointLockedError as NodeLockedError } from "@articollab/sync/node";
 import { openPostgresServerStore, CheckpointLockedError as PostgresLockedError } from "@articollab/sync/postgres";
 import { useCollection, useDocument } from "@articollab/react";
 import { createElement } from "react";
@@ -382,6 +383,8 @@ assert.equal(NodeLockedError, CheckpointLockedError, "both entrypoints share one
 assert.equal(typeof toNodeListener(() => new Response()), "function", "the Node adapter is exported");
 assert.equal(typeof toFetchRequest, "function");
 assert.equal(PostgresLockedError, CheckpointLockedError, "the Postgres entrypoint shares it too");
+assert.equal(new CheckpointLockedError("held", { holder: "http://host-a:3000" }).holder, "http://host-a:3000");
+assert.deepEqual([typeof forwardRequest, typeof forwardUpgrade], ["function", "function"]);
 const reactDoc = createClient(Board, { clientId: "react", onBatch() {} });
 reactDoc.state.items.push("rendered");
 function Items() {
@@ -579,10 +582,10 @@ import {
   type SyncSubscription, type SyncTransport, type CheckpointStore, type ConnectSyncOptions, openIndexedDbStore, type SyncAction,
   type IndexedDbCheckpointStore,
 } from "@articollab/sync";
-import { openFileStore, openFileServerStore, toFetchRequest, toNodeListener, type FetchRequestOptions, type FileStoreOptions, type ServerStore } from "@articollab/sync/node";
+import { openFileStore, openFileServerStore, toFetchRequest, toNodeListener, type FetchRequestOptions, type ForwardUpgradeOptions, type FileStoreOptions, type ServerStore } from "@articollab/sync/node";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { openPostgresServerStore, type PostgresClient } from "@articollab/sync/postgres";
-import { openServer, persistServer, type PersistedServer, type ServerPersistence } from "@articollab/sync";
+import { CheckpointLockedError, forwardRequest, openServer, persistServer, type PersistedServer, type ServerPersistence } from "@articollab/sync";
 import { createSyncHost, type HostedDocument, type SyncHost, type SyncHostOptions } from "@articollab/sync";
 import { useCollection, useTextDelta, useUndoState, type UndoState } from "@articollab/react";
 import { textSync, type CursorSelection, type TextMapping, type TextPath as EditorTextPath } from "@articollab/prosemirror";
@@ -615,6 +618,7 @@ type CodeMirrorOptions = Expect<Equal<keyof CodeMirrorSyncOptions, "history" | "
 type NodeListener = Expect<Equal<ReturnType<typeof toNodeListener>, (incoming: IncomingMessage, outgoing: ServerResponse) => void>>;
 type NodeRequest = Expect<Equal<ReturnType<typeof toFetchRequest>, Request>>;
 type NodeRequestOptions = Expect<Equal<keyof FetchRequestOptions, "signal">>;
+type NodeForwardOptions = Expect<Equal<keyof ForwardUpgradeOptions, "timeout">>;
 type Registered = Expect<Equal<Parameters<NonNullable<SyncHandlerOptions<Shape>["registered"]>>[1], { readonly clientId: string }>>;
 type HostRegistered = Expect<Equal<Parameters<NonNullable<SyncHostOptions<Shape>["registered"]>>[1], { readonly document: string; readonly clientId: string }>>;
 // @ts-expect-error A store needs a database and key.
@@ -954,6 +958,10 @@ const typedHost: SyncHost<Shape> = createSyncHost(Board, {
 });
 type HostDocument = Expect<Equal<Parameters<SyncHostOptions<Shape>["open"]> extends [string] ? Awaited<ReturnType<SyncHostOptions<Shape>["open"]>> : never, HostedDocument<Shape> | undefined>>;
 const hostedItems: Promise<readonly string[]> = typedHost.use("known", (hosted) => hosted.snapshot().data.items.values);
+type HolderOf = Expect<Equal<ReturnType<SyncHost<Shape>["holderOf"]>, Promise<string | undefined>>>;
+type Forward = Expect<Equal<NonNullable<SyncHostOptions<Shape>["forward"]>, (request: Request, holder: string) => Promise<Response>>>;
+type ForwardRequest = Expect<Equal<typeof forwardRequest, (request: Request, holder: string) => Promise<Response>>>;
+type Holder = Expect<Equal<CheckpointLockedError["holder"], string | undefined>>;
 type HostRestore = Expect<Equal<Awaited<ReturnType<SyncHost<Shape>["restore"]>>, { readonly commit: ServerCommit<DocumentOperation<Shape>> } | undefined>>;
 // @ts-expect-error A host takes no saveCheckpoint: each document saves through its own store.
 void createSyncHost(Board, { open: async () => undefined, saveCheckpoint: () => {} });

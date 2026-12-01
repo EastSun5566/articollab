@@ -22,6 +22,16 @@ export interface CheckpointStore {
 /** Another client in this browser profile or process already holds this store's lock. */
 export class CheckpointLockedError extends Error {
   override readonly name = "CheckpointLockedError";
+  /**
+   * Where the store that holds it can be reached, when the holder recorded one: the `address` of a
+   * Postgres server store on a `pool`. Undefined for every other store.
+   */
+  readonly holder: string | undefined;
+
+  constructor(message?: string, options?: ErrorOptions & { readonly holder?: string }) {
+    super(message, options);
+    this.holder = options?.holder;
+  }
 }
 
 /** The part of the Web Locks API the stores use; browsers and Node.js provide `navigator.locks`. */

@@ -1,6 +1,10 @@
 import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { Readable } from "node:stream";
+import { connect as netConnect } from "node:net";
+import { Readable, type Duplex } from "node:stream";
+import { connect as tlsConnect } from "node:tls";
+
+import { FORWARDED_HEADER } from "./forward.ts";
 
 export interface FetchRequestOptions {
   /** Becomes the request's `signal`. */
@@ -74,4 +78,77 @@ export function toNodeListener(
       outgoing.writeHead(500, { "content-type": "text/plain; charset=utf-8" }).end("Internal Server Error");
     });
   };
+}
+
+export interface ForwardUpgradeOptions {
+  /**
+   * Milliseconds to wait for the holder to start answering, from connecting until its first bytes, 10
+   * seconds by default. Then the upgrade is answered with 502. Once the holder answers, no time limit
+   * applies.
+   */
+  readonly timeout?: number;
+}
+
+/**
+ * Forwards a WebSocket upgrade to the host that holds its document, at `holder`, such as
+ * `http://10.0.0.5:3000`, as `host.holderOf()` returns it. It sends the upgrade request on with every
+ * header as sent, cookies and `Authorization` included, then joins the two connections, so messages
+ * flow both ways until either side closes. Call it from a `node:http` server's `upgrade` event,
+ * instead of accepting the socket. A holder that cannot be reached, closes before answering or does
+ * not answer within `timeout` is answered with 502.
+ */
+export function forwardUpgrade(
+  incoming: IncomingMessage, socket: Duplex, head: Buffer, holder: string, options: ForwardUpgradeOptions = {},
+): void {
+  const timeout = options.timeout ?? 10_000;
+  if (typeof timeout !== "number" || !(timeout > 0)) throw new RangeError("timeout must be a positive number");
+  const target = new URL(holder);
+  const secure = target.protocol === "https:" || target.protocol === "wss:";
+  const port = Number(target.port === "" ? (secure ? 443 : 80) : target.port);
+  const upstream = secure
+    ? tlsConnect({ host: target.hostname, port, servername: target.hostname })
+    : netConnect({ host: target.hostname, port });
+  const lines = [`${incoming.method ?? "GET"} ${incoming.url ?? "/"} HTTP/1.1`];
+  for (let index = 0; index + 1 < incoming.rawHeaders.length; index += 2) {
+    const name = incoming.rawHeaders[index]!, lower = name.toLowerCase();
+    if (lower === FORWARDED_HEADER || name.startsWith(":")) continue;
+    lines.push(`${name}: ${lower === "host" ? target.host : incoming.rawHeaders[index + 1]!}`);
+  }
+  lines.push(`${FORWARDED_HEADER}: 1`);
+  // "waiting" until the holder's first bytes, then "joined"; "done" once either side is finished.
+  let state: "waiting" | "joined" | "done" = "waiting";
+  /** Ends a forward the holder never answered, with 502 when the client can still hear it. */
+  const fail = () => {
+    if (state !== "waiting") return;
+    state = "done";
+    clearTimeout(timer);
+    socket.unpipe(upstream);
+    upstream.destroy();
+    if (socket.writable) socket.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    else socket.destroy();
+  };
+  const timer = setTimeout(fail, timeout);
+  upstream.once(secure ? "secureConnect" : "connect", () => {
+    upstream.write(lines.join("\r\n") + "\r\n\r\n");
+    if (head.length > 0) upstream.write(head);
+    socket.pipe(upstream);
+    upstream.once("data", (chunk: Buffer) => {
+      if (state !== "waiting") return;
+      state = "joined";
+      clearTimeout(timer);
+      socket.write(chunk);
+      upstream.pipe(socket);
+    });
+  });
+  upstream.on("error", () => { if (state === "waiting") fail(); else socket.destroy(); });
+  upstream.on("close", () => {
+    if (state === "waiting") fail();
+    else if (state === "joined") { state = "done"; socket.destroy(); }
+  });
+  const finish = () => {
+    if (state === "waiting") { state = "done"; clearTimeout(timer); }
+    upstream.destroy();
+  };
+  socket.on("error", finish);
+  socket.on("close", finish);
 }
