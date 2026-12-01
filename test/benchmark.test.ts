@@ -114,6 +114,61 @@ describe("collection benchmark", () => {
     await assert.rejects(run(["--expose-gc", script, "--prosemirror", "--extended", "--smoke"]), /--prosemirror is a separate mode/);
   });
 
+  it("compares reproducible ProseMirror paste fixtures and reports both timing boundaries", async () => {
+    const args = ["--expose-gc", script, "--prosemirror", "--fragmented-paste", "--smoke"];
+    const jsonRows = async () => {
+      const output = await run([...args, "--json"]);
+      assert.equal(output.stderr, "");
+      const report = record(JSON.parse(output.stdout));
+      assert.equal(record(report.environment).node, process.version);
+      assert.deepEqual(report.config, { sizes: [32], samples: 3, warmups: 1 });
+      assert.ok(Array.isArray(report.results));
+      return report.results.map((input: unknown) => record(input));
+    };
+    const rows = await jsonRows();
+    assert.deepEqual(rows.map(({ fixture, scenario }) => [fixture, scenario]), [
+      ["tail-deletion", "local-keystroke"],
+      ["tail-deletion", "remote-keystroke"],
+      ["scattered-deletions", "local-keystroke"],
+      ["scattered-deletions", "remote-keystroke"],
+    ]);
+    for (const row of rows) {
+      assert.equal(row.size, 32);
+      assert.equal(row.unit, "ms/op");
+      const stats = record(row.fixtureStats);
+      assert.equal(stats.visibleIds, 32);
+      assert.equal(stats.deletedIds, 32);
+      assert.equal(stats.savedRanges, row.fixture === "tail-deletion" ? 2 : 64);
+      assert.equal(stats.bunches, 1);
+      assert.ok(typeof stats.snapshotSha256 === "string");
+      assert.match(stats.snapshotSha256, /^[a-f0-9]{64}$/);
+      assert.ok(Array.isArray(row.samples) && row.samples.length === 3);
+      const samples: number[] = [];
+      for (const sample of row.samples) {
+        assert.ok(typeof sample === "number" && Number.isFinite(sample) && sample >= 0);
+        samples.push(sample);
+      }
+      assert.equal(row.min, Math.min(...samples));
+      assert.equal(row.max, Math.max(...samples));
+      assert.equal(row.median, samples.toSorted((left, right) => left - right)[1]);
+    }
+    assert.deepEqual(rows[0]!.fixtureStats, rows[1]!.fixtureStats);
+    assert.deepEqual(rows[2]!.fixtureStats, rows[3]!.fixtureStats);
+    assert.notEqual(record(rows[0]!.fixtureStats).snapshotSha256, record(rows[2]!.fixtureStats).snapshotSha256);
+    const repeated = await jsonRows();
+    const fixtureMetadata = (row: Record<string, unknown>) => [row.size, row.scenario, row.fixture, row.fixtureStats];
+    assert.deepEqual(repeated.map(fixtureMetadata), rows.map(fixtureMetadata));
+
+    const printed = await run(args);
+    assert.equal(printed.stderr, "");
+    assert.match(printed.stdout, /fixture\tsize\tscenario\tmedian\tmin\tmax\tunit/);
+    assert.match(printed.stdout, /^tail-deletion\t32\tlocal-keystroke\t/m);
+    assert.match(printed.stdout, /^scattered-deletions\t32\tremote-keystroke\t/m);
+    assert.match(printed.stdout, /Local dispatch and peer receive are timed separately/);
+    await assert.rejects(run(["--expose-gc", script, "--fragmented-paste", "--smoke"]), /--fragmented-paste requires --prosemirror/);
+    await assert.rejects(run([...args, "--extended"]), /--prosemirror is a separate mode/);
+  });
+
   it("reports just the three List move smoke workloads", async () => {
     const args = ["--expose-gc", script, "--list-move", "--smoke"];
     const output = await run([...args, "--json"]);
