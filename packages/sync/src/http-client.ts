@@ -5,11 +5,20 @@ import { syncRequestError, SyncResponseError } from "./errors.ts";
 import { readServerSentEvents } from "./sse.ts";
 
 export interface HttpTransportOptions {
-  /** Base URL of the sync handler; `clients`, `batches`, `rejections`, `commits`, `events` and `presence` resolve under it. */
+  /** Base URL of the sync handler; `clients`, `batches`, `rejections`, `commits`, `events`, `presence` and `resume` resolve under it. */
   readonly url: string | URL;
   readonly fetch?: typeof globalThis.fetch;
   /** Extra request headers, such as authorization, read before every request. */
   readonly headers?: () => HeadersInit | Promise<HeadersInit>;
+}
+
+/** Checks a resume answer, from either transport. */
+export function readResume(input: unknown): { readonly snapshot: unknown; readonly lastSeq: number } {
+  if (!isJsonObject(input) || !("snapshot" in input) || typeof input.lastSeq !== "number" ||
+    !Number.isSafeInteger(input.lastSeq) || input.lastSeq < 0) {
+    throw new SyncResponseError("Invalid resume response");
+  }
+  return { snapshot: input.snapshot, lastSeq: input.lastSeq };
 }
 
 /** Checks a registration answer, from either transport. */
@@ -60,6 +69,7 @@ export function createHttpTransport(options: HttpTransportOptions): SyncTranspor
     async commitsSince(watermark: number) {
       return parse(await request(`commits?since=${watermark}`, 200), "catch-up");
     },
+    async resume(clientId: string) { return readResume(parse(await post("resume", 200, { clientId }), "resume")); },
     subscribe(watermark: number, handlers: SyncSubscription) {
       const abort = new AbortController();
       void (async () => {

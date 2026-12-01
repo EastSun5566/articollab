@@ -190,7 +190,7 @@ describe("Text editor on the sync adapter", { timeout: 30_000 }, () => {
     assert.deepEqual(a.errors, []);
   });
 
-  it("keeps pending work and the editor when history cannot fill a gap", async (t) => {
+  it("comes back past the server's history: starts from its text and sends the unsent edit, in the same editor", async (t) => {
     const f = await fixture(t, createServer(Note, { maxHistory: 0 }));
     const a = await f.connect(), b = await f.connect();
     a.network.set(true);
@@ -198,11 +198,12 @@ describe("Text editor on the sync adapter", { timeout: 30_000 }, () => {
     b.edit({ changes: { from: 0, insert: "remote" } });
     await until(() => f.server.snapshot().serverSeq === 1, "the remote commit");
     a.network.set(false);
-    await a.sync.sync();
-    assert.equal(a.sync.status, "gap");
-    assert.equal(describeSync(a.sync.status, a.sync.push, false).state, "failed");
-    assert.equal(a.pending(), 1, "pending work is kept, never replaced by a snapshot");
-    assert.equal(a.text(), "unsent");
+    assert.equal(await a.sync.sync(), true);
+    assert.equal(a.sync.status, "idle");
+    assert.equal(a.pending(), 0, "the unsent edit was replayed and sent");
+    const shared = f.server.snapshot().data.body.value;
+    assert.ok(shared === "unsentremote" || shared === "remoteunsent", shared);
+    assert.equal(a.text(), shared);
     a.check();
   });
 

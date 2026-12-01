@@ -11,6 +11,18 @@ New operation types are different: a runtime that does not know an operation rej
 
 Keep the original checkpoints until you no longer need to roll back. Once saved data contains a new operation, rolling back means restoring those backups, not just installing the old package.
 
+## Upgrading from 0.13 to the next release
+
+No operation or snapshot format changes; 0.13 readers can share documents with it.
+
+- **Resuming after a history gap.** `connectSync` now resumes a writer the server's history no longer reaches, instead of stopping in `"gap"`. It uses a new `POST resume` route and socket message.
+  - Upgrade the server before the clients. An older server answers 404, and the client stops in `"gap"` as before.
+  - Allow the `"resume"` action in `authorize` for the session's owner. An `authorize` that refuses actions it does not know keeps clients stopping in `"gap"`.
+  - Pass `resume: false` to keep the old behavior.
+- **`change` events.** They can now have `origin: "rebase"`. Handle it where you switch on `origin`.
+- **`SyncAction`.** It now includes `"resume"`.
+- **`Cursor` and `CursorRange`.** They are object types, so `Value`, `Map` and `List` payloads can hold them. Their fields are unchanged.
+
 ## Upgrading from 0.11 to 0.12
 
 The 0.12 release uses scoped packages. Install the packages you import.

@@ -74,7 +74,30 @@ For example, batch 1 may have been accepted before the connection lost its respo
 
 After catch-up, submit the **current earliest** pending batch, deliver its result in order, then read the checkpoint again. Do not save and resend a stale pending array. Confirm that the submitted batch was acknowledged before choosing the next one; successful submission alone is not confirmation.
 
-A result of `null` means the complete suffix is unavailable. Preserve the checkpoint: replacing pending with a fresh snapshot can lose work. History defaults to 1000 commits, not a byte limit.
+A result of `null` means the complete suffix is unavailable: the server keeps `maxHistory` commits, 1000 by default, not a byte limit. Do not replace the checkpoint with a fresh snapshot, which loses pending work. [Rebase](#coming-back-after-a-long-time-offline) instead.
+
+## Coming back after a long time offline
+
+In the next release, a writer the server's history no longer reaches can start again from the server's current document and keep its unsent edits. The server knows how far it got with each writer session: `server.listClients()` gives each session's `lastSeq`, the last batch it processed from that writer.
+
+```ts
+const commits = server.commitsSince(watermark);
+if (commits === null) {
+  const session = server.listClients().find((each) => each.clientId === saved.clientId);
+  if (session === undefined) throw new Error("Session closed; preserve checkpoint");
+  // Read both in the same turn, with no batch from this writer processed between them.
+  restored.rebase(server.snapshot(), session.lastSeq);
+}
+```
+
+`doc.rebase(snapshot, processedSeq)`:
+
+- **Drops what the server has.** Pending batches up to `processedSeq` are already in the snapshot. Their `settled` promises stay pending, because their commits are no longer available.
+- **Replays the rest.** Later batches are replayed on top of the snapshot, as after any commit. One that depends on an edit the server dropped [blocks](#blocked-pending).
+- **Keeps what both hold.** Elements both hold keep their identity, so cursors and editors stay in place.
+- **Reports one change.** Observers get the visible difference, and `change` listeners get `{ origin: "rebase", serverSeq }`. Tell the user the document caught up.
+
+Then send the remaining pending batches as usual, in the same session. The [sync adapter](sync.md#status-and-failures) does all of this on its own. A session the server closed cannot resume: preserve the checkpoint.
 
 ## Blocked pending
 

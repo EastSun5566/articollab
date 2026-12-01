@@ -104,7 +104,8 @@ export async function startRichEditorServer(
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const host = await startRichEditorServer();
+  // This demo keeps only the last 20 commits, so a writer away for a while comes back past them.
+  const host = await startRichEditorServer(createServer(Note, { resolve: keepSafeLinks, maxHistory: 20 }));
   console.log("Open " + host.url + " in your browser. Press Ctrl+C to close.");
   function stop(): void {
     process.off("SIGINT", stop);

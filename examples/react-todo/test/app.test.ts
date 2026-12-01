@@ -187,12 +187,14 @@ describe("React todo example", { timeout: 30_000 }, () => {
     const anaWriter = await register("groceries", ana);
     assert.equal((await post("groceries", "batches", rename(anaWriter), ben)).status, 403, "Ben using Ana's writer");
     assert.equal((await post("groceries", "presence", { clientId: anaWriter, state: { editing: null } }, ben)).status, 403);
+    assert.equal((await post("groceries", "resume", { clientId: anaWriter }, ben)).status, 403, "Ben resuming Ana's writer");
     assert.equal((await post("groceries", "batches", rename(anaWriter), ana)).status, 204);
 
     // Cy can follow the list but not change it.
     const cyWriter = await register("groceries", cy);
     assert.equal((await post("groceries", "batches", rename(cyWriter), cy)).status, 403);
     assert.equal((await fetch(`${host.url}/sync/groceries/commits?since=0`, { headers: { Authorization: `Bearer ${cy}` } })).status, 200);
+    assert.equal((await post("groceries", "resume", { clientId: cyWriter }, cy)).status, 200, "a reader resumes its own writer");
 
     // A private list is for its owner only, and stays out of /lists.
     await register("private-ana-notes", ana);

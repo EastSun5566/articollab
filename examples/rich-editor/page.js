@@ -189,7 +189,11 @@ export async function mountRichEditors(root, url) {
       presenceStatus.setAttribute("aria-live", "polite");
       presenceStatus.textContent = "Waiting for other writers' positions…";
       controls.append(offlineLabel, discard, show);
-      section.append(heading, identity, toolbar, parent, presenceStatus, controls, message, unsent, details);
+      // Shown after coming back past the server's history: see examples/README.md.
+      const resumed = document.createElement("p");
+      resumed.className = "message resumed";
+      resumed.hidden = true;
+      section.append(heading, identity, toolbar, parent, presenceStatus, controls, message, resumed, unsent, details);
       if (pendingBatches.length > 0) {
         const recovered = document.createElement("p");
         recovered.className = "message";
@@ -293,6 +297,13 @@ export async function mountRichEditors(root, url) {
       const stopHistory = history.on("change", updateHistory);
       updateHistory();
       const stopStatus = sync.on("status", syncChanged), stopPush = sync.on("push", syncChanged);
+      // The server no longer had the changes this writer missed: it started again from the server's text.
+      const stopRebase = sync.doc.on("change", (event) => {
+        if (event.origin !== "rebase") return;
+        resumed.hidden = false;
+        resumed.textContent = "Back after the server's history moved on: this writer started again from the server's text, " +
+          "and kept the edits it had not sent.";
+      });
       const stopPeers = sync.presence.on("change", () => { const pane = panes[index]; if (pane !== undefined) showPeers(pane, presenceStatus, others); });
       const onOffline = () => {
         try {
@@ -312,7 +323,7 @@ export async function mountRichEditors(root, url) {
       offline.addEventListener("change", onOffline); discard.addEventListener("click", onDiscard); show.addEventListener("click", onShow);
       panes.push({ label, sync, network, editor, details, history,
         cleanup() {
-          stopStatus(); stopPush(); stopPeers(); stopHistory();
+          stopStatus(); stopPush(); stopRebase(); stopPeers(); stopHistory();
           for (const removeClick of toolClicks) removeClick();
           clearTimeout(refreshing);
           offline.removeEventListener("change", onOffline); discard.removeEventListener("click", onDiscard); show.removeEventListener("click", onShow);

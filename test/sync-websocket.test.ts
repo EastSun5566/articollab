@@ -213,10 +213,30 @@ describe("WebSocket transport", () => {
     assert.throws(() => createWebSocketTransport({ url: "not a url" }), TypeError);
   });
 
+  it("resumes over the socket after a history gap, keeping its unsent edits in the same session", async (t) => {
+    const h = await host(t, {}, createServer(Board, { maxHistory: 1 }));
+    const behind = await connectSync(Board, { transport: createWebSocketTransport({ url: h.url }), pollInterval: 0, push: false });
+    const clientId = behind.doc.checkpoint().clientId;
+    const writer = await h.socketWriter("", false);
+    for (const item of ["a", "b", "c"]) {
+      writer.doc.state.items.push(item);
+      await writer.sync();
+    }
+    // Made before it learns of the gap; it has not reached the server.
+    behind.doc.transact(() => { behind.doc.state.items.push("mine"); });
+    assert.equal(await behind.sync(), true);
+    assert.equal(behind.status, "idle");
+    assert.equal(behind.doc.checkpoint().clientId, clientId);
+    await writer.sync();
+    assert.deepEqual(items(writer).toSorted(), ["a", "b", "c", "mine"]);
+    assert.deepEqual(items(behind), items(writer));
+    behind.close();
+  });
+
   it("keeps the transport for the client restartFromSnapshot() returns", async (t) => {
     const h = await host(t, {}, createServer(Board, { maxHistory: 1 }));
     const transport = createWebSocketTransport({ url: h.url });
-    const behind = await connectSync(Board, { transport, pollInterval: 0, push: false });
+    const behind = await connectSync(Board, { transport, pollInterval: 0, push: false, resume: false });
     const writer = await h.socketWriter("", false);
     for (const item of ["a", "b", "c"]) {
       writer.doc.state.items.push(item);
