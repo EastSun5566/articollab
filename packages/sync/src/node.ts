@@ -52,7 +52,11 @@ export async function openFileStore(path: string, options: FileStoreOptions = {}
   const unlock = await acquireLock(`articollab:file:${target}`, options.locks);
   let fileLock: FileLock | undefined;
   if (options.fs === undefined) {
-    try { fileLock = await acquireFileLock(`${target}.lock`); }
+    try {
+      // A missing directory is made here rather than failing on the lock file.
+      await nodeFs.mkdir(dirname(target), { recursive: true });
+      fileLock = await acquireFileLock(`${target}.lock`);
+    }
     catch (error) { await unlock().catch(() => {}); throw error; }
   }
   /** Removes the lock file once operations finish, then frees the in-process lock; a reopen waits for both. */
@@ -61,7 +65,7 @@ export async function openFileStore(path: string, options: FileStoreOptions = {}
     return Promise.all([removed, unlock(removed)]).then(() => {});
   };
   const state = closable(release);
-  const run = <T>(operation: () => Promise<T>) => state.run(() => { fileLock?.check(); return operation(); });
+  const run = <T>(operation: () => Promise<T>) => state.run(async () => { await fileLock?.check(); return operation(); });
 
   return {
     load: () => run(async () => {

@@ -50,7 +50,7 @@ export async function openFileServerStore(directory: string, options: FileServer
   let queue: Promise<unknown> = Promise.resolve();
   function serialized<T>(work: () => Promise<T>): Promise<T> {
     return state.run(() => {
-      const result = queue.then(() => { fileLock.check(); return work(); });
+      const result = queue.then(async () => { await fileLock.check(); return work(); });
       queue = result.catch(() => {});
       return result;
     });

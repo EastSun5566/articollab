@@ -17,8 +17,11 @@ const held = new Set<string>();
 
 /** A lock file this process holds. */
 export interface FileLock {
-  /** Throws `CheckpointLockedError` once another process has taken the lock over. */
-  check(): void;
+  /**
+   * Reads the lock file and rejects with `CheckpointLockedError` once another process has taken it
+   * over, so no operation starts after a takeover.
+   */
+  check(): Promise<void>;
   /** Stops refreshing the lock and removes the file, if it is still this one's. */
   release(): Promise<void>;
 }
@@ -130,7 +133,14 @@ export async function acquireFileLock(path: string, timings: FileLockTimings = T
   timer.unref();
   let released: Promise<void> | undefined;
   return {
-    check() {
+    async check() {
+      if (!lost) {
+        const text = await fs.readFile(path, "utf8").catch((error: unknown) => {
+          if (code(error) === "ENOENT") return undefined;
+          throw error;
+        });
+        if (text === undefined || parse(text)?.token !== token) { lost = true; clearInterval(timer); }
+      }
       if (lost) throw new CheckpointLockedError(`Store lock was taken over by another process: ${path}`);
     },
     release() {

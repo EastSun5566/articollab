@@ -67,7 +67,7 @@ describe("file store locks across processes", () => {
     await fs.utimes(path, old, old);
     await tick(80);
     assert.ok(Date.now() - (await fs.stat(path)).mtimeMs < 1000, "refreshed");
-    lock.check();
+    await lock.check();
     await lock.release();
     await assert.rejects(fs.stat(path), { code: "ENOENT" });
   });
@@ -128,7 +128,7 @@ describe("file store locks across processes", () => {
     go();
     await assert.rejects(b, CheckpointLockedError);
     assert.equal(await fs.readFile(path, "utf8"), taken, "A's lock file is back in place");
-    a.check();
+    await a.check();
     assert.deepEqual(await fs.readdir(dir), ["lock"], "nothing left aside");
     await a.release();
   });
@@ -139,9 +139,36 @@ describe("file store locks across processes", () => {
     const lock = await acquireFileLock(path, fast);
     await plant(path, { host: "elsewhere", pid: 1, token: "theirs" });
     await tick(80);
-    assert.throws(() => { lock.check(); }, CheckpointLockedError);
+    await assert.rejects(lock.check(), CheckpointLockedError);
     await lock.release();
     assert.match(await fs.readFile(path, "utf8"), /theirs/);
+  });
+
+  it("refuses the next operation at once after another process takes the lock over", async (t) => {
+    const dir = await directory(t);
+    const server = await openFileServerStore(join(dir, "board"));
+    await server.compact({ checkpoint: 1 });
+    const file = join(dir, "writer.json");
+    const client = await openFileStore(file);
+    await client.save({ seq: 1 });
+    // As a process that found these locks abandoned would, without waiting for a refresh.
+    await plant(join(dir, "board", "lock"), { host: "elsewhere", pid: 1, token: "theirs" });
+    await plant(`${file}.lock`, { host: "elsewhere", pid: 1, token: "theirs" });
+    await assert.rejects(server.append([{ entry: 1 }]), CheckpointLockedError);
+    await assert.rejects(client.save({ seq: 2 }), CheckpointLockedError);
+    assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), { seq: 1 }, "nothing written after the takeover");
+    await server.close();
+    client.close();
+    assert.match(await fs.readFile(`${file}.lock`, "utf8"), /theirs/, "the new holder's lock stays");
+  });
+
+  it("opens a checkpoint file in a directory that does not exist yet", async (t) => {
+    const path = join(await directory(t), "new", "writer.json");
+    const store = await openFileStore(path);
+    assert.equal(await store.load(), undefined);
+    await store.save({ seq: 1 });
+    assert.deepEqual(await store.load(), { seq: 1 });
+    store.close();
   });
 
   it("locks a checkpoint file next to it, and takes no lock file with a file system of its own", async (t) => {

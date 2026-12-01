@@ -776,7 +776,7 @@ Types: `SyncClient`, `PresenceSyncClient`, `SyncStatus`, `SyncPushState`, `SyncT
 
 #### `openFileStore`
 
-- It locks `articollab:file:<absolute path>` within the process. In the next release it also takes the [lock file](#lock-files) `<path>.lock`, unless `fs` is given.
+- It locks `articollab:file:<absolute path>` within the process. In the next release, unless `fs` is given, it also creates the file's directory when missing and takes the [lock file](#lock-files) `<path>.lock`.
 - It writes each checkpoint to a temporary file in the same directory, flushes it and renames it over the target.
 - Unparsable contents are an error, not an empty store.
 
@@ -785,7 +785,8 @@ Types: `SyncClient`, `PresenceSyncClient`, `SyncStatus`, `SyncPushState`, `SyncT
 In the next release, the file stores take a lock file that excludes other processes:
 
 - **Taking it.** The store creates the file only if it does not exist, with `{ host, pid, token }`: the machine's host name, the process ID and a random token.
-- **Refreshing it.** The holder updates the file's time every 10 seconds. Each refresh checks the token; if the file is gone or holds another token, the store's later operations reject with `CheckpointLockedError`.
+- **Refreshing it.** The holder updates the file's time every 10 seconds.
+- **Checking it.** Each refresh, and each store operation before it starts, reads the token. Once the file is gone or holds another token, every later operation rejects with `CheckpointLockedError`. An operation that started before a takeover can still finish.
 - **Abandoned.** Another store takes over a lock file that:
   - names a process on its machine that no longer runs;
   - names its own process ID with a token it does not hold, as after a container restart reuses the ID; or
