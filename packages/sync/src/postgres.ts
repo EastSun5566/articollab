@@ -124,7 +124,11 @@ export async function openPostgresServerStore(options: PostgresServerStoreOption
     const leaseTable = pool === undefined ? "" :
       `CREATE TABLE IF NOT EXISTS ${table}_leases (document text PRIMARY KEY, epoch bigint NOT NULL,
         owner text, expires_at timestamptz NOT NULL);
-      ALTER TABLE ${table}_leases ADD COLUMN IF NOT EXISTS address text;`;
+      -- ALTER TABLE locks out every lease query, even when the column is there, so only when it is not.
+      IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = '${table}_leases'::regclass
+          AND attname = 'address' AND NOT attisdropped) THEN
+        ALTER TABLE ${table}_leases ADD COLUMN address text;
+      END IF;`;
     // Bootstrap once per transaction on one connection, even when query() uses a pool.
     // The bigint lock key space is separate from the document guard's two integers.
     await connection.query(`

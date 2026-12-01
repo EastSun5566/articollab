@@ -563,6 +563,30 @@ describe("Postgres server store leases", () => {
     await again.close();
   });
 
+  it("does not lock the lease table to open a document once the address column is there", async (t) => {
+    const database = new PGlite();
+    t.after(() => database.close());
+    await (await openPostgresServerStore({ pool: database, document: "board" })).close();
+    // A pool that runs the schema bootstrap in a transaction, to see which locks it takes before they are released.
+    const modes: string[] = [];
+    const watching: PostgresClient = {
+      async query(sql, params) {
+        if (!sql.includes("DO $articollab$")) return database.query(sql, params);
+        await database.query("BEGIN");
+        try {
+          const result = await database.query(sql, params);
+          const { rows } = await database.query<{ mode: string }>(
+            "SELECT mode FROM pg_locks WHERE relation = 'articollab_leases'::regclass AND pid = pg_backend_pid()");
+          modes.push(...rows.map((row) => row.mode));
+          return result;
+        } finally { await database.query("COMMIT"); }
+      },
+    };
+    const store = await openPostgresServerStore({ pool: watching, document: "notes", address: "http://host-a:3000" });
+    await store.close();
+    assert.ok(!modes.includes("AccessExclusiveLock"), `the bootstrap took ${modes.join(", ")}`);
+  });
+
   it("keeps documents apart, and checks its options", async (t) => {
     const database = new PGlite();
     t.after(() => database.close());
