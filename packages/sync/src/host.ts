@@ -3,7 +3,9 @@ import {
 } from "@articollab/core";
 import { integerOption } from "@articollab/core/adapter";
 
+import { FORWARDED_HEADER } from "./forward.ts";
 import { restoreServer } from "./restore.ts";
+import { CheckpointLockedError } from "./store.ts";
 import { createSyncHandler, handlerInternals, type SyncAction, type SyncHandler, type SyncHandlerOptions } from "./http-handler.ts";
 import type { SyncConnection, SyncSocket } from "./socket-handler.ts";
 
@@ -48,8 +50,17 @@ export interface SyncHostOptions<S extends SchemaShape>
    * closing one, or unloads the least recently used idle one first. Default 1000.
    */
   readonly maxDocuments?: number;
-  /** Called when a document fails to open or to close, or its storage fails. Default: nothing. */
+  /**
+   * Called when a document fails to open or to close, or its storage fails. Default: nothing. Not
+   * called when the document is held by another host whose address is known: that is routing.
+   */
   readonly onError?: (error: unknown, id: string) => void;
+  /**
+   * Answers a request for a document another host holds, at `holder`, its store's address: pass
+   * `forwardRequest` to send the request on to it. Without it, such a request is answered with 421
+   * and `{ error, holder }`. A request another host already forwarded is never forwarded again.
+   */
+  readonly forward?: (request: Request, holder: string) => Promise<Response>;
 }
 
 /** A Fetch API handler and WebSocket acceptor for many documents, each opened when first used. */
@@ -74,6 +85,13 @@ export interface SyncHost<S extends SchemaShape> {
    * `open` does not know, and with `WireDecodeError` for a snapshot of another schema.
    */
   restore(id: string, snapshot: unknown): Promise<{ readonly commit: ServerCommit<DocumentOperation<S>> } | undefined>;
+  /**
+   * Where the document a request names is served: `undefined` when it is served here, or for an
+   * unknown or refused document, which `accept` then refuses; otherwise the address of the host that
+   * holds it, to forward a WebSocket upgrade to, as `forwardUpgrade` does. It opens the document
+   * when it can. A request another host forwarded always gets `undefined`.
+   */
+  holderOf(request: Request): Promise<string | undefined>;
   /** The IDs of the documents open now. */
   readonly documents: readonly string[];
   /** Unloads every document and answers later requests with 503. Repeated calls share the outcome. */
@@ -120,6 +138,11 @@ interface Entry<S extends SchemaShape> {
   closed: Promise<void> | undefined;
 }
 
+/** The address of the host that holds a document, when `open` failed because one does. */
+function heldElsewhere(error: unknown): string | undefined {
+  return error instanceof CheckpointLockedError ? error.holder : undefined;
+}
+
 /** Why a document could not be held. */
 type Refusal = "unknown" | "full";
 
@@ -131,7 +154,7 @@ type Refusal = "unknown" | "full";
  */
 export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>, options: SyncHostOptions<S>): SyncHost<S> {
   const {
-    open, authorizeDocument, authorize, registered, documentId = defaultDocumentId, onError,
+    open, authorizeDocument, authorize, registered, documentId = defaultDocumentId, onError, forward,
     idleTimeout: idleOption = 60_000, maxDocuments: maxOption = 1000, ...handlerOptions
   } = options;
   if (typeof open !== "function") throw new TypeError("open must be a function");
@@ -222,7 +245,7 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
       if (entry.state === "opening") entry.state = "open";
       if (closing !== undefined) void unload(entry);
     }, (error: unknown) => {
-      report(error, id);
+      if (heldElsewhere(error) === undefined) report(error, id);
       entries.delete(id);
     });
     entries.set(id, entry);
@@ -267,11 +290,27 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
     if (id === undefined) return reply(404, "Unknown document");
     if (authorizeDocument !== undefined && !(await authorizeDocument(request, id))) return reply(403, "Forbidden");
     let held: Awaited<ReturnType<typeof hold>>;
-    try { held = await hold(id); } catch { return reply(503, "The document could not be opened", { "Retry-After": "1" }); }
+    try { held = await hold(id); } catch (error) {
+      const holder = heldElsewhere(error);
+      return holder === undefined ? reply(503, "The document could not be opened", { "Retry-After": "1" }) : elsewhere(request, holder);
+    }
     if (held === "unknown") return reply(404, "Unknown document");
     if (held === "full") return reply(503, "Too many open documents", { "Retry-After": "1" });
     try { return await held.loaded.handler(request); }
     finally { held.release(); }
+  }
+
+  /** Answers a request for a document `holder` holds: forwards it, or says where it is. */
+  async function elsewhere(request: Request, holder: string): Promise<Response> {
+    // Forwarded here by a host that thought this one held it: sending it on could loop.
+    if (request.headers.has(FORWARDED_HEADER)) return reply(503, "The document is held by another host", { "Retry-After": "1" });
+    if (forward === undefined) {
+      return new Response(JSON.stringify({ error: "The document is held by another host", holder }), {
+        status: 421, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Retry-After": "1" },
+      });
+    }
+    try { return await forward(request, holder); }
+    catch { return reply(502, "The host that holds the document could not be reached", { "Retry-After": "1" }); }
   }
 
   const host = async (request: Request): Promise<Response> => {
@@ -304,7 +343,12 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
             target = held.loaded.handler.accept(socket, request);
             for (const message of waiting.splice(0)) target.message(message);
           } finally { held.release(); }
-        } catch { shut(1011, "The document could not be opened"); }
+        } catch (error) {
+          const holder = heldElsewhere(error);
+          // A close reason is at most 123 bytes.
+          if (holder !== undefined) shut(1013, `Held by ${holder}`.slice(0, 120));
+          else shut(1011, "The document could not be opened");
+        }
       })();
       return {
         message(data) {
@@ -330,6 +374,17 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
         // The change and its save share one turn of the queue, so an unload waits for both.
         return await handlerInternals(handler).apply(() => work(document.server));
       } finally { held.release(); }
+    },
+    async holderOf(request: Request): Promise<string | undefined> {
+      if (closing !== undefined || request.headers.has(FORWARDED_HEADER)) return undefined;
+      const id = documentId(request);
+      if (id === undefined) return undefined;
+      if (authorizeDocument !== undefined && !(await authorizeDocument(request, id))) return undefined;
+      try {
+        const held = await hold(id);
+        if (typeof held === "object") held.release();
+        return undefined;
+      } catch (error) { return heldElsewhere(error); }
     },
     restore(id: string, snapshot: unknown) {
       return made.use(id, (server) => restoreServer(schema, server, snapshot));

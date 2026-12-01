@@ -1,6 +1,10 @@
 import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { Readable } from "node:stream";
+import { connect as netConnect } from "node:net";
+import { Readable, type Duplex } from "node:stream";
+import { connect as tlsConnect } from "node:tls";
+
+import { FORWARDED_HEADER } from "./forward.ts";
 
 export interface FetchRequestOptions {
   /** Becomes the request's `signal`. */
@@ -74,4 +78,42 @@ export function toNodeListener(
       outgoing.writeHead(500, { "content-type": "text/plain; charset=utf-8" }).end("Internal Server Error");
     });
   };
+}
+
+/**
+ * Forwards a WebSocket upgrade to the host that holds its document, at `holder`, such as
+ * `http://10.0.0.5:3000`, as `host.holderOf()` returns it. It sends the upgrade request on with every
+ * header as sent, cookies and `Authorization` included, then joins the two connections, so messages
+ * flow both ways until either side closes. Call it from a `node:http` server's `upgrade` event,
+ * instead of accepting the socket. A holder that cannot be reached is answered with 502.
+ */
+export function forwardUpgrade(incoming: IncomingMessage, socket: Duplex, head: Buffer, holder: string): void {
+  const target = new URL(holder);
+  const secure = target.protocol === "https:" || target.protocol === "wss:";
+  const port = Number(target.port === "" ? (secure ? 443 : 80) : target.port);
+  const upstream = secure
+    ? tlsConnect({ host: target.hostname, port, servername: target.hostname })
+    : netConnect({ host: target.hostname, port });
+  const lines = [`${incoming.method ?? "GET"} ${incoming.url ?? "/"} HTTP/1.1`];
+  for (let index = 0; index + 1 < incoming.rawHeaders.length; index += 2) {
+    const name = incoming.rawHeaders[index]!, lower = name.toLowerCase();
+    if (lower === FORWARDED_HEADER || name.startsWith(":")) continue;
+    lines.push(`${name}: ${lower === "host" ? target.host : incoming.rawHeaders[index + 1]!}`);
+  }
+  lines.push(`${FORWARDED_HEADER}: 1`);
+  let joined = false;
+  upstream.once(secure ? "secureConnect" : "connect", () => {
+    joined = true;
+    upstream.write(lines.join("\r\n") + "\r\n\r\n");
+    if (head.length > 0) upstream.write(head);
+    upstream.pipe(socket);
+    socket.pipe(upstream);
+  });
+  upstream.on("error", () => {
+    if (!joined && socket.writable) socket.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    else socket.destroy();
+  });
+  upstream.on("close", () => { if (joined) socket.destroy(); });
+  socket.on("error", () => { upstream.destroy(); });
+  socket.on("close", () => { upstream.destroy(); });
 }
