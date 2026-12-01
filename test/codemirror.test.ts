@@ -17,8 +17,8 @@ Object.assign(globalThis, {
 const { EditorSelection, EditorState, StateEffect } = await import("@codemirror/state");
 const { Decoration, EditorView } = await import("@codemirror/view");
 const {
-  isComposing, redo, remoteSelections, resolveSelection, selectionCursors, selectionIndices, setRemoteSelections,
-  textFormatting, textSync, undo,
+  highlights, highlightsAt, isComposing, redo, remoteSelections, resolveSelection, selectionCursors, selectionIndices, setHighlights,
+  setRemoteSelections, textFormatting, textSync, undo,
 } = await import("@articollab/codemirror");
 type TransactionSpec = import("@codemirror/state").TransactionSpec;
 type TextSyncOptions = import("@articollab/codemirror").TextSyncOptions;
@@ -56,6 +56,7 @@ function editor<S extends typeof Note.definition | typeof Rich.definition>(
         ...options,
       }),
       remoteSelections(),
+      highlights(),
     ],
   });
   t.after(() => { view.destroy(); parent.remove(); });
@@ -478,6 +479,65 @@ describe("CodeMirror remote selections", () => {
     const view = new EditorView({ doc: "" });
     t.after(() => { view.destroy(); });
     assert.throws(() => setRemoteSelections(view, []), /needs the textSync and remoteSelections/);
+  });
+});
+
+describe("CodeMirror highlights", () => {
+  it("marks ranges in UTF-16 offsets, follows edits, and drops a range whose text is deleted", async (t) => {
+    const { doc, peer, deliver } = network();
+    const e = editor(t, doc);
+    e.edit({ changes: { from: 0, insert: "Hi 😀 brave world" } });
+    deliver();
+    const body = peer.state.body;
+    // "😀 brave" is elements 3 to 9, UTF-16 offsets 3 to 11; "world" is elements 11 to 15.
+    assert.deepEqual(setHighlights(e.view, [{ id: "a", range: body.rangeAt(3, 7) }, { id: "b", range: body.rangeAt(11, 5), class: "active" }]),
+      [{ id: "a", resolved: true }, { id: "b", resolved: true }]);
+    const drawn = () => [...e.view.contentDOM.querySelectorAll(".articollab-highlight")]
+      .map((element) => [element.getAttribute("data-highlight-id"), element.className, element.textContent]);
+    assert.deepEqual(drawn(), [["a", "articollab-highlight", "😀 brave"], ["b", "articollab-highlight active", "world"]]);
+    peer.state.body.insert(11, "new "); // At the start of "world": outside.
+    peer.state.body.insert(17, "X"); // Inside "world".
+    deliver();
+    await settle();
+    assert.equal(e.view.state.doc.toString(), "Hi 😀 brave new woXrld");
+    assert.deepEqual(drawn().map((entry) => entry[2]), ["😀 brave", "woXrld"]);
+    e.edit({ changes: { from: 0, insert: "¡" } }); // A local edit maps them.
+    await settle();
+    assert.deepEqual(drawn().map((entry) => entry[2]), ["😀 brave", "woXrld"]);
+    e.edit({ selection: EditorSelection.cursor(5) }); // Inside "😀".
+    assert.deepEqual(highlightsAt(e.view.state), ["a"]);
+    e.edit({ selection: EditorSelection.cursor(12) }); // Right after "brave".
+    assert.deepEqual(highlightsAt(e.view.state), []);
+    e.edit({ selection: EditorSelection.range(10, 18) });
+    assert.deepEqual(highlightsAt(e.view.state), ["a", "b"]);
+    peer.state.body.delete(3, 8); // "😀 brave " goes.
+    deliver();
+    await settle();
+    assert.deepEqual(drawn().map(([id]) => id), ["b"], "a range whose text is gone is not drawn");
+    assert.deepEqual(e.errors, []);
+  });
+
+  it("leaves out ranges in text that has not arrived, draws none while composing, and needs both extensions", async (t) => {
+    const { doc, peer, deliver } = network();
+    const e = editor(t, doc);
+    e.edit({ changes: { from: 0, insert: "ab" } });
+    deliver();
+    peer.state.body.insert(1, "XY");
+    assert.deepEqual(setHighlights(e.view, [{ id: "x", range: peer.state.body.rangeAt(1, 2) }]), [{ id: "x", resolved: false }]);
+    assert.equal(e.view.contentDOM.querySelector(".articollab-highlight"), null);
+    deliver();
+    await settle();
+    assert.equal(e.view.contentDOM.querySelector(".articollab-highlight")?.textContent, "XY");
+    e.compose.start();
+    e.compose.type({ changes: { from: 2, insert: "ㄏ" } });
+    assert.equal(e.view.contentDOM.querySelector(".articollab-highlight"), null);
+    await e.compose.end();
+    await settle();
+    assert.equal(e.view.contentDOM.querySelector(".articollab-highlight")?.textContent, "XㄏY", "text composed inside joins it");
+    const view = new EditorView({ doc: "" });
+    t.after(() => { view.destroy(); });
+    assert.throws(() => setHighlights(view, []), /needs the textSync and highlights/);
+    assert.deepEqual(highlightsAt(view.state), []);
   });
 });
 

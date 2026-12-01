@@ -1,4 +1,5 @@
 export { remoteSelections, setRemoteSelections, type RemoteSelectionsOptions } from "./cursors.ts";
+export { highlights, highlightsAt, setHighlights, type HighlightsOptions } from "./highlights.ts";
 export {
   isComposing,
   redo,
@@ -12,6 +13,8 @@ export {
   type CursorSelection,
   type Embed,
   type EmbedAt,
+  type Highlight,
+  type HighlightStatus,
   type LineAttributes,
   type MarkRange,
   type RemoteSelection,
