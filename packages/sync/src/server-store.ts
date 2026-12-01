@@ -33,6 +33,30 @@ export interface ServerStore {
 export interface PersistServerOptions {
   /** Entries appended before the next flush also writes a checkpoint. Default 1000. */
   readonly compactEvery?: number;
+  /**
+   * Bytes of entries, as UTF-8 JSON, appended before the next flush also writes a checkpoint,
+   * whichever of this and `compactEvery` comes first. Default 16 MiB.
+   */
+  readonly compactBytes?: number;
+}
+
+const COMPACT_EVERY = 1000;
+const COMPACT_BYTES = 16 * 1024 * 1024;
+const encoder = new TextEncoder();
+
+/** The size of an entry as UTF-8 JSON, as a file store writes it. */
+function entryBytes(entry: unknown): number {
+  return encoder.encode(JSON.stringify(entry)).length;
+}
+
+/** Checks the compaction options before anything is written. */
+function compactionOptions(
+  options: { readonly compactEvery?: number | undefined; readonly compactBytes?: number | undefined },
+): { compactEvery: number; compactBytes: number } {
+  return {
+    compactEvery: integerOption(options.compactEvery ?? COMPACT_EVERY, "compactEvery", 1),
+    compactBytes: integerOption(options.compactBytes ?? COMPACT_BYTES, "compactBytes", 1),
+  };
 }
 
 /** Saves a server's changes to a store as they happen. */
@@ -57,23 +81,25 @@ export interface OpenServerOptions<S extends SchemaShape>
 
 /**
  * Records `server`'s changes and writes them to `store` on each `flush()`. Every `compactEvery`
- * entries, a flush also replaces the store's checkpoint, so a restore replays few entries. `store`
+ * entries or `compactBytes` bytes of them, a flush also replaces the store's checkpoint, so a
+ * restore replays few entries. `store`
  * must already hold a checkpoint of this server that its later entries follow; `openServer()`
  * ensures this.
  */
 export function persistServer<S extends SchemaShape>(
   server: ServerDocument<S>, store: ServerStore, options: PersistServerOptions = {}
 ): ServerPersistence {
-  return persist(server, store, options, 0);
+  return persist(server, store, options, 0, 0);
 }
 
 function persist<S extends SchemaShape>(
-  server: ServerDocument<S>, store: ServerStore, options: PersistServerOptions, saved: number
+  server: ServerDocument<S>, store: ServerStore, options: PersistServerOptions, saved: number, savedBytes: number
 ): ServerPersistence {
-  const compactEvery = integerOption(options.compactEvery ?? 1000, "compactEvery", 1);
+  const { compactEvery, compactBytes } = compactionOptions(options);
   let pending: ServerLogEntry<S>[] = [];
-  /** Entries in the store after its checkpoint. */
+  /** Entries in the store after its checkpoint, and their size. */
   let appended = saved;
+  let bytes = savedBytes;
   let failed = false;
   let closing: Promise<void> | undefined;
   let failure: unknown;
@@ -88,11 +114,13 @@ function persist<S extends SchemaShape>(
         pending = [];
         await store.append(entries);
         appended += entries.length;
+        for (const entry of entries) bytes += entryBytes(entry);
       }
       // Only while nothing is pending does the checkpoint include exactly the appended entries.
-      if (appended >= compactEvery && pending.length === 0) {
+      if ((appended >= compactEvery || bytes >= compactBytes) && pending.length === 0) {
         const checkpoint: ServerCheckpoint<S> = server.checkpoint();
         appended = 0;
+        bytes = 0;
         await store.compact(checkpoint);
       }
     } catch (error) {
@@ -133,9 +161,9 @@ function persist<S extends SchemaShape>(
 export async function openServer<S extends SchemaShape>(
   schema: DocumentSchema<S>, store: ServerStore, options: OpenServerOptions<S> = {}
 ): Promise<PersistedServer<S>> {
-  const { compactEvery, ...serverOptions } = options;
-  // Check the option before anything is written.
-  integerOption(compactEvery ?? 1000, "compactEvery", 1);
+  const { compactEvery, compactBytes, ...serverOptions } = options;
+  // Check the options before anything is written.
+  const compaction = compactionOptions({ compactEvery, compactBytes });
   const saved = await store.load();
   let server: ServerDocument<S>;
   if (saved === undefined) {
@@ -149,6 +177,8 @@ export async function openServer<S extends SchemaShape>(
     const log = saved.entries as readonly ServerLogEntry<S>[];
     server = createServer(schema, { ...serverOptions, checkpoint, log });
   }
-  const persistence = persist(server, store, { ...(compactEvery === undefined ? {} : { compactEvery }) }, saved?.entries.length ?? 0);
+  // Entries already past either limit are compacted at the first flush.
+  const savedBytes = (saved?.entries ?? []).reduce((total: number, entry) => total + entryBytes(entry), 0);
+  const persistence = persist(server, store, compaction, saved?.entries.length ?? 0, savedBytes);
   return { server, flush: () => persistence.flush(), close: () => persistence.close() };
 }
