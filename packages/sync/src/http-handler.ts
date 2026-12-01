@@ -229,7 +229,7 @@ export function createSyncHandler<S extends SchemaShape>(
     reported = now;
     hooks.activity?.(now);
   }
-  // Writes, their saves and every read of commits run one at a time, so no unsaved commit is served.
+  // Write groups, their saves and every read of commits run one at a time, so no unsaved commit is served.
   let queue: Promise<unknown> = Promise.resolve();
 
   function serialize<T>(work: () => Promise<T> | T): Promise<T> {
@@ -243,6 +243,36 @@ export function createSyncHandler<S extends SchemaShape>(
    */
   function admit(work: () => Promise<Reply> | Reply): Promise<Reply> {
     return closing === undefined ? serialize(work) : Promise.resolve(failure(503, CLOSED));
+  }
+  /** Writes waiting for their group to run. */
+  let writes: { readonly kind: "submit" | "reject"; readonly batch: ClientBatch<DocumentOperation<S>>; readonly resolve: (reply: Reply) => void }[] = [];
+  /**
+   * Applies every write that arrived before this group started, then saves once and pushes: writes
+   * that arrive while a save runs share the next one. Runs in the queue, so reads see only saved commits.
+   */
+  async function applyWrites(): Promise<void> {
+    const group = writes;
+    writes = [];
+    const replies: Reply[] = [];
+    try {
+      /** Writes whose commits the save must store. */
+      const unsaved: number[] = [];
+      for (const { kind, batch } of group) {
+        if (failed) { replies.push(failure(503, STORAGE_FAILED)); continue; }
+        try {
+          const { replayed } = kind === "reject" ? server.reject(batch) : server.receive(batch);
+          if (!replayed) unsaved.push(replies.length);
+          // Acceptance is not an acknowledgement: the writer confirms it through catch-up.
+          replies.push({ status: 204 });
+        } catch { replies.push(failure(409, "Batch could not be applied")); }
+      }
+      if (unsaved.length > 0) {
+        if (await saved()) broadcast(); // Still inside the queue: only saved commits are pushed.
+        else for (const index of unsaved) replies[index] = failure(500, "Checkpoint could not be saved");
+      }
+    } finally {
+      group.forEach(({ resolve }, index) => { resolve(replies[index] ?? failure(500, "Internal server error")); });
+    }
   }
   async function saved(): Promise<boolean> {
     try {
@@ -359,17 +389,11 @@ export function createSyncHandler<S extends SchemaShape>(
       let batch: ClientBatch<DocumentOperation<S>>;
       try { batch = decodeClientBatch(schema, input); } catch { return failure(400, "Invalid batch"); }
       if (!(await allowed(kind, batch.clientId))) return failure(403, "Forbidden");
-      return admit(async () => {
-        if (failed) return failure(503, STORAGE_FAILED);
-        let replayed: boolean;
-        try { ({ replayed } = kind === "reject" ? server.reject(batch) : server.receive(batch)); }
-        catch { return failure(409, "Batch could not be applied"); }
-        if (!replayed) {
-          if (!(await saved())) return failure(500, "Checkpoint could not be saved");
-          broadcast(); // Still inside the queue: only saved commits are pushed.
-        }
-        // Acceptance is not an acknowledgement: the writer confirms it through catch-up.
-        return { status: 204 };
+      if (closing !== undefined) return failure(503, CLOSED);
+      return new Promise<Reply>((resolve) => {
+        writes.push({ kind, batch, resolve });
+        // The first write of a group queues it; the rest join until it starts.
+        if (writes.length === 1) void serialize(applyWrites);
       });
     },
     async catchUp(watermark, allowed) {
