@@ -463,6 +463,131 @@ describe("ProseMirror sync of block embeds", () => {
 });
 
 describe("ProseMirror sync of large documents", () => {
+  it("applies a remote insertion into a long plain paragraph without rereading the Text", (t) => {
+    const { writer, sync } = open();
+    const a = writer(), b = writer();
+    a.doc.state.body.insert(0, "x".repeat(25_000) + "中😀" + "x".repeat(24_998));
+    sync();
+    b.select(end(b.state));
+    const originalSelection = selectionCursors(b.state);
+    let expectedPosition = b.state.selection.from;
+
+    for (const [index, value] of [[25_001, "好"], [25_003, "🚀"]] as const) {
+      b.view.dispatch(b.state.tr.setStoredMarks([marks.strong!.create()]));
+      a.doc.state.body.insert(index, value);
+      a.send();
+
+      const delta = t.mock.method(b.doc.state.body, "toDelta");
+      const blocks = t.mock.method(b.doc.state.body, "blocks");
+      const dispatch = t.mock.method(b.view, "dispatch");
+      try {
+        b.receive();
+        assert.equal(delta.mock.callCount(), 0);
+        assert.equal(blocks.mock.callCount(), 0);
+        assert.equal(dispatch.mock.callCount(), 1);
+        const [transaction] = dispatch.mock.calls[0]!.arguments;
+        const addToHistory: unknown = transaction.getMeta("addToHistory");
+        assert.equal(addToHistory, false);
+        assert.equal(transaction.steps.length, 1);
+      } finally {
+        dispatch.mock.restore();
+        blocks.mock.restore();
+        delta.mock.restore();
+      }
+
+      a.receive();
+      expectedPosition += value.length;
+      assert.equal(b.state.selection.from, expectedPosition);
+      assert.deepEqual(selectionCursors(b.state), originalSelection);
+      assert.equal(b.state.doc.firstChild!.firstChild!.marks.length, 0);
+      assert.equal(b.outbox.length, 0);
+      showsText(b);
+    }
+    assert.match(b.state.doc.textContent, /中好😀🚀/);
+  });
+
+  it("applies a remote plain insertion against the peer's optimistic text", (t) => {
+    const { writer, sync } = open();
+    const a = writer(), b = writer();
+    a.doc.state.body.insert(0, "abcdef");
+    sync();
+    b.select(4);
+    b.type("X");
+    a.doc.state.body.insert(1, "Y");
+    a.send();
+
+    const delta = t.mock.method(b.doc.state.body, "toDelta");
+    const blocks = t.mock.method(b.doc.state.body, "blocks");
+    try {
+      b.receive();
+      assert.equal(delta.mock.callCount(), 0);
+      assert.equal(blocks.mock.callCount(), 0);
+    } finally {
+      blocks.mock.restore();
+      delta.mock.restore();
+    }
+    assert.equal(b.outbox.length, 1);
+    assert.equal(b.doc.checkpoint().pendingBatches.length, 1);
+    assert.equal(b.state.doc.textContent, "aYbcXdef");
+    showsText(b);
+    sync();
+    assert.equal(json(a.state), json(b.state));
+  });
+
+  it("still rebuilds touched paragraphs for boundaries, formatting, embeds and cross-paragraph edits", (t) => {
+    const { writer, sync } = open();
+    const a = writer(), b = writer();
+    const body = a.doc.state.body;
+    body.insert(0, "alpha\nomega");
+    sync();
+    const edits = [
+      () => { body.insert(6, "!"); },
+      () => { body.insert(2, "\n"); },
+      () => { a.doc.transact(() => { body.insert(1, "m"); body.format(1, 1, "bold", true); }); },
+      () => { body.insertEmbed(4, "image", { src: "https://example.com/image.png" }); },
+      () => { a.doc.transact(() => { body.delete(1, 5); body.insert(1, "z"); }); },
+    ];
+    for (const edit of edits) {
+      edit();
+      a.send();
+      const blocks = t.mock.method(b.doc.state.body, "blocks");
+      try {
+        b.receive();
+        assert.ok(blocks.mock.callCount() > 0);
+      } finally {
+        blocks.mock.restore();
+      }
+      a.receive();
+      assert.equal(b.outbox.length, 0);
+      showsText(b);
+    }
+  });
+
+  it("uses the canonical rebuild for isolated surrogates and joined surrogate elements", (t) => {
+    for (const split of [false, true]) {
+      const { writer, sync } = open();
+      const a = writer(), b = writer();
+      const body = a.doc.state.body;
+      if (split) {
+        body.insert(0, "A\ud83d");
+        body.insert(2, "\ude00Z");
+      } else body.insert(0, "A😀Z");
+      sync();
+      body.insert(split ? 3 : 2, split ? "y" : "\ud83d");
+      a.send();
+      const blocks = t.mock.method(b.doc.state.body, "blocks");
+      try {
+        b.receive();
+        assert.ok(blocks.mock.callCount() > 0);
+      } finally {
+        blocks.mock.restore();
+      }
+      a.receive();
+      assert.equal(b.outbox.length, 0);
+      showsText(b);
+    }
+  });
+
   it("reads only the changed part of the Text, for a local keystroke and a remote one", () => {
     const { writer, sync } = open();
     const a = writer(), b = writer();
