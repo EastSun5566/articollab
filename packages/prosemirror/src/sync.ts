@@ -257,6 +257,10 @@ export class TextBinding {
   private show(view: EditorView, target: Node): void {
     const tr = view.state.tr;
     if (!target.eq(tr.doc)) tr.replaceWith(0, tr.doc.content.size, children(target.content));
+    this.dispatchFromText(view, tr);
+  }
+
+  private dispatchFromText(view: EditorView, tr: Transaction): void {
     this.restoreSelection(tr);
     view.dispatch(tr.setMeta(syncKey, "text").setMeta("addToHistory", false));
   }
@@ -424,9 +428,39 @@ export class TextBinding {
     try { this.apply(view, event); } catch (error) { this.fail(error); }
   }
 
-  /** Rebuilds just the top-level nodes an event touched, with one neighbor on each side. */
+  /** A single insertion strictly inside a plain top-level paragraph needs no paragraph reads. */
+  private plainInsertion(state: EditorState, event: TextChangeEvent): Transaction | undefined {
+    if (event.changes.length !== 1 || event.formats !== undefined || event.blocks !== undefined || event.embeds !== undefined) return undefined;
+    const change = event.changes[0]!;
+    if (change.deleteCount !== 0 || change.insert.length === 0 || event.afterLength - event.beforeLength !== change.insert.length) return undefined;
+    // The Unicode flag matches lone surrogates but not complete surrogate pairs.
+    const special = /[\r\n\uD800-\uDFFF\uFFFC]/u;
+    if (change.insert.some((element) => special.test(element))) return undefined;
+
+    const position = this.shape.positionAt(state.doc, change.index);
+    const at = state.doc.resolve(position);
+    if (at.depth !== 1 || at.parent.type.name !== this.shape.mapping.paragraph ||
+      at.parentOffset === 0 || at.parentOffset === at.parent.content.size || at.parent.childCount !== 1) return undefined;
+    const child = at.parent.firstChild!;
+    if (child.text === undefined || child.marks.length !== 0 || special.test(child.text)) return undefined;
+
+    // Explicitly insert unmarked text even if the peer has stored marks for their next edit.
+    return state.tr.replaceWith(position, position, state.schema.text(change.insert.join("")));
+  }
+
+  /** Applies the event directly when possible, or rebuilds the touched top-level nodes and neighbors. */
   private apply(view: EditorView, event: TextChangeEvent): void {
     const doc = view.state.doc;
+    // Adjacent surrogate halves can be two Text elements but one code point in the editor.
+    if (this.shape.layout(doc).length !== event.beforeLength) {
+      this.show(view, this.shape.doc(textLines(this.text)));
+      return;
+    }
+    const insertion = this.plainInsertion(view.state, event);
+    if (insertion !== undefined) {
+      this.dispatchFromText(view, insertion);
+      return;
+    }
     const delta = event.afterLength - event.beforeLength;
     let start = Infinity, endPre = -Infinity, endPost = -Infinity;
     for (const { index, deleteCount } of event.changes) {
@@ -448,8 +482,7 @@ export class TextBinding {
     const layout = this.shape.layout(doc);
     const fromPos = layout.positions[from]!, toPos = to < doc.childCount ? layout.positions[to]! : doc.content.size;
     const tr = view.state.tr.replaceWith(fromPos, toPos, this.shape.nodes(lines.length === 0 ? [{ runs: [], attributes: {} }] : lines));
-    this.restoreSelection(tr);
-    view.dispatch(tr.setMeta(syncKey, "text").setMeta("addToHistory", false));
+    this.dispatchFromText(view, tr);
   }
 
   // Input method compositions.
