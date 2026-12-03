@@ -4,6 +4,7 @@ import { once } from "node:events";
 import * as fs from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate as settle } from "node:timers/promises";
 import { describe, it, type TestContext } from "node:test";
 
 import { CheckpointLockedError } from "@articollab/sync";
@@ -178,14 +179,103 @@ describe("file store locks across processes", () => {
     }
   });
 
+  it("keeps the live holder renewed while an opener is stalled under the guard", async (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
+    const path = join(await directory(t), "lock");
+    let pulse = Promise.withResolvers<void>();
+    const observed = { ...fs,
+      async open(...args: Parameters<typeof fs.open>) {
+        const file = await fs.open(...args);
+        if (args[1] === "r+") {
+          const close = file.close.bind(file);
+          t.mock.method(file, "close", async () => { await close(); pulse.resolve(); });
+        }
+        return file;
+      },
+    };
+    t.mock.method(observed, "mkdir", async (target: Parameters<typeof fs.mkdir>[0]) => {
+      try { await fs.mkdir(target); }
+      catch (error) {
+        // Before the fix, a skipped heartbeat signals here instead of closing a file.
+        pulse.resolve();
+        throw error;
+      }
+    });
+    const holder = await acquireFileLock(path, fast, observed);
+    const now = new Date();
+    await fs.utimes(path, now, now);
+    const reading = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    const paused = { ...fs };
+    t.mock.method(paused, "stat", async (target: Parameters<typeof fs.stat>[0]) => {
+      reading.resolve();
+      await resume.promise;
+      return fs.stat(target);
+    });
+    const opening = acquireFileLock(path, fast, paused).then((lock) => ({ lock }), (error: unknown) => ({ error }));
+    try {
+      await reading.promise;
+      for (let i = 0; i <= fast.stale / fast.heartbeat; i++) {
+        pulse = Promise.withResolvers<void>();
+        t.mock.timers.tick(fast.heartbeat);
+        await pulse.promise;
+        await settle();
+      }
+      resume.resolve();
+      const result = await opening;
+      assert.ok("error" in result && result.error instanceof CheckpointLockedError);
+      await holder.check();
+    } finally {
+      resume.resolve();
+      const result = await opening;
+      if ("lock" in result) await result.lock.release();
+      await holder.release();
+    }
+  });
+
+  it("keeps a prior lock that renewed while its replacement was being prepared", async (t) => {
+    const dir = await directory(t), path = join(dir, "lock");
+    await plant(path, { host: "elsewhere", pid: 1, token: "old" }, 1000);
+    const prior = await fs.readFile(path, "utf8");
+    const staging = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    const paused = { ...fs, async open(...args: Parameters<typeof fs.open>) {
+      if (args[1] === "wx") {
+        staging.resolve();
+        await resume.promise;
+      }
+      return fs.open(...args);
+    } };
+    const opening = acquireFileLock(path, fast, paused).then((lock) => ({ lock }), (error: unknown) => ({ error }));
+    try {
+      await staging.promise;
+      const now = new Date();
+      await fs.utimes(path, now, now);
+      resume.resolve();
+      const result = await opening;
+      assert.ok("error" in result && result.error instanceof CheckpointLockedError);
+      assert.equal(await fs.readFile(path, "utf8"), prior);
+      assert.deepEqual(await fs.readdir(dir), ["lock"]);
+    } finally {
+      resume.resolve();
+      const result = await opening;
+      if ("lock" in result) await result.lock.release();
+    }
+  });
+
   it("waits for an in-flight refresh before removing the lock", async (t) => {
     t.mock.timers.enable({ apis: ["setInterval"] });
     const dir = await directory(t), path = join(dir, "lock");
     const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
-    const paused = { ...fs, async utimes(...args: Parameters<typeof fs.utimes>) {
-      entered.resolve();
-      await resume.promise;
-      await fs.utimes(...args);
+    const paused = { ...fs, async open(...args: Parameters<typeof fs.open>) {
+      const file = await fs.open(...args);
+      if (args[1] === "r+") {
+        const renew = file.utimes.bind(file);
+        t.mock.method(file, "utimes", async (...times: Parameters<typeof file.utimes>) => {
+          entered.resolve();
+          await resume.promise;
+          await renew(...times);
+        });
+      }
+      return file;
     } };
     const lock = await acquireFileLock(path, fast, paused);
     t.mock.timers.tick(fast.heartbeat);
@@ -195,6 +285,18 @@ describe("file store locks across processes", () => {
       assert.equal(lock.release(), closing);
       await lock.check();
       await assert.rejects(acquireFileLock(path, fast), CheckpointLockedError);
+      await fs.utimes(path, 1, 1);
+      const next = await acquireFileLock(path, { ...fast, heartbeat: 60_000 });
+      try {
+        // A late heartbeat from the first holder must leave the replacement's timestamp alone.
+        const marked = new Date(Date.now() - 60_000);
+        await fs.utimes(path, marked, marked);
+        const stamp = (await fs.stat(path)).mtimeMs;
+        resume.resolve();
+        await closing;
+        assert.equal((await fs.stat(path)).mtimeMs, stamp);
+        await next.check();
+      } finally { await next.release(); }
     } finally {
       resume.resolve();
       await closing;

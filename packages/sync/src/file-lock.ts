@@ -98,14 +98,16 @@ function readLock(path: string, files: typeof fs): Promise<string | undefined> {
 /** Publishes the complete new holder in one rename while the guard is held. */
 async function take(path: string, content: string, timings: FileLockTimings, files: typeof fs): Promise<void> {
   const text = await readLock(path, files);
-  if (text !== undefined) {
+  const assertAbandoned = async () => {
+    if (text === undefined) return;
     const holder = parse(text);
     if (!abandoned(holder, (await files.stat(path)).mtimeMs, timings)) {
       const who = holder === undefined ? "another process" : `process ${String(holder.pid)} on ${holder.host}`;
       throw new CheckpointLockedError(`Store is in use by ${who}: ${path}. ` +
         `It is taken over once that process stops on this machine, or ${String(timings.stale / 1000)} seconds after its last refresh.`);
     }
-  }
+  };
+  await assertAbandoned();
   // A previous store can still be cleaning up checkpoint .tmp files during takeover.
   const temporary = `${path}.${randomUUID()}.lock-update`;
   const file = await files.open(temporary, "wx");
@@ -116,6 +118,8 @@ async function take(path: string, content: string, timings: FileLockTimings, fil
       throw error;
     }
     await file.close();
+    // The holder can renew while we prepare the replacement, even with the guard held.
+    await assertAbandoned();
     await files.rename(temporary, path);
   } catch (error) {
     await files.rm(temporary, { force: true }).catch(() => {});
@@ -151,12 +155,16 @@ export async function acquireFileLock(path: string, timings: FileLockTimings = T
   const lose = () => { lost = true; clearInterval(timer); };
   const refresh = async () => {
     try {
-      if (!await tryGuard(guard, files)) return;
-      await guarded(guard, files, async () => {
-        if (!await ownsLock()) { lose(); return; }
+      // Renew the file whose token we read. A concurrent rename can publish a new holder
+      // but cannot redirect this handle to that holder's file.
+      const file = await files.open(path, "r+");
+      try {
+        if (parse(await file.readFile("utf8"))?.token !== token) { lose(); return; }
         const now = new Date();
-        await files.utimes(path, now, now);
-      });
+        await file.utimes(now, now);
+      } finally {
+        await file.close();
+      }
     } catch (error) {
       // A disappearing directory also ends refreshes. Other I/O errors can be transient.
       if (code(error) === "ENOENT") lose();
