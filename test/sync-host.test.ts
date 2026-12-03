@@ -229,6 +229,142 @@ describe("createSyncHost", () => {
     assert.equal(host.close(), host.close());
   });
 
+  it("refuses requests still waiting for authorization when the host closes", async (t) => {
+    const authorization = Promise.withResolvers<boolean>();
+    const socketClosed = Promise.withResolvers<number | undefined>();
+    const opened: string[] = [];
+    const { host, get } = setup(t, {
+      authorizeDocument: () => authorization.promise,
+      async open(id) { opened.push(id); return undefined; },
+    });
+    const response = get("http/commits?since=0");
+    host.accept({ send() {}, close(code) { socketClosed.resolve(code); } }, new Request(base + "ws/socket"));
+    const holder = host.holderOf(new Request(base + "forward/socket"));
+
+    await host.close();
+    authorization.resolve(true);
+    const reply = await response;
+    assert.equal(reply.status, 503);
+    assert.deepEqual(await reply.json(), { error: "The host is closing" });
+    assert.equal(await socketClosed.promise, 1001);
+    assert.equal(await holder, undefined);
+    assert.deepEqual(opened, []);
+  });
+
+  it("does not open or reopen a document after waiting for capacity during shutdown", async (t) => {
+    const releasing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const stores = storage();
+    const store = stores.store("a");
+    const closeStore = store.close.bind(store);
+    const close = t.mock.method(store, "close", async () => {
+      releasing.resolve();
+      await release.promise;
+      await closeStore();
+    });
+    const opened: string[] = [];
+    const { host, get } = setup(t, { maxDocuments: 1, async open(id) {
+      opened.push(id);
+      return opened.length === 1 ? openServer(Board, store) : undefined;
+    } });
+    const snapshot = await host.use("a", (server) => server.snapshot());
+    const next = get("b/commits?since=0");
+    await releasing.promise;
+    const wouldRun = t.mock.fn(() => {});
+    const same = host.use("a", wouldRun);
+    const restore = host.restore("a", snapshot);
+    const refused = Promise.allSettled([same, restore]);
+
+    const shutdown = host.close();
+    release.resolve();
+    await shutdown;
+    await refused;
+    await assert.rejects(same, /The host is closing/);
+    await assert.rejects(restore, /The host is closing/);
+    const reply = await next;
+    assert.equal(reply.status, 503);
+    assert.deepEqual(await reply.json(), { error: "The host is closing" });
+    assert.equal(wouldRun.mock.callCount(), 0);
+    assert.equal(close.mock.callCount(), 1);
+    assert.deepEqual(opened, ["a"]);
+    assert.equal(stores.locked.size, 0);
+    assert.deepEqual(host.documents, []);
+  });
+
+  it("waits for a document still opening and releases its store once", async (t) => {
+    const opening = Promise.withResolvers<void>(), opened = Promise.withResolvers<void>();
+    const releasing = Promise.withResolvers<void>(), released = Promise.withResolvers<void>();
+    const stores = storage();
+    const store = stores.store("doc");
+    const closeStore = store.close.bind(store);
+    const close = t.mock.method(store, "close", async () => {
+      releasing.resolve();
+      await released.promise;
+      await closeStore();
+    });
+    let opens = 0;
+    let closingFromOpen: Promise<void> | undefined;
+    const { host, get } = setup(t, { async open() {
+      if (++opens > 1) return undefined;
+      closingFromOpen = host.close();
+      opening.resolve();
+      await opened.promise;
+      return openServer(Board, store);
+    } });
+    const response = get("doc/commits?since=0");
+    await opening.promise;
+    const shutdown = host.close();
+    let stopped = false;
+    void shutdown.then(() => { stopped = true; });
+    opened.resolve();
+    await releasing.promise;
+    const stoppedBeforeRelease = stopped;
+    released.resolve();
+    await shutdown;
+    assert.equal(stoppedBeforeRelease, false);
+    assert.equal(closingFromOpen, shutdown);
+    assert.equal(host.close(), shutdown);
+    assert.equal((await response).status, 503);
+    assert.equal(opens, 1);
+    assert.equal(close.mock.callCount(), 1);
+    assert.equal(stores.locked.size, 0);
+    assert.deepEqual(host.documents, []);
+  });
+
+  it("shares the shutdown result with socket close callbacks and waits for running work", async (t) => {
+    const authorized = Promise.withResolvers<void>();
+    const working = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+    const { host, get, stores } = setup(t, { authorizeDocument(request) {
+      if (request.url.endsWith("/socket")) authorized.resolve();
+      return true;
+    } });
+    assert.equal((await get("doc/commits?since=0")).status, 200);
+    const closed = Promise.withResolvers<number | undefined>();
+    let reentrantClose: Promise<void> | undefined;
+    host.accept({ send() {}, close(code) {
+      reentrantClose = host.close();
+      closed.resolve(code);
+    } }, new Request(base + "doc/socket"));
+    await authorized.promise;
+    const work = host.use("doc", async () => {
+      working.resolve();
+      await finish.promise;
+      return "finished";
+    });
+    await working.promise;
+
+    const shutdown = host.close();
+    const code = await closed.promise;
+    const lockedDuringWork = stores.locked.has("doc");
+    finish.resolve();
+    assert.equal(await work, "finished");
+    await shutdown;
+    assert.equal(code, 1001);
+    assert.equal(lockedDuringWork, true);
+    assert.equal(reentrantClose, shutdown);
+    assert.equal(stores.locked.size, 0);
+  });
+
   it("restores a document to a snapshot as a new commit, saved and then pushed", async (t) => {
     const { host, stores, get, write, items } = setup(t, { known: ["doc", "other"] });
     await write("doc", "first");
