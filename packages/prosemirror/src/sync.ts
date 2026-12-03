@@ -23,6 +23,8 @@ interface SyncedText {
   format(index: number, count: number, key: string, value: JsonValue | null): void;
   formatBlocks(index: number, count: number, key: string, value: JsonValue | null): void;
   toDelta(index?: number, count?: number): readonly { readonly insert: string | Attributes; readonly attributes?: Attributes }[];
+  attributesAt(index: number): Attributes;
+  blockAt(index: number): Attributes;
   blocks(index?: number, count?: number): readonly { readonly index: number; readonly length: number; readonly attributes: Attributes }[];
   cursorAt(index: number, bind?: "left" | "right"): Cursor;
   cursorIndex(cursor: Cursor): number | undefined;
@@ -53,6 +55,8 @@ export interface TextSyncOptions {
 export type TextPath<S extends SchemaShape> = { [K in keyof S & string]: S[K] extends TextSchema ? K : never }[keyof S & string];
 
 const syncKey = new PluginKey<SyncState>("articollab-text-sync");
+// The Unicode flag matches lone surrogates but not complete surrogate pairs.
+const nonPlainText = /[\r\n\uD800-\uDFFF\uFFFC]/u;
 
 /** The plugin's state: its binding, and whether the latest transaction came from the Text. */
 interface SyncState {
@@ -292,8 +296,22 @@ export class TextBinding {
    * Writes `after` over the Text's `before` lines at element `offset`, in the current transaction.
    * Returns whether the Text's lines there hold an embed.
    */
-  private writeLines(offset: number, before: readonly Line[], after: readonly Line[], caret?: number): boolean {
-    const change = splice(codePoints(before), codePoints(after), caret === undefined ? undefined : caret - offset);
+  private writeLines(offset: number, before: readonly Line[], after: readonly Line[], caret: number | undefined, plain: boolean): boolean {
+    const beforePoints = codePoints(before);
+    const change = splice(beforePoints, codePoints(after), caret === undefined ? undefined : caret - offset);
+    if (plain && change.count === 0 && change.insert.length > 0 &&
+      change.index > 0 && change.index < beforePoints.length && beforePoints.length === this.text.length) {
+      // A mapped attribute can be hidden in a plain paragraph, such as an indent outside a list.
+      const block = this.text.blockAt(0), line = after[0]!;
+      if (this.shape.keys().blocks.every((key) => this.shape.sameAttribute(key, line.attributes[key], block[key]))) {
+        this.text.insert(change.index, change.insert.join(""));
+        // Hidden marks can expand from tombstones into the new text. Existing elements keep their marks.
+        const wantedMarks = change.insert.map(() => line.runs[0]!.marks);
+        const actualMarks = change.insert.map((_, index) => this.text.attributesAt(change.index + index));
+        this.formatRuns(wantedMarks, actualMarks, change.index);
+        return false;
+      }
+    }
     const wanted = embedsOf(after);
     if (change.count > 0) this.text.delete(offset + change.index, change.count);
     if (wanted.size === 0) {
@@ -354,6 +372,17 @@ export class TextBinding {
    * not code.
    */
   write(before: Node, after: Node, head?: number): { from: number; to: number; nodes: Node[] } | undefined {
+    return this.writeChange(before, after, head, false);
+  }
+
+  private plainParagraph(doc: Node): boolean {
+    const paragraph = doc.firstChild;
+    if (doc.childCount !== 1 || paragraph?.type.name !== this.shape.mapping.paragraph || paragraph.childCount !== 1) return false;
+    const child = paragraph.firstChild!;
+    return child.text !== undefined && child.marks.length === 0 && !nonPlainText.test(child.text);
+  }
+
+  private writeChange(before: Node, after: Node, head: number | undefined, allowPlainInsertion: boolean): ReturnType<TextBinding["write"]> {
     const window = changedWindow(before, after);
     if (window === undefined) return undefined;
     let oldLines = this.windowLines(before, window.from, window.toA);
@@ -368,9 +397,10 @@ export class TextBinding {
       from = 0; to = after.childCount;
     }
     const caret = head === undefined ? undefined : this.shape.elementAt(after, head);
+    const plain = allowPlainInsertion && this.plainParagraph(before) && this.plainParagraph(after) && before.firstChild!.sameMarkup(after.firstChild!);
     let embeds = false;
     this.writing = true;
-    try { this.doc.transact(() => { embeds = this.writeLines(offset, oldLines, newLines, caret); }); }
+    try { this.doc.transact(() => { embeds = this.writeLines(offset, oldLines, newLines, caret, plain); }); }
     finally { this.writing = false; }
     // Only a Text with embeds can show otherwise than the editor's own lines.
     if (!embeds) return undefined;
@@ -406,7 +436,7 @@ export class TextBinding {
     if (syncKey.getState(state)?.fromText === true) return;
     if (previous.doc !== state.doc) {
       let shown: ReturnType<TextBinding["write"]>;
-      try { shown = this.write(previous.doc, state.doc, state.selection.head); } catch (error) { this.fail(error); }
+      try { shown = this.writeChange(previous.doc, state.doc, state.selection.head, true); } catch (error) { this.fail(error); }
       if (shown !== undefined) {
         // The lines stay the same, so the selection keeps its elements.
         this.selection = this.cursorsOf(state);
@@ -433,16 +463,14 @@ export class TextBinding {
     if (event.changes.length !== 1 || event.formats !== undefined || event.blocks !== undefined || event.embeds !== undefined) return undefined;
     const change = event.changes[0]!;
     if (change.deleteCount !== 0 || change.insert.length === 0 || event.afterLength - event.beforeLength !== change.insert.length) return undefined;
-    // The Unicode flag matches lone surrogates but not complete surrogate pairs.
-    const special = /[\r\n\uD800-\uDFFF\uFFFC]/u;
-    if (change.insert.some((element) => special.test(element))) return undefined;
+    if (change.insert.some((element) => nonPlainText.test(element))) return undefined;
 
     const position = this.shape.positionAt(state.doc, change.index);
     const at = state.doc.resolve(position);
     if (at.depth !== 1 || at.parent.type.name !== this.shape.mapping.paragraph ||
       at.parentOffset === 0 || at.parentOffset === at.parent.content.size || at.parent.childCount !== 1) return undefined;
     const child = at.parent.firstChild!;
-    if (child.text === undefined || child.marks.length !== 0 || special.test(child.text)) return undefined;
+    if (child.text === undefined || child.marks.length !== 0 || nonPlainText.test(child.text)) return undefined;
 
     // Explicitly insert unmarked text even if the peer has stored marks for their next edit.
     return state.tr.replaceWith(position, position, state.schema.text(change.insert.join("")));

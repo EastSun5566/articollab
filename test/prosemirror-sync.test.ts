@@ -5,7 +5,7 @@ import { keymap } from "prosemirror-keymap";
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirror-schema-list";
 import { EditorState, NodeSelection } from "prosemirror-state";
 
-import { createClient, createUndoManager } from "@articollab/core";
+import { createClient, createUndoManager, defineDocument, text } from "@articollab/core";
 import {
   basicMapping, highlightsAt, isComposing, redo, resolveSelection, selectionCursors, setHighlights, setRemoteSelections, textSync, textToDoc,
   undo,
@@ -13,12 +13,13 @@ import {
 import { editorSchema, end, imageMapping, json, network, Note, ruleMapping } from "./prosemirror-helpers.ts";
 
 const nodes = editorSchema.nodes, marks = editorSchema.marks;
+type Writer = ReturnType<ReturnType<typeof network>["writer"]>;
 const networks: ReturnType<typeof network>[] = [];
 const open = () => { const made = network(); networks.push(made); return made; };
 after(() => { for (const each of networks) each.destroy(); });
 
 /** The editor shows exactly the standard shape of the writer's Text. */
-function showsText(w: ReturnType<ReturnType<typeof network>["writer"]>) {
+function showsText(w: Writer) {
   assert.equal(json(w.state), JSON.stringify(textToDoc(w.doc.state.body, editorSchema).toJSON()));
 }
 const plain = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
@@ -463,6 +464,162 @@ describe("ProseMirror sync of block embeds", () => {
 });
 
 describe("ProseMirror sync of large documents", () => {
+  it("writes a long plain paragraph insertion without rereading the Text", (t) => {
+    const { writer, sync } = open();
+    let history: ReturnType<typeof createUndoManager> | undefined;
+    const a = writer((doc) => ({ history: history = createUndoManager(doc, { captureTimeout: 0 }) }));
+    const b = writer();
+    const body = a.doc.state.body;
+    const initial = "x".repeat(25_000) + "😀中" + "x".repeat(24_998);
+    body.insert(0, initial);
+    sync();
+    assert.ok(history);
+
+    for (const [index, position, value] of [[23_000, 23_001, "x"], [25_002, 25_004, "好🚀"]] as const) {
+      const before = body.cursorAt(index).anchor;
+      a.select(position);
+      const delta = t.mock.method(body, "toDelta");
+      const blocks = t.mock.method(body, "blocks");
+      try {
+        a.type(value);
+        assert.equal(delta.mock.callCount(), 0);
+        assert.equal(blocks.mock.callCount(), 0);
+      } finally {
+        blocks.mock.restore();
+        delta.mock.restore();
+      }
+      assert.equal(a.outbox.length, 1);
+      assert.deepEqual(a.outbox[0]!.operations.map((op) => op.type), ["text/insert"]);
+      const operation = a.outbox[0]!.operations[0]!;
+      assert.ok(operation.type === "text/insert");
+      assert.deepEqual(operation.before, before);
+      assert.equal(operation.value, value);
+      const cursor = selectionCursors(a.state);
+      assert.ok(cursor);
+      assert.equal(a.state.selection.from, position + value.length);
+      assert.equal(body.cursorIndex(cursor.from), index + (value === "x" ? 1 : 2));
+      showsText(a);
+      sync();
+      assert.equal(json(a.state), json(b.state));
+      assert.equal(b.outbox.length, 0);
+      assert.deepEqual(selectionCursors(a.state), cursor);
+    }
+
+    assert.equal(a.run(undo(history)), true);
+    sync();
+    assert.equal(body.toString(), "x" + initial);
+    assert.equal(json(a.state), json(b.state));
+    assert.equal(a.run(redo(history)), true);
+    sync();
+    assert.match(body.toString(), /😀好🚀中/);
+    assert.equal(json(a.state), json(b.state));
+    showsText(b);
+  });
+
+  it("inserts against pending text and still refuses edits when the writer cannot edit", (t) => {
+    const { writer, sync } = open();
+    let allowed = true;
+    const a = writer({ canEdit: () => allowed }), b = writer();
+    const body = a.doc.state.body;
+    body.insert(0, "ABC");
+    sync();
+    a.select(2);
+    a.type("x");
+    a.select(3);
+    allowed = false;
+    a.type("y");
+    assert.equal(a.state.doc.textContent, "AxBC");
+    assert.equal(a.outbox.length, 1);
+
+    allowed = true;
+    const delta = t.mock.method(body, "toDelta");
+    const blocks = t.mock.method(body, "blocks");
+    try {
+      a.type("y");
+      assert.equal(delta.mock.callCount(), 0);
+      assert.equal(blocks.mock.callCount(), 0);
+    } finally {
+      blocks.mock.restore();
+      delta.mock.restore();
+    }
+    assert.deepEqual(a.outbox[1]!.operations.map((op) => op.type), ["text/insert"]);
+    assert.equal(a.doc.checkpoint().pendingBatches.length, 2);
+    assert.equal(body.toString(), "AxyBC");
+    sync();
+    assert.equal(json(a.state), json(b.state));
+  });
+
+  it("clears a mark inherited from a deleted element without reading the rest of the paragraph", (t) => {
+    const schema = defineDocument({ body: text({ marks: { bold: { expand: "both" } }, blocks: {} }) });
+    const batches: string[][] = [];
+    const doc = createClient(schema, { clientId: "a", onBatch: (batch) => batches.push(batch.operations.map((op) => op.type)) });
+    const body = doc.state.body;
+    body.insert(0, "AXB");
+    body.format(1, 1, "bold", true);
+    body.delete(1);
+    const { EditorView } = open();
+    const view = new EditorView(document.createElement("div"), {
+      state: EditorState.create({ schema: editorSchema, plugins: [textSync(doc, "body")] }),
+    });
+    try {
+      const attributes = t.mock.method(body, "attributesAt");
+      const delta = t.mock.method(body, "toDelta");
+      const blocks = t.mock.method(body, "blocks");
+      try {
+        view.dispatch(view.state.tr.insertText("y", 2));
+        assert.equal(delta.mock.callCount(), 0);
+        assert.equal(blocks.mock.callCount(), 0);
+        assert.deepEqual(attributes.mock.calls.map(({ arguments: args }) => args), [[1]]);
+      } finally {
+        blocks.mock.restore();
+        delta.mock.restore();
+        attributes.mock.restore();
+      }
+      assert.deepEqual(batches.at(-1), ["text/insert", "text/mark"]);
+      assert.deepEqual(body.toDelta(), [{ insert: "AyB" }]);
+      assert.equal(json(view.state), JSON.stringify(textToDoc(body, editorSchema).toJSON()));
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("keeps the local paragraph update for hidden block attributes and non-plain edits", (t) => {
+    const cases = [
+      { initial: "abc", seedBlock: true, edit: (a: Writer) => a.type("X") },
+      { initial: "abc", edit: (a: Writer) => a.run(toggleMark(marks.strong!)) && a.type("X") },
+      { initial: "abc", edit: (a: Writer) => a.view.dispatch(a.state.tr.insertText("X", 1)) },
+      { initial: "abc", edit: (a: Writer) => a.view.dispatch(a.state.tr.insertText("X", 2, 3)) },
+      { initial: "abc", edit: (a: Writer) => a.type("\nX") },
+      { initial: "abc", edit: (a: Writer) => a.type("\ud83d") },
+      { initial: "abc\ndef", edit: (a: Writer) => a.view.dispatch(a.state.tr.insertText("X", 2, 6)) },
+    ];
+    for (const { initial, seedBlock, edit } of cases) {
+      const { writer, sync } = open();
+      const a = writer(), b = writer();
+      const body = a.doc.state.body;
+      body.insert(0, initial);
+      if (seedBlock) body.formatBlocks(0, 0, "indent", 2);
+      sync();
+      assert.equal(a.state.doc.firstChild?.type.name, "paragraph");
+      a.select(2);
+      const blocks = t.mock.method(body, "blocks");
+      try {
+        edit(a);
+        assert.ok(blocks.mock.callCount() > 0);
+      } finally {
+        blocks.mock.restore();
+      }
+      assert.equal(a.outbox.length, 1);
+      if (seedBlock) {
+        assert.deepEqual(a.outbox[0]!.operations.map((op) => op.type), ["text/insert", "text/block"]);
+        assert.deepEqual(body.blockAt(0), {});
+      }
+      sync();
+      assert.equal(json(a.state), json(b.state));
+      showsText(a);
+    }
+  });
+
   it("applies a remote insertion into a long plain paragraph without rereading the Text", (t) => {
     const { writer, sync } = open();
     const a = writer(), b = writer();
