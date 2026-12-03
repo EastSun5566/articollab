@@ -11,7 +11,7 @@ New operation types are different: a runtime that does not know an operation rej
 
 Keep the original checkpoints until you no longer need to roll back. Once saved data contains a new operation, rolling back means restoring those backups, not just installing the old package.
 
-## Upgrading from 0.13 to the next release
+## Upgrading from 0.13 to 0.14
 
 No operation or snapshot format changes; 0.13 readers can share documents with it.
 

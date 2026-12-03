@@ -79,7 +79,7 @@ export const handleSync = createSyncHandler(Board, persisted.server, {
 
 `openServer` restores the server from the store: its latest checkpoint, then every change saved after it. An empty store starts a new server. It takes the same options as `createServer`, such as `resolve` and `maxHistory`, except `checkpoint`. With `persist`, the handler saves at the same points as with `saveCheckpoint`: before it answers a write and before it pushes a commit. A failed save also answers 503 until you open the server again from the store.
 
-In the next release, writes that arrive while a save is running share the next save: the handler applies them all, saves once, then answers each. Many writers sending at once then wait for a few disk flushes instead of one each.
+In 0.14, writes that arrive while a save is running share the next save: the handler applies them all, saves once, then answers each. Many writers sending at once then wait for a few disk flushes instead of one each.
 
 For Postgres, pass a pool:
 
@@ -93,9 +93,9 @@ const persisted = await openServer(Board, await openPostgresServerStore({ pool, 
 
 The store creates the tables `articollab_checkpoints`, `articollab_entries` and `articollab_leases` when they are missing; `table` changes that prefix. Any client with a `query(text, values)` method that returns `{ rows }`, such as [PGlite](https://pglite.dev), works.
 
-Only one server may write a document. Opening a second store for it throws `CheckpointLockedError`: from any host for Postgres. For files, before the next release, only within the process.
+Only one server may write a document. Opening a second store for it throws `CheckpointLockedError`: from any host for Postgres. With 0.14 file stores, this also applies across processes.
 
-In the next release, a file store also takes a lock file, `lock` in its directory, so a second process is refused as well. The holder refreshes it every 10 seconds and removes it on close. If a process stops without closing its store, another takes the lock over:
+A 0.14 server file store keeps its lock in a file named `lock` inside the store directory. The holder refreshes it every 10 seconds and removes it on close. If a process stops without closing its store, another takes the lock over:
 
 - **On the same machine**, as soon as that process has exited.
 - **Elsewhere**, such as a container replaced by a new one, once the lock goes 30 seconds without a refresh.
@@ -161,7 +161,7 @@ With Postgres, give every document's store the same [pool](#persist-the-server).
 
 ## Run several servers
 
-In the next release, several hosts can share the documents of one database. With Postgres stores on a [pool](#persist-the-server), one host at a time holds each document's lease and serves it. Send each document's requests to that host.
+In 0.14, several hosts can share the documents of one database. With Postgres stores on a [pool](#persist-the-server), one host at a time holds each document's lease and serves it. Send each document's requests to that host.
 
 ### Route by document
 
@@ -232,7 +232,7 @@ The [several servers example](https://github.com/EastSun5566/articollab/blob/mai
 
 ## Versions and restore
 
-A version is a snapshot of the document: save what `server.snapshot()` returns, as JSON, wherever your application keeps its data. In the next release, `handler.restore(snapshot)` brings the document back to it:
+A version is a snapshot of the document: save what `server.snapshot()` returns, as JSON, wherever your application keeps its data. In 0.14, `handler.restore(snapshot)` brings the document back to it:
 
 ```ts
 // Save a version, for example when a user names one.
@@ -343,7 +343,7 @@ const sync = await connectSync(Board, { transport, store: await openFileStore("w
 
 The default file lock uses [`navigator.locks`](https://nodejs.org/download/release/latest-v24.x/docs/api/globals.html#navigatorlocks), which is available from Node.js 24.5. On an earlier Node.js 24 release, pass a lock manager in `openFileStore(path, { locks })`.
 
-Before the next release, give each process its own checkpoint file; in the next release, the store takes the lock file `<path>.lock` as server file stores do, so a second process is refused. If the stored checkpoint cannot be decoded, `connectSync` rejects. Inspect the data before clearing it.
+With 0.14, the store takes a lock file at `<path>.lock` and refuses a second process. If you use 0.13 or earlier, give each process its own checkpoint file. If the stored checkpoint cannot be decoded, `connectSync` rejects. Inspect the data before clearing it.
 
 For application-managed storage, pass a checkpoint decoded with `decodeClientCheckpoint` and a `save` callback instead. Local edits queue a save even when a network request is pending.
 
@@ -440,7 +440,7 @@ Presence lives only in the handler's memory: it is not saved, not part of checkp
 
 If you choose to discard blocked work, call `rejectPending()`. It cancels batches pending when you call it and catches up first to confirm any edits the server already accepted. Each cancelled batch is reported by the document's [`transform`](server-wire.md#accept-transform-or-reject) event, so ignore those events while your own call runs.
 
-When the server's history no longer reaches a writer, for example after a long time offline, the next release resumes it.
+When the server's history no longer reaches a writer, for example after a long time offline, 0.14 resumes it by default.
 
 1. It asks the handler for the current snapshot and how far the server got with this writer's session.
 2. It [rebases](recovery.md#coming-back-after-a-long-time-offline) the document onto that snapshot.

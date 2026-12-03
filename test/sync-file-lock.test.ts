@@ -151,6 +151,33 @@ describe("file store locks across processes", () => {
     await reopened.release();
   });
 
+  it("starts the lease when the lock is published even if the staged file aged out", async (t) => {
+    const path = join(await directory(t), "lock");
+    const timings = { heartbeat: 60_000, stale: 30_000 };
+    const delayed = { ...fs, async rename(...args: Parameters<typeof fs.rename>) {
+      // The staging and rename may take longer than the lease.
+      await fs.utimes(args[0], 1, 1);
+      await fs.rename(...args);
+    } };
+    const holder = await acquireFileLock(path, timings, delayed);
+    try {
+      const contender = await acquireFileLock(path, timings).then((lock) => ({ lock }), (error: unknown) => ({ error }));
+      if ("lock" in contender) await contender.lock.release();
+      assert.ok("error" in contender && contender.error instanceof CheckpointLockedError);
+      await holder.check();
+    } finally { await holder.release(); }
+  });
+
+  it("removes the new lock if setting its initial timestamp fails", async (t) => {
+    const dir = await directory(t), path = join(dir, "lock");
+    const failed = new Error("initial timestamp failed");
+    const broken = { ...fs, utimes() { return Promise.reject(failed); } };
+    await assert.rejects(acquireFileLock(path, fast, broken), (error) => error === failed);
+    assert.deepEqual(await fs.readdir(dir), []);
+    const recovered = await acquireFileLock(path, fast);
+    await recovered.release();
+  });
+
   it("keeps the staged lock separate from the prior store's checkpoint cleanup", async (t) => {
     const dir = await directory(t), path = join(dir, "lock");
     const previous = await openFileServerStore(dir);

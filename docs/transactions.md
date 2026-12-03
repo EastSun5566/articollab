@@ -224,7 +224,7 @@ Only this writer's changes are recorded, and undo never overwrites a later chang
 
 Undoing a deletion inserts the element again at its place with a new ID, which later steps follow. A Counter is never superseded: undo adds the opposite of this writer's additions, so other writers' additions stay. See the [exact rules](reference.md#undo-and-redo).
 
-To bring the whole document back to an earlier point instead, restore a saved snapshot. In the next release, `restoreSnapshot(doc, snapshot)` makes the edits as one batch of this writer, and `handler.restore(snapshot)` makes them on the server. See [Versions and restore](sync.md#versions-and-restore).
+To bring the whole document back to an earlier point instead, restore a saved snapshot. In Articollab 0.14, `restoreSnapshot(doc, snapshot)` makes the edits as one batch of this writer, and `handler.restore(snapshot)` makes them on the server. See [Versions and restore](sync.md#versions-and-restore).
 
 ## Callback failure is not rollback
 

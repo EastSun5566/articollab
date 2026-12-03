@@ -2,6 +2,32 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [0.14.0](https://github.com/EastSun5566/articollab/compare/v0.13.0...v0.14.0) (2026-12-04)
+
+### Upgrading from 0.13
+
+* Existing operations, snapshots and checkpoints keep their format. Upgrade sync servers before enabling history-gap recovery, allow the `resume` action in `authorize`, and handle `origin: "rebase"` when inspecting change events.
+* Stop every process that shares file-store data before upgrading. See the [upgrade guide](docs/upgrading.md#upgrading-from-013-to-014) for lock recovery and mixed-version Postgres hosts.
+
+### Features
+
+* Resume an offline writer after a history gap by adopting the server's current snapshot, keeping unsent edits and continuing the same session. See [Recovery](docs/recovery.md#coming-back-after-a-long-time-offline).
+* Save document versions and [restore a snapshot](docs/sync.md#versions-and-restore) as ordinary edits so connected writers receive the update.
+* Follow text with stable ranges and show comment highlights in [ProseMirror, Tiptap and CodeMirror](docs/comments.md).
+* [Run several sync hosts](docs/sync.md#run-several-servers) on a shared Postgres pool. Requests and WebSocket upgrades can go through another host to reach the one holding the document lease.
+* [File stores coordinate across processes](docs/reference.md#lock-files). The sync handler groups submissions that arrive during a save, and server stores compact by log size as well as entry count.
+
+### Performance
+
+* Restore long Lists and Texts without reading all IDs one by one.
+* Speed up plain-text insertions in long ProseMirror paragraphs, both while typing and when receiving an edit.
+
+### Examples
+
+* In the [Rich Text example](examples/README.md#rich-text-editor), save and restore versions or reconnect after a long offline period.
+* Try [comment threads in Tiptap](examples/README.md#comment-on-text) and [several servers sharing Postgres](examples/README.md#several-servers).
+* The [Tiptap and React starter](templates/tiptap-react/README.md) uses the published Node adapter and gives each browser its own writer session.
+
 ## [0.13.0](https://github.com/EastSun5566/articollab/compare/v0.12.0...v0.13.0) (2026-12-01)
 
 ### Upgrading from 0.12

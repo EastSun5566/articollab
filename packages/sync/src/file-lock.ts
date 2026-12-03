@@ -125,6 +125,13 @@ async function take(path: string, content: string, timings: FileLockTimings, fil
     await files.rm(temporary, { force: true }).catch(() => {});
     throw error;
   }
+  // Staging or renaming may take longer than the lease. Stamp the new lock before releasing the guard.
+  const now = new Date();
+  try { await files.utimes(path, now, now); }
+  catch (error) {
+    await files.rm(path, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 /**
