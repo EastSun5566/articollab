@@ -100,7 +100,9 @@ In the next release, a file store also takes a lock file, `lock` in its director
 - **On the same machine**, as soon as that process has exited.
 - **Elsewhere**, such as a container replaced by a new one, once the lock goes 30 seconds without a refresh.
 
-To avoid that wait, close stores when your process gets `SIGTERM`. A disk shared over the network may not create files atomically; give each machine its own directory there.
+Close stores when your process gets `SIGTERM` to release the lock immediately. If a crash leaves `lock.guard` (or `<path>.lock.guard` for a client file store), stop every process using that store before removing the empty guard with `rmdir`. Keep the lock file and saved data. The next open follows the normal takeover rules.
+
+Use the same lock protocol on every host. A shared filesystem must support exclusive directory creation and atomic replacement by rename in the same directory. If it cannot provide both, give each machine its own directory.
 
 With `pool`, the store holds a lease on the document, renewed every third of `leaseTtl` (30 seconds by default). Each write checks the lease in the same statement. If a host stops renewing, for example because it crashed or stalled, another host can open the document once the lease expires. From then on, the first host's writes throw `CheckpointLockedError` instead of landing.
 

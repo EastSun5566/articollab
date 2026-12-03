@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import { hostname } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { CheckpointLockedError } from "./store.ts";
 
@@ -63,45 +64,66 @@ function abandoned(holder: Holder | undefined, modified: number, timings: FileLo
   return !running(holder.pid);
 }
 
-/** Creates the lock file with `content`, taking it over from an abandoned holder. */
+/** The guard is never removed by a contender, even if its owner has stopped. */
+async function tryGuard(guard: string, files: typeof fs): Promise<boolean> {
+  try { await files.mkdir(guard); }
+  catch (error) {
+    if (code(error) === "EEXIST") return false;
+    throw error;
+  }
+  return true;
+}
+
+/** Runs with an already acquired guard. Keep the original error if cleanup also fails. */
+async function guarded(guard: string, files: typeof fs, operation: () => Promise<void>): Promise<void> {
+  try { await operation(); }
+  catch (error) {
+    await files.rmdir(guard).catch(() => {});
+    throw error;
+  }
+  await files.rmdir(guard);
+}
+
+function busyGuard(guard: string): CheckpointLockedError {
+  return new CheckpointLockedError(`Store lock update is in progress or was interrupted: ${guard}`);
+}
+
+function readLock(path: string, files: typeof fs): Promise<string | undefined> {
+  return files.readFile(path, "utf8").catch((error: unknown) => {
+    if (code(error) === "ENOENT") return undefined;
+    throw error;
+  });
+}
+
+/** Publishes the complete new holder in one rename while the guard is held. */
 async function take(path: string, content: string, timings: FileLockTimings, files: typeof fs): Promise<void> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      const file = await files.open(path, "wx");
-      try { await file.writeFile(content, "utf8"); }
-      finally { await file.close(); }
-      return;
-    } catch (error) {
-      if (code(error) !== "EEXIST") throw error;
-    }
-    let text: string, modified: number;
-    try {
-      [text, modified] = await Promise.all([files.readFile(path, "utf8"), files.stat(path).then((stats) => stats.mtimeMs)]);
-    } catch (error) {
-      if (code(error) === "ENOENT") continue; // Released meanwhile: try again.
-      throw error;
-    }
+  const text = await readLock(path, files);
+  const assertAbandoned = async () => {
+    if (text === undefined) return;
     const holder = parse(text);
-    if (attempt >= 3 || !abandoned(holder, modified, timings)) {
+    if (!abandoned(holder, (await files.stat(path)).mtimeMs, timings)) {
       const who = holder === undefined ? "another process" : `process ${String(holder.pid)} on ${holder.host}`;
       throw new CheckpointLockedError(`Store is in use by ${who}: ${path}. ` +
         `It is taken over once that process stops on this machine, or ${String(timings.stale / 1000)} seconds after its last refresh.`);
     }
-    // Move the abandoned file aside first, so two processes taking it over cannot both succeed.
-    const aside = `${path}.${randomUUID()}.stale`;
-    try { await files.rename(path, aside); }
+  };
+  await assertAbandoned();
+  // A previous store can still be cleaning up checkpoint .tmp files during takeover.
+  const temporary = `${path}.${randomUUID()}.lock-update`;
+  const file = await files.open(temporary, "wx");
+  try {
+    try { await file.writeFile(content, "utf8"); }
     catch (error) {
-      if (code(error) === "ENOENT") continue;
+      await file.close().catch(() => {});
       throw error;
     }
-    const moved = await files.readFile(aside, "utf8").catch(() => undefined);
-    if (moved !== text) {
-      // Another process took it over first, and this one moved its new file: put it back.
-      await files.link(aside, path).catch(() => {});
-      await files.rm(aside, { force: true });
-      continue;
-    }
-    await files.rm(aside, { force: true });
+    await file.close();
+    // The holder can renew while we prepare the replacement, even with the guard held.
+    await assertAbandoned();
+    await files.rename(temporary, path);
+  } catch (error) {
+    await files.rm(temporary, { force: true }).catch(() => {});
+    throw error;
   }
 }
 
@@ -113,43 +135,68 @@ async function take(path: string, content: string, timings: FileLockTimings, fil
  * @internal Shared by the file stores.
  */
 export async function acquireFileLock(path: string, timings: FileLockTimings = TIMINGS, files: typeof fs = fs): Promise<FileLock> {
-  const token = randomUUID();
+  const token = randomUUID(), guard = `${path}.guard`;
   const content = JSON.stringify({ host: hostname(), pid: process.pid, token });
   // Known before the file exists, so another store in this process never takes it for an earlier process's.
   held.add(token);
-  try { await take(path, content, timings, files); }
-  catch (error) { held.delete(token); throw error; }
+  try {
+    if (!await tryGuard(guard, files)) throw busyGuard(guard);
+    await guarded(guard, files, () => take(path, content, timings, files));
+  } catch (error) {
+    held.delete(token);
+    throw error;
+  }
+
   let lost = false;
+  const ownsLock = async () => {
+    const text = await readLock(path, files);
+    return text !== undefined && parse(text)?.token === token;
+  };
+  const lose = () => { lost = true; clearInterval(timer); };
   const refresh = async () => {
     try {
-      if (parse(await fs.readFile(path, "utf8"))?.token !== token) { lost = true; clearInterval(timer); return; }
-      const now = new Date();
-      await fs.utimes(path, now, now);
+      // Renew the file whose token we read. A concurrent rename can publish a new holder
+      // but cannot redirect this handle to that holder's file.
+      const file = await files.open(path, "r+");
+      try {
+        if (parse(await file.readFile("utf8"))?.token !== token) { lose(); return; }
+        const now = new Date();
+        await file.utimes(now, now);
+      } finally {
+        await file.close();
+      }
     } catch (error) {
-      if (code(error) === "ENOENT") { lost = true; clearInterval(timer); }
+      // A disappearing directory also ends refreshes. Other I/O errors can be transient.
+      if (code(error) === "ENOENT") lose();
     }
   };
-  const timer = setInterval(() => { void refresh(); }, timings.heartbeat);
+  let refreshing: Promise<void> | undefined;
+  const timer = setInterval(() => {
+    refreshing ??= refresh().finally(() => { refreshing = undefined; });
+  }, timings.heartbeat);
   timer.unref();
   let released: Promise<void> | undefined;
   return {
     async check() {
-      if (!lost) {
-        const text = await fs.readFile(path, "utf8").catch((error: unknown) => {
-          if (code(error) === "ENOENT") return undefined;
-          throw error;
-        });
-        if (text === undefined || parse(text)?.token !== token) { lost = true; clearInterval(timer); }
-      }
+      if (!lost && !await ownsLock()) lose();
       if (lost) throw new CheckpointLockedError(`Store lock was taken over by another process: ${path}`);
     },
     release() {
       released ??= (async () => {
         clearInterval(timer);
-        held.delete(token);
-        if (lost) return;
-        const text = await fs.readFile(path, "utf8").catch(() => undefined);
-        if (text !== undefined && parse(text)?.token === token) await fs.rm(path, { force: true });
+        try {
+          await refreshing;
+          if (lost) return;
+          const deadline = performance.now() + timings.heartbeat;
+          while (!await tryGuard(guard, files)) {
+            const remaining = deadline - performance.now();
+            if (remaining <= 0) throw busyGuard(guard);
+            await delay(Math.min(remaining, 25));
+          }
+          await guarded(guard, files, async () => {
+            if (await ownsLock()) await files.rm(path, { force: true });
+          });
+        } finally { held.delete(token); }
       })();
       return released;
     },

@@ -785,15 +785,16 @@ Types: `SyncClient`, `PresenceSyncClient`, `SyncStatus`, `SyncPushState`, `SyncT
 In the next release, the file stores take a lock file that excludes other processes:
 
 - **Taking it.** The store creates the file only if it does not exist, with `{ host, pid, token }`: the machine's host name, the process ID and a random token.
-- **Refreshing it.** The holder updates the file's time every 10 seconds.
+- **Refreshing it.** Every 10 seconds the holder opens the lock file, checks the token and updates that same file. Renewal can continue while another process is checking whether to take over.
 - **Checking it.** Each refresh, and each store operation before it starts, reads the token. Once the file is gone or holds another token, every later operation rejects with `CheckpointLockedError`. An operation that started before a takeover can still finish.
 - **Abandoned.** Another store takes over a lock file that:
   - names a process on its machine that no longer runs;
   - names its own process ID with a token it does not hold, as after a container restart reuses the ID; or
   - was last refreshed more than 30 seconds ago.
-- **Taking it over.** The store first renames the file aside and checks that it still holds what it read. If another store took the lock over meanwhile, it links that file back and throws.
+- **Taking it over.** The store holds an exclusive directory named after the lock file with a `.guard` suffix to serialize acquisition and removal. It checks whether the lock is still abandoned just before publishing the new token with a same-directory rename. The lock file remains readable throughout the replacement.
 - **Refused.** A lock file that is not abandoned throws `CheckpointLockedError`, naming the file, the process and its host. So does one that is still empty or unreadable and was refreshed within 30 seconds.
-- **Closing.** `close()` stops the refreshes and removes the file if it still holds the store's token, then releases the in-process lock.
+- **Closing.** The store stops and waits for refreshes, then removes its own token under the guard. If the guard stays busy for 10 seconds, a server store’s `close()` rejects with `CheckpointLockedError`. The client file store’s `close()` still returns synchronously.
+- **Interrupted update.** A crash while updating the lock can leave the guard behind. Stop all processes using the store on every host, then remove only the empty guard directory with `rmdir`. Leave the lock file and saved data in place so the next open can use the normal takeover rules. You can also remove any leftover files named after the lock with a `.lock-update` suffix.
 
 #### Closing a store
 
