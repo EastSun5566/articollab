@@ -791,9 +791,10 @@ In the next release, the file stores take a lock file that excludes other proces
   - names a process on its machine that no longer runs;
   - names its own process ID with a token it does not hold, as after a container restart reuses the ID; or
   - was last refreshed more than 30 seconds ago.
-- **Taking it over.** The store first renames the file aside and checks that it still holds what it read. If another store took the lock over meanwhile, it links that file back and throws.
+- **Taking it over.** The store holds an exclusive directory named after the lock file with a `.guard` suffix while it checks and updates the lock. It publishes the new token with a same-directory rename. The lock file remains readable throughout the replacement.
 - **Refused.** A lock file that is not abandoned throws `CheckpointLockedError`, naming the file, the process and its host. So does one that is still empty or unreadable and was refreshed within 30 seconds.
-- **Closing.** `close()` stops the refreshes and removes the file if it still holds the store's token, then releases the in-process lock.
+- **Closing.** The store stops and waits for refreshes, then removes its own token under the guard. If the guard stays busy for 10 seconds, a server store’s `close()` rejects with `CheckpointLockedError`. The client file store’s `close()` still returns synchronously.
+- **Interrupted update.** A crash while updating the lock can leave the guard behind. Stop all processes using the store on every host, then remove only the empty guard directory with `rmdir`. Leave the lock file and saved data in place so the next open can use the normal takeover rules. You can also remove any leftover files named after the lock with a `.lock-update` suffix.
 
 #### Closing a store
 
