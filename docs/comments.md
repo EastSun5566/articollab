@@ -1,6 +1,6 @@
 # Comments
 
-Attach comment threads to a range of a [Text](collections.md#text-unicode-code-points). The range follows its text as writers edit, and the server checks comments like any other change. Comments use two Maps and a range of cursors, so they need no new wire format. Ranges and highlights arrive in the next release.
+Attach comment threads to a range of a [Text](collections.md#text-unicode-code-points). The range follows its text as writers edit, and the server checks comments like any other change. Comments use two Maps and a range of cursors, so they need no new wire format. Ranges and highlights require Articollab 0.14 or later.
 
 ## Store threads and comments
 

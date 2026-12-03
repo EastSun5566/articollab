@@ -78,7 +78,7 @@ A result of `null` means the complete suffix is unavailable: the server keeps `m
 
 ## Coming back after a long time offline
 
-In the next release, a writer the server's history no longer reaches can start again from the server's current document and keep its unsent edits. The server knows how far it got with each writer session: `server.listClients()` gives each session's `lastSeq`, the last batch it processed from that writer.
+With Articollab 0.14 or later, a writer the server's history no longer reaches can start again from the server's current document and keep its unsent edits. The server knows how far it got with each writer session: `server.listClients()` gives each session's `lastSeq`, the last batch it processed from that writer.
 
 ```ts
 const commits = server.commitsSince(watermark);
