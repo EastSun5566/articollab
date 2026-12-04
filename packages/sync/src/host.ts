@@ -51,8 +51,8 @@ export interface SyncHostOptions<S extends SchemaShape>
    */
   readonly maxDocuments?: number;
   /**
-   * Called when a document fails to open or to close, or its storage fails. Default: nothing. Not
-   * called when the document is held by another host whose address is known: that is routing.
+   * Reports document open, close, save and registration failures, plus unexpected HTTP handler errors.
+   * Save errors carry the original failure in `cause`. A document held at a known address is handled as routing.
    */
   readonly onError?: (error: unknown, id: string) => void;
   /**
@@ -243,7 +243,8 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
       internals.watch({
         activity: (busy) => { entry.busy = busy; settle(entry); },
         // Its handler now refuses everything; the next request opens the document again from its store.
-        failure: () => { report(new Error(`Checkpoint storage failed: ${id}`), id); void unload(entry); },
+        failure: (cause) => { report(new Error(`Checkpoint storage failed: ${id}`, { cause }), id); void unload(entry); },
+        error: (cause) => { report(cause, id); },
       });
       if (entry.state === "opening") entry.state = "open";
       if (closing !== undefined) void unload(entry);
