@@ -205,6 +205,23 @@ describe("createSyncHost", () => {
     }
   });
 
+  it("applies the socket limit to each loaded document", async (t) => {
+    const { host } = setup(t, { maxSockets: 1 });
+    const catchUp = JSON.stringify({ id: 1, type: "commits", since: 0 });
+    function ask(id: string): Promise<string | number | undefined> {
+      const result = Promise.withResolvers<string | number | undefined>();
+      const connection = host.accept({ send(message) { result.resolve(message); }, close(code) { result.resolve(code); } },
+        new Request(base + `${id}/socket`));
+      connection.message(catchUp);
+      return result.promise;
+    }
+
+    const reply = JSON.stringify({ id: 1, status: 200, body: [] });
+    assert.equal(await ask("a"), reply);
+    assert.equal(await ask("a"), 1013);
+    assert.equal(await ask("b"), reply);
+  });
+
   it("runs use() in the document's queue, then saves and pushes; and close() unloads everything", async (t) => {
     const { host, stores, get } = setup(t, { known: ["doc"] });
     const stream = await get("doc/events?since=0");
