@@ -733,7 +733,7 @@ Import from `"@articollab/sync"`. It uses Core's document and adapter interfaces
 | `client.restartFromSnapshot()`, `client.on("status" \| "push", listener)`, `client.close()` | Recover from a gap without pending work, observe status or push-channel changes, stop polling, retries and push and close the store and transport. |
 | `createHttpTransport({ url, fetch?, headers? })` | A `SyncTransport` for the handler's routes under `url`. |
 | `createWebSocketTransport({ url, WebSocket? })` | A `SyncTransport` over one socket to `url`, served by `handler.accept`. |
-| `createSyncHandler(schema, server, { authorize?, registered?, saveCheckpoint?, persist?, allowRejections?, maxBodySize?, heartbeatInterval?, maxEventStreams?, presence? })` | A `SyncHandler`: a Fetch API handler for `clients`, `batches`, `commits`, `events` and, when enabled, `rejections` and `presence`. |
+| `createSyncHandler(schema, server, { authorize?, registered?, saveCheckpoint?, persist?, allowRejections?, maxBodySize?, heartbeatInterval?, maxEventStreams?, maxSockets?, presence? })` | A `SyncHandler`: a Fetch API handler for `clients`, `batches`, `commits`, `events` and, when enabled, `rejections` and `presence`. |
 | `handler.accept(socket, request)` | Serves one WebSocket with the same server, queue and presence as the routes; returns a `SyncConnection`. |
 | `handler.notify()` | Pushes commits applied without the handler to open event streams and subscribed sockets. |
 | `handler.restore(snapshot)` | Restores the document to a snapshot as a new commit, saved and pushed; see [Versions and restore](sync.md#versions-and-restore). |
@@ -938,6 +938,7 @@ In 0.14, a host whose `open` rejects with a `CheckpointLockedError` that has a `
 | --- | --- |
 | `maxBodySize` | 1 MiB |
 | `maxEventStreams` | 1,000 |
+| `maxSockets` | 1,000 |
 | `heartbeatInterval` | 15,000 ms |
 
 #### Requests
@@ -1006,6 +1007,7 @@ Messages are JSON objects. Each request has a non-negative integer `id`. Its rep
 | `{ id, type: "unsubscribe" }` | — | 204 |
 
 - Other fields answer 400; other types answer 404.
+- `maxSockets` limits open WebSockets per handler, including sockets without a subscription. Use `0` to refuse WebSockets and keep serving HTTP. A Sync Host applies this limit separately to each loaded document. The HTTP server or proxy can enforce its own connection limits before a socket reaches the document handler.
 - A socket has at most one subscription. The latest `subscribe` replaces it, and a `subscribe` replaced before it opened answers 204.
 - A subscription counts against `maxEventStreams`. Its reply always comes before its first push.
 - Pushes are `{ type: "commits", commits }`, `{ type: "presence", clientId, state }`, `{ type: "ping" }` every `heartbeatInterval` milliseconds, and `{ type: "gap" }` when history no longer covers it. A gap ends the subscription but not the socket.
@@ -1017,7 +1019,7 @@ Messages are JSON objects. Each request has a non-negative integer `id`. Its rep
 | 1009 | A message is over `maxBodySize` bytes |
 | 1007 | A message's bytes are not UTF-8 |
 | 1008 | A message is not a JSON object with an `id` and a string `type` |
-| 1013 | `bufferedAmount` passes 4 MiB |
+| 1013 | The handler has reached `maxSockets`, or `bufferedAmount` passes 4 MiB |
 | 1011 | A checkpoint save failed; new sockets are then closed at once |
 
 #### Client

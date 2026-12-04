@@ -72,8 +72,8 @@ export interface SyncCore {
   drop(subscriber: Subscriber): void;
   /** Clears the presence states `owner` sent that no one has sent since. */
   release(owner: object): void;
-  /** Tracks an open socket, ended when storage fails or the handler closes; returns the untrack function. */
-  track(socket: { end(code: number, reason: string): void }): () => void;
+  /** Tracks a socket until it closes. Returns its untrack function, or undefined at capacity. */
+  track(socket: { end(code: number, reason: string): void }): (() => void) | undefined;
 }
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -94,6 +94,7 @@ export function acceptSocket(core: SyncCore, socket: SyncSocket, request: Reques
   function end(): void {
     if (!open) return;
     open = false;
+    if (untrack === undefined) return;
     untrack();
     subscriber?.close();
     core.release(owner);
@@ -109,8 +110,10 @@ export function acceptSocket(core: SyncCore, socket: SyncSocket, request: Reques
     try { socket.send(JSON.stringify(value)); return true; }
     catch { shut(1011, "Send failed"); return false; }
   }
-  const untrack = core.track({ end: shut });
-  if (core.unavailable !== undefined) shut(core.unavailable.code, core.unavailable.reason);
+  const unavailable = core.unavailable;
+  const untrack = unavailable === undefined ? core.track({ end: shut }) : undefined;
+  if (unavailable !== undefined) shut(unavailable.code, unavailable.reason);
+  else if (untrack === undefined) shut(1013, "Too many sockets");
 
   function subscription(watermark: number, live: boolean): Subscriber {
     let active = live;

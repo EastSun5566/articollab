@@ -73,6 +73,8 @@ export interface SyncHandlerOptions<S extends SchemaShape> {
   readonly heartbeatInterval?: number;
   /** Maximum event streams and socket subscriptions open at once; more are answered with 503. Default 1000. */
   readonly maxEventStreams?: number;
+  /** Maximum open WebSockets per handler, including those without a subscription. Extra sockets close with 1013. Default 1000. */
+  readonly maxSockets?: number;
   /**
    * Enables `POST presence` and socket `presence` messages: writers' ephemeral states, kept in
    * memory only and pushed to every subscriber until they are cleared, expire, or the socket that
@@ -207,6 +209,7 @@ export function createSyncHandler<S extends SchemaShape>(
   const maxBodySize = integerOption(options.maxBodySize ?? 1024 * 1024, "maxBodySize", 0);
   const heartbeatInterval = integerOption(options.heartbeatInterval ?? 15_000, "heartbeatInterval", 0);
   const maxEventStreams = integerOption(options.maxEventStreams ?? 1000, "maxEventStreams", 0);
+  const maxSockets = integerOption(options.maxSockets ?? 1000, "maxSockets", 0);
   const presenceTtl = options.presence === undefined ? 0 : integerOption(options.presence.ttl ?? 30_000, "presence.ttl", 1);
   /** Writers' current presence, in memory only, with the socket that sent it, if any. */
   const presence = new Map<string, { readonly state: JsonValue; readonly owner: object | undefined; expiresAt: number }>();
@@ -456,6 +459,7 @@ export function createSyncHandler<S extends SchemaShape>(
       for (const [clientId, entry] of [...presence]) if (entry.owner === owner) setPresence(clientId, null);
     },
     track(socket) {
+      if (sockets.size >= maxSockets) return undefined;
       sockets.add(socket);
       activity();
       return () => { sockets.delete(socket); activity(); };

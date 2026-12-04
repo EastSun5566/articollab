@@ -63,7 +63,7 @@ describe("createSyncHandler", () => {
 
   it("checks numeric options: TypeError for a non-number, RangeError for a bad number", async () => {
     const server = createServer(Board);
-    for (const name of ["maxBodySize", "heartbeatInterval", "maxEventStreams"] as const) {
+    for (const name of ["maxBodySize", "heartbeatInterval", "maxEventStreams", "maxSockets"] as const) {
       assert.throws(() => createSyncHandler(Board, server, { [name]: -1 }), RangeError, name);
       assert.throws(() => createSyncHandler(Board, server, { [name]: 1.5 }), RangeError, name);
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A wrong type on purpose.
@@ -547,6 +547,58 @@ async function until(condition: () => boolean, what: string, timeout = 5000): Pr
 }
 
 describe("createSyncHandler close() and activity", () => {
+  it("counts unsubscribed sockets separately from HTTP streams and reuses a closed socket's slot", async (t) => {
+    const h = setup({ maxSockets: 2, maxEventStreams: 1, heartbeatInterval: 0 });
+    t.after(() => h.handle.close());
+    function accept() {
+      const sent: string[] = [];
+      const closed: (number | undefined)[] = [];
+      const connection = h.handle.accept({ send(message) { sent.push(message); }, close(code) { closed.push(code); } },
+        new Request(base + "socket"));
+      return { connection, sent, closed };
+    }
+
+    const first = accept(), second = accept(), refused = accept();
+    const before = h.server.checkpoint();
+    refused.connection.message(JSON.stringify({ id: 1, type: "register" }));
+    refused.connection.close();
+    const catchUp = JSON.stringify({ id: 1, type: "commits", since: 0 });
+    first.connection.message(catchUp);
+    second.connection.message(catchUp);
+    const stream = await h.get("events?since=0");
+    t.after(() => stream.body?.cancel());
+    assert.equal(stream.status, 200);
+    assert.equal((await h.get("events?since=0")).status, 503);
+    await settle();
+    const reply = JSON.stringify({ id: 1, status: 200, body: [] });
+    assert.deepEqual(first.sent, [reply]);
+    assert.deepEqual(second.sent, [reply]);
+    assert.deepEqual(refused.closed, [1013]);
+    assert.deepEqual(refused.sent, []);
+    assert.deepEqual(h.server.checkpoint(), before);
+
+    first.connection.close();
+    first.connection.close();
+    const replacement = accept();
+    replacement.connection.message(catchUp);
+    assert.deepEqual(accept().closed, [1013]);
+    await settle();
+    assert.deepEqual(replacement.sent, [reply]);
+    assert.deepEqual(replacement.closed, []);
+  });
+
+  it("refuses every socket at zero capacity and keeps the shutdown close code", async () => {
+    const h = setup({ maxSockets: 0 });
+    const closed: (number | undefined)[] = [];
+    const socket = { send() {}, close(code?: number) { closed.push(code); } };
+    const request = new Request(base + "socket");
+    h.handle.accept(socket, request);
+    assert.equal((await h.get("commits?since=0")).status, 200);
+    await h.handle.close();
+    h.handle.accept(socket, request);
+    assert.deepEqual(closed, [1013, 1001]);
+  });
+
   it("ends streams and sockets, refuses later requests, and waits for accepted writes to save", async () => {
     let release!: () => void;
     const saves: number[] = [];
