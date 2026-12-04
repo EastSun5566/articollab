@@ -555,10 +555,11 @@ async function start<S extends SchemaShape>(
             throw new SyncFailure("Rejection completed without acknowledging the pending batch");
           }
         }
-        setStatus(document.replayConflict === null ? "idle" : "blocked");
+        const blocked = document.replayConflict !== null;
+        setStatus(blocked ? "blocked" : "idle");
         usable();
-        // Batches created after the cutoff are ordinary pending work.
-        if (readClientProgress(document).nextPendingBatch !== undefined) rerun = true;
+        // Send later batches when possible. A blocked writer still needs to receive commits.
+        if (!blocked && readClientProgress(document).nextPendingBatch !== undefined) rerun = true;
         else afterPass();
         return true;
       } catch (cause) {

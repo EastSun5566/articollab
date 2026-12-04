@@ -5,7 +5,7 @@ import {
   ClientDocument, createServer, decodeClientBatch, decodeClientCheckpoint, defineDocument, list, value,
   type ClientBatch, type ClientCheckpoint, type CreateServerOptions,
 } from "@articollab/core";
-import { connectSync, type SyncClient, type SyncStatus, type SyncTransport } from "@articollab/sync";
+import { connectSync, type SyncClient, type SyncStatus, type SyncSubscription, type SyncTransport } from "@articollab/sync";
 
 const Board = defineDocument({ items: list<string>(), count: value(0) });
 type Shape = typeof Board.definition;
@@ -409,6 +409,44 @@ describe("connectSync", () => {
     assert.deepEqual(h.calls.filter((call) => call.startsWith("reject")),
       cancellations === 1 ? [] : [`reject:${a.doc.checkpoint().clientId}:2`]);
     assert.equal(h.server.snapshot().serverSeq, cancellations);
+  });
+
+  for (const push of [false, true]) it(`keeps receiving ${push ? "push" : "polled"} commits after cancellation leaves a conflict`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const h = harness(), transport = h.transport();
+    const subscribe = t.mock.fn((watermark: number, handlers: SyncSubscription) => {
+      assert.equal(watermark, 1, "push starts at the rejection's watermark");
+      handlers.onOpen();
+      return () => {};
+    });
+    const a = await connectSync(Board, { pollInterval: push ? 0 : 1000, transport: push ? { ...transport, subscribe } : transport });
+    t.after(() => a.close());
+
+    a.doc.state.items.push("cancel this");
+    const cancelled = a.rejectPending();
+    a.doc.state.items.push("depends on the cancelled insertion");
+    assert.equal(await cancelled, true);
+    assert.equal(a.status, "blocked");
+    assert.equal(a.doc.replayConflict?.batch.seq, 2);
+    assert.equal(a.doc.checkpoint().snapshot.serverSeq, 1);
+
+    const peer = h.server.openClient();
+    const { commit } = h.server.receive({ clientId: peer, seq: 1, operations: [{ type: "value/set", path: "count", value: 42 }] });
+    if (push) {
+      assert.equal(a.push, "open");
+      const subscription = subscribe.mock.calls[0]?.arguments[1];
+      assert.ok(subscription);
+      subscription.onCommits(wire([commit]));
+    } else {
+      t.mock.timers.tick(1000);
+    }
+    await tick();
+
+    assert.equal(a.doc.state.count.value, 42);
+    assert.equal(a.doc.checkpoint().snapshot.serverSeq, 2);
+    assert.equal(a.status, "blocked");
+    assert.deepEqual(a.doc.checkpoint().pendingBatches.map((batch) => batch.seq), [2]);
+    assert.deepEqual(transport.calls.filter((call) => call.startsWith("submit:")), []);
   });
 
   it("does not start saving or transport work when a status listener stops the pass", async (t) => {
