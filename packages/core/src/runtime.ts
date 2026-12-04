@@ -423,10 +423,11 @@ function sameAnchor(left: Readonly<ElementId> | null, right: Readonly<ElementId>
   return left === right || (left !== null && right !== null && equalsId(left, right));
 }
 
-/** Matches sent and committed operations as a JSON multiset, keeping each side's order. */
+/** For a changed batch, matches sent and committed operations as a JSON multiset in each side's order. */
 function transformEvent<TOperation extends Operation>(
   batch: ClientBatch<TOperation>, commit: ServerCommit<TOperation>
-): TransformEvent<TOperation> {
+): TransformEvent<TOperation> | undefined {
+  if (jsonEquals(batch.operations, commit.operations)) return undefined;
   const unmatched = new Map<string, number>();
   const commitKeys = commit.operations.map((operation) => {
     const key = canonicalJson(operation);
@@ -1029,21 +1030,32 @@ export class ClientDocument<S extends SchemaShape> {
   receive(commit: ServerCommit<DocumentOperation<S>>): void {
     this.notificationDepth++;
     try {
-      const { discarded, transform, ownBatch } = this.receiveCommit(commit);
+      const { discarded, ownBatch, changed, exactAck } = this.receiveCommit(commit);
       // Before listeners run, so a throwing listener cannot leave the outcome unresolved.
       const waiter = ownBatch === undefined ? undefined : this.waiters.get(ownBatch.seq);
-      if (ownBatch !== undefined && waiter !== undefined) {
-        this.waiters.delete(ownBatch.seq);
-        waiter.resolve(Object.freeze({
-          status: commit.operations.length === 0 ? "rejected" : transform === undefined ? "accepted" : "transformed",
-          batch: ownBatch, commit,
-          dropped: transform?.dropped ?? Object.freeze([]),
-          added: transform?.added ?? Object.freeze([]),
-          discarded: Object.freeze([...discarded]),
-        }));
+      let transform: TransformEvent<DocumentOperation<S>> | undefined;
+      try {
+        if (ownBatch !== undefined && waiter !== undefined) {
+          if (!exactAck) transform = transformEvent(ownBatch, commit);
+          this.waiters.delete(ownBatch.seq);
+          waiter.resolve(Object.freeze({
+            status: commit.operations.length === 0 ? "rejected" : transform === undefined ? "accepted" : "transformed",
+            batch: ownBatch, commit,
+            dropped: transform?.dropped ?? Object.freeze([]),
+            added: transform?.added ?? Object.freeze([]),
+            discarded: Object.freeze([...discarded]),
+          }));
+        }
+      } finally {
+        // Report the applied change even if computing the outcome throws.
+        if (changed) this.emitChange(Object.freeze({ origin: "server", commit }));
       }
-      if (transform !== undefined && this.transformListeners.size !== 0) {
-        for (const listener of [...this.transformListeners]) listener(transform);
+      if (this.transformListeners.size !== 0) {
+        // A change listener can subscribe to transform events for this commit.
+        const event = waiter === undefined && !exactAck && ownBatch !== undefined ? transformEvent(ownBatch, commit) : transform;
+        if (event !== undefined) {
+          for (const listener of [...this.transformListeners]) listener(event);
+        }
       }
       if (discarded.length !== 0) {
         const event = Object.freeze({ commit, operations: Object.freeze(discarded) });
@@ -1112,11 +1124,12 @@ export class ClientDocument<S extends SchemaShape> {
     this.flushObservers();
   }
 
-  /** Applies one commit; returns the own list sets and moves it discarded and, if it differs from the own batch, how. */
+  /** Applies one commit and returns the information needed to deliver its outcome and events. */
   private receiveCommit(commit: ServerCommit<DocumentOperation<S>>): {
     readonly discarded: Extract<DocumentOperation<S>, { readonly type: "list/set" | "list/move" }>[];
-    readonly transform: TransformEvent<DocumentOperation<S>> | undefined;
     readonly ownBatch: ClientBatch<DocumentOperation<S>> | undefined;
+    readonly changed: boolean;
+    readonly exactAck: boolean;
   } {
     if (this.transactionDepth !== 0) {
       throw new Error("Cannot receive a server commit during a transaction");
@@ -1162,7 +1175,7 @@ export class ClientDocument<S extends SchemaShape> {
       this.pendingBatches.shift();
       this.lastServerSeq = commit.serverSeq;
       this.checkpointSnapshot = undefined;
-      return { discarded, transform: undefined, ownBatch };
+      return { discarded, ownBatch, changed: false, exactAck: true };
     }
 
     const remainingBatches = isOwnCommit
@@ -1259,15 +1272,7 @@ export class ClientDocument<S extends SchemaShape> {
     if (singleRemoteMove === undefined) this.trackObservedOperations(commit.operations);
     if (ownBatch !== undefined) this.trackObservedOperations(ownBatch.operations);
 
-    if (changed) {
-      this.emitChange(Object.freeze({ origin: "server", commit }));
-    }
-    // Decoded commits carry copies of own payloads, so equality is by JSON value, not reference.
-    // Without transform listeners or a waiter for this batch, skip the comparison.
-    const transform = ownBatch === undefined ||
-      (this.transformListeners.size === 0 && !this.waiters.has(ownBatch.seq)) ||
-      jsonEquals(ownBatch.operations, commit.operations) ? undefined : transformEvent(ownBatch, commit);
-    return { discarded, transform, ownBatch };
+    return { discarded, ownBatch, changed, exactAck: false };
   }
 
   private currentStates(): Map<string, CollectionState> {

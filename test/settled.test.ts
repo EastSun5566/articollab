@@ -134,4 +134,49 @@ describe("Tracked batch outcomes", () => {
     assert.equal((await tracked.settled)?.status, "rejected");
     assert.deepEqual(order, ["transform", "settled"]);
   });
+
+  for (const status of ["rejected", "transformed"] as const) it(`settles a ${status} batch before a change listener throws`, async () => {
+    const { client, submit, setResolve } = setup();
+    const a = client();
+    if (status === "transformed") setResolve(() => [{ type: "value/set", path: "count", value: 10 }]);
+    const tracked = a.doc.track(() => { a.doc.state.count.set(12); });
+    const failure = new Error("change listener failed");
+    const order: string[] = [];
+    void tracked.settled.then(() => order.push("settled"));
+    a.doc.on("change", () => {
+      order.push("change");
+      queueMicrotask(() => order.push("change microtask"));
+      throw failure;
+    });
+    a.doc.on("transform", () => order.push("transform"));
+    const commit = submit(a, status === "rejected");
+    assert.throws(() => a.doc.receive(commit), (error) => error === failure);
+    assert.deepEqual(order, ["change"]);
+    assert.equal(a.doc.state.count.value, status === "rejected" ? 0 : 10);
+    const checkpoint = a.doc.checkpoint();
+    assert.deepEqual(checkpoint.pendingBatches, []);
+    assert.equal(checkpoint.snapshot.serverSeq, commit.serverSeq);
+
+    const outcome = await Promise.race([tracked.settled, new Promise<undefined>((resolve) => setImmediate(() => resolve(undefined)))]);
+    assert.equal(outcome?.status, status);
+    assert.strictEqual(outcome?.commit, commit);
+    assert.deepEqual(summary(outcome), {
+      status, dropped: ["value/set"], added: status === "rejected" ? [] : ["value/set"], discarded: [],
+    });
+    assert.deepEqual(order, ["change", "settled", "change microtask"]);
+  });
+
+  it("delivers a transform to a listener added by the change listener even without a waiter", () => {
+    const { client, submit, setResolve } = setup();
+    const a = client();
+    setResolve(() => [{ type: "value/set", path: "count", value: 10 }]);
+    a.doc.state.count.set(12);
+    const order: string[] = [];
+    a.doc.on("change", () => {
+      order.push("change");
+      a.doc.on("transform", () => order.push("transform"));
+    });
+    a.doc.receive(submit(a));
+    assert.deepEqual(order, ["change", "transform"]);
+  });
 });
