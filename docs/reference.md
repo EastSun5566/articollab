@@ -331,7 +331,7 @@ Edge cases:
   - `dropped` and `added` follow the `transform` event's rules and are empty when accepted;
   - `discarded` lists the commit's List sets and moves whose element was already deleted, as `discard` reports them, so an accepted outcome can carry some.
 - It never rejects: a server rejection is a status.
-- It resolves after the server `change` event and before transform and discard listeners, so a throwing listener cannot leave it pending. Promise callbacks run after `receive()` returns.
+- It resolves after the commit is applied and before any server `change`, `transform` or `discard` listener runs. A listener that throws still propagates its error from `receive()`. Promise callbacks run after `receive()` returns.
 - A batch that is never acknowledged, for example because the document is discarded, leaves its promise pending. `restartFromSnapshot()` requires no pending work, so it leaves none.
 - Outcomes are computed only for batches someone awaits or while transform listeners exist, and are not part of checkpoints.
 
