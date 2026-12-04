@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [0.14.1](https://github.com/EastSun5566/articollab/compare/v0.14.0...v0.14.1) (2026-12-05)
+
+### Upgrading from 0.14.0
+
+* Wire, snapshot and checkpoint formats are unchanged.
+* Sync handlers now allow 1,000 open WebSockets by default, including sockets without a subscription. A sync host applies the limit per loaded document. If your deployment needs more, set [`maxSockets`](docs/reference.md#websocket) explicitly.
+* The HTTP transport now [limits SSE input](docs/reference.md#client-receive-limit) to 4 MiB of UTF-8 per line or event. The sync client catches up over HTTP when the stream exceeds the limit.
+
+### Bug Fixes
+
+* Resolve `track().settled` even when a server change listener throws. The listener's error still propagates from `receive()`.
+* Keep receiving commits when pending replay is still blocked after cancellation.
+* Close the store and transport if `connectSync()` fails during startup.
+* Prevent in-flight requests from reopening documents once a sync host starts closing. Pass original request, registration and storage errors to the host's `onError` callback.
+* Read a Postgres checkpoint and its log from the same database snapshot across lease changes. A failed lease release reports the error and allows the same pool to reopen the document once the lease is free.
+
 ## [0.14.0](https://github.com/EastSun5566/articollab/compare/v0.13.0...v0.14.0) (2026-12-04)
 
 ### Upgrading from 0.13
