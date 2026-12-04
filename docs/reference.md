@@ -761,9 +761,9 @@ Types: `SyncClient`, `PresenceSyncClient`, `SyncStatus`, `SyncPushState`, `SyncT
 - `store` replaces `checkpoint` and `save`; passing either with it throws `TypeError`.
 - `connectSync` loads the store and decodes a saved value with `decodeClientCheckpoint`. An invalid value rejects the call instead of starting over.
 - The client saves through the store and closes it in `close()`.
-- If `connectSync` rejects, the caller still owns the store.
-- `restartFromSnapshot()` hands the store to the new client, which registers a session without loading and replaces the saved checkpoint with its first save.
-- A transport with `close()`, such as the WebSocket transport, follows the same rules. `close()` closes it after the push channel and presence have ended, `restartFromSnapshot()` hands it on, and if `connectSync` rejects the caller still owns it.
+- If `connectSync()` fails, it calls `close()` on the supplied store and on the transport if it has `close()`. The original startup error is reported even if cleanup throws. Before retrying, reopen the store if you supplied one and replace any closed transport.
+- A successful `restartFromSnapshot()` hands the store and transport to the new client. The new client registers a session without loading the store and replaces the saved checkpoint with its first save. If the restart fails, the existing client keeps both resources.
+- `client.close()` also closes a transport with `close()`, such as the WebSocket transport, after the push channel and presence have ended.
 
 #### `openIndexedDbStore`
 
