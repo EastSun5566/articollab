@@ -836,6 +836,7 @@ A `ServerStore` holds one server's latest checkpoint and the log entries after i
 
 - Pass exactly one of `client` or `pool`; both need only `query(text, values?)` returning `{ rows }`. Anything else throws `TypeError`, and so do `leaseTtl` and `address` without `pool`.
 - It creates `<table>_checkpoints (document, checkpoint)` and `<table>_entries (document, position, entry)` when missing, with `json` values kept as written. `table` matches `[a-z_][a-z0-9_]*`, at most 48 characters, default `"articollab"`.
+- `load()` reads the checkpoint and its ordered entries from one database snapshot.
 - A second store of the same document in this process throws `CheckpointLockedError` at once, unless the first is closing: then it waits for that close.
 
 With `client`, one dedicated connection:
@@ -845,6 +846,7 @@ With `client`, one dedicated connection:
 With `pool`, any connections:
 - It also creates `<table>_leases (document, epoch, owner, expires_at)`. Opening takes the document's lease in one statement when it is free or expired, incrementing `epoch`; otherwise it throws `CheckpointLockedError`. Times come from the database's `now()`.
 - `leaseTtl` is a positive integer of milliseconds, default 30000. The store renews the lease every third of it while open, and `close()` releases it.
+- If releasing a pool lease fails, `close()` reports the error and renewal stops. The same pool can reopen the document once the lease is free or expires.
 - In 0.14, the lease table also has an `address` column, added when missing. A store opened with `address`, a nonempty string, records it with its lease, and releasing clears it. A store that cannot take the lease reads the current holder's `address` and throws `CheckpointLockedError` with it as `holder`. `holder` is `undefined` when the holder recorded none, such as an older host, and for every other store and error.
 - An append and a compaction are each one statement that first locks the lease row and checks that this store's `owner` and `epoch` still hold an unexpired lease. When they do not, nothing is written and it throws `CheckpointLockedError`, which fails the server's persistence.
 - A failed renewal is not reported; the lease then expires, and the next write fails.

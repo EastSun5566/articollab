@@ -170,13 +170,19 @@ export async function openPostgresServerStore(options: PostgresServerStoreOption
 
   return {
     load: () => serialized(async () => {
-      const saved = await connection.query(`SELECT checkpoint::text AS checkpoint FROM ${checkpoints} WHERE document = $1`, [document]);
-      if (saved.rows.length === 0) { next = undefined; return undefined; }
-      const checkpoint: unknown = JSON.parse(textColumn(saved.rows, 0, "checkpoint"));
-      const { rows } = await connection.query(`SELECT entry::text AS entry, (position + 1)::text AS next FROM ${entries} ` +
-        "WHERE document = $1 ORDER BY position", [document]);
-      next = rows.length === 0 ? 0 : Number(textColumn(rows, rows.length - 1, "next"));
-      return { checkpoint, entries: rows.map((_row, index): unknown => JSON.parse(textColumn(rows, index, "entry"))) };
+      // Read both tables in one snapshot and return the checkpoint once, before the entries.
+      const { rows } = await connection.query(`
+        WITH saved AS (SELECT checkpoint::text AS value FROM ${checkpoints} WHERE document = $1)
+        SELECT value, (position + 1)::text AS next FROM (
+          SELECT value, NULL::bigint AS position FROM saved
+          UNION ALL
+          SELECT entry::text, position FROM ${entries} WHERE document = $1 AND EXISTS (SELECT 1 FROM saved)
+        ) AS journal ORDER BY position NULLS FIRST`, [document]);
+      if (rows.length === 0) { next = undefined; return undefined; }
+      const checkpoint: unknown = JSON.parse(textColumn(rows, 0, "value"));
+      const log = rows.slice(1).map((_row, index): unknown => JSON.parse(textColumn(rows, index + 1, "value")));
+      next = log.length === 0 ? 0 : Number(textColumn(rows, rows.length - 1, "next"));
+      return { checkpoint, entries: log };
     }),
     append: (added) => serialized(async () => {
       if (!Array.isArray(added)) throw new TypeError("entries must be an array");
@@ -194,8 +200,9 @@ export async function openPostgresServerStore(options: PostgresServerStoreOption
       closing = queue.then(async () => {
         try { await guard.release(); }
         catch (error) {
-          // A failed query may leave the lock or lease held.
-          documents.set(name, true);
+          // A failed advisory unlock can hold the session indefinitely. A pool lease expires.
+          if (pool === undefined) documents.set(name, true);
+          else documents.delete(name);
           throw error;
         }
         documents.delete(name);

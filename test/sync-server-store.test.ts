@@ -537,6 +537,37 @@ describe("Postgres server store leases", () => {
     assert.equal(released.rows[0]?.owner, null);
   });
 
+  it("can reopen on the same pool after a failed release and lease expiry", async (t) => {
+    const database = new PGlite();
+    t.after(() => database.close());
+    const failure = new Error("connection lost during release");
+    let failRelease = true;
+    const pool: PostgresClient = {
+      async query(text, values) {
+        if (failRelease && text.startsWith("UPDATE articollab_leases SET owner = NULL")) throw failure;
+        return database.query(text, values);
+      },
+    };
+    const open = () => openPostgresServerStore({ pool, document: "board", address: "http://host-a:3000" });
+    const store = await open();
+    await store.compact({ checkpoint: 1 });
+    await store.append([{ entry: 1 }]);
+    const closing = store.close();
+    await assert.rejects(async () => closing, (error: unknown) => error === failure);
+    assert.equal(store.close(), closing);
+    await assert.rejects(open, CheckpointLockedError);
+    await expire(database, "board");
+    failRelease = false;
+    const reopened = await open();
+    try {
+      assert.deepEqual(await reopened.load(), { checkpoint: { checkpoint: 1 }, entries: [{ entry: 1 }] });
+      await reopened.append([{ entry: 2 }]);
+      assert.deepEqual(await reopened.load(), { checkpoint: { checkpoint: 1 }, entries: [{ entry: 1 }, { entry: 2 }] });
+    } finally {
+      await reopened.close();
+    }
+  });
+
   it("renews its lease while open, and releases it on close", async (t) => {
     const database = new PGlite();
     t.after(() => database.close());
@@ -792,8 +823,47 @@ describe("Postgres server store details", () => {
     });
   }
 
-  // The advisory lock needs two connections, which PGlite does not have: set ARTICOLLAB_POSTGRES_URL.
+  // Tests involving multiple connections use a real server when ARTICOLLAB_POSTGRES_URL is set.
   const url = process.env.ARTICOLLAB_POSTGRES_URL;
+  it("loads a consistent checkpoint and log across a pool lease takeover",
+    { skip: url === undefined && "ARTICOLLAB_POSTGRES_URL is not set", timeout: 15_000 }, async (t) => {
+      const table = `read_${process.pid}_${Date.now()}`;
+      const first = new pg.Pool({ connectionString: url });
+      const second = new pg.Pool({ connectionString: url });
+      let original: ServerStore | undefined;
+      let replacement: ServerStore | undefined;
+      t.after(async () => {
+        try {
+          await original?.close();
+          await replacement?.close();
+          await first.query(`DROP TABLE IF EXISTS ${table}_leases, ${table}_entries, ${table}_checkpoints`);
+        } finally {
+          await Promise.all([first.end(), second.end()]);
+        }
+      });
+      const document = "board";
+      const entries = Array.from({ length: 12 }, (_, index) => ({ index }));
+      const readingPool: PostgresClient = {
+        async query(text, values) {
+          const result = await first.query(text, values);
+          // Hand over once the first read has taken its snapshot, before load sees its rows.
+          if (replacement === undefined && text.includes(`FROM ${table}_checkpoints`)) {
+            await second.query(`UPDATE ${table}_leases SET expires_at = now() - interval '1 second' WHERE document = $1`, [document]);
+            replacement = await openPostgresServerStore({ pool: second, table, document });
+            await replacement.compact({ checkpoint: "new" });
+            await replacement.append([{ index: 12 }]);
+          }
+          return result;
+        },
+      };
+      original = await openPostgresServerStore({ pool: readingPool, table, document });
+      await original.compact({ checkpoint: "old" });
+      await original.append(entries);
+      assert.deepEqual(await original.load(), { checkpoint: { checkpoint: "old" }, entries });
+      assert.ok(replacement);
+      assert.deepEqual(await replacement.load(), { checkpoint: { checkpoint: "new" }, entries: [{ index: 12 }] });
+    });
+
   it("bootstraps a fresh table prefix across two pools and keeps documents apart",
     { skip: url === undefined && "ARTICOLLAB_POSTGRES_URL is not set", timeout: 15_000 }, async (t) => {
       const table = "bootstrap_" + crypto.randomUUID().replaceAll("-", "");
