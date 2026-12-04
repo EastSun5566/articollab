@@ -100,6 +100,7 @@ export interface SyncHost<S extends SchemaShape> {
 
 const DOCUMENT_ID = /^[A-Za-z0-9._~-]{1,200}$/;
 const MAX_WAITING_MESSAGES = 64;
+const HOST_CLOSING = "The host is closing";
 
 /** The path segment before the route: `<id>` in `/sync/<id>/batches`. */
 function defaultDocumentId(request: Request): string | undefined {
@@ -144,7 +145,7 @@ function heldElsewhere(error: unknown): string | undefined {
 }
 
 /** Why a document could not be held. */
-type Refusal = "unknown" | "full";
+type Refusal = "unknown" | "full" | "closing";
 
 /**
  * Serves many documents of one schema: each request goes to the document its URL names, opened with
@@ -215,7 +216,9 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
   function start(id: string): Entry<S> {
     const entry: Entry<S> = {
       id, state: "opening", loaded: undefined, holds: 0, busy: 0, lastUsed: Date.now(), timer: undefined, closed: undefined,
-      ready: (async () => {
+      // Register the entry before calling open, which can itself initiate shutdown.
+      ready: Promise.resolve().then(async () => {
+        if (closing !== undefined) return undefined;
         const document = await open(id);
         if (document === undefined) return undefined;
         const handler = createSyncHandler(schema, document.server, {
@@ -231,7 +234,7 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
           }),
         });
         return { document, handler };
-      })(),
+      }),
     };
     entry.ready.then((loaded) => {
       if (loaded === undefined) { entries.delete(id); return; }
@@ -255,10 +258,13 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
   /** Holds a document open until `release()`; opens it when needed. */
   async function hold(id: string): Promise<{ loaded: Loaded<S>; release(): void } | Refusal> {
     for (;;) {
+      if (closing !== undefined) return "closing";
       let entry = entries.get(id);
       if (entry?.state === "closing") { await entry.closed; continue; }
       if (entry === undefined) {
-        if (!(await makeRoom())) return "full";
+        const room = await makeRoom();
+        if (closing !== undefined) return "closing";
+        if (!room) return "full";
         // Another request may have started it while this one waited for room; nothing awaits between here and start().
         entry = entries.get(id) ?? (entries.size < maxDocuments ? start(id) : undefined);
         if (entry === undefined) continue;
@@ -266,7 +272,12 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
       entry.holds++;
       clearTimeout(entry.timer);
       let loaded: Loaded<S> | undefined;
-      try { loaded = await entry.ready; } catch (error) { entry.holds--; throw error; }
+      try { loaded = await entry.ready; } catch (error) {
+        entry.holds--;
+        if (closing !== undefined) return "closing";
+        throw error;
+      }
+      if (closing !== undefined) { entry.holds--; return "closing"; }
       if (loaded === undefined) { entry.holds--; return "unknown"; }
       // It may have started closing, for a storage failure, while this request waited.
       if (entry.state === "closing") { entry.holds--; continue; }
@@ -285,15 +296,17 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
   }
 
   async function handle(request: Request): Promise<Response> {
-    if (closing !== undefined) return reply(503, "The host is closing");
+    if (closing !== undefined) return reply(503, HOST_CLOSING);
     const id = documentId(request);
     if (id === undefined) return reply(404, "Unknown document");
     if (authorizeDocument !== undefined && !(await authorizeDocument(request, id))) return reply(403, "Forbidden");
     let held: Awaited<ReturnType<typeof hold>>;
     try { held = await hold(id); } catch (error) {
+      if (closing !== undefined) return reply(503, HOST_CLOSING);
       const holder = heldElsewhere(error);
       return holder === undefined ? reply(503, "The document could not be opened", { "Retry-After": "1" }) : elsewhere(request, holder);
     }
+    if (held === "closing") return reply(503, HOST_CLOSING);
     if (held === "unknown") return reply(404, "Unknown document");
     if (held === "full") return reply(503, "Too many open documents", { "Retry-After": "1" });
     try { return await held.loaded.handler(request); }
@@ -329,21 +342,24 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
         try { socket.close(code, reason); } catch { /* Already closing. */ }
       };
       void (async () => {
-        if (closing !== undefined) { shut(1001, "The host is closing"); return; }
+        if (closing !== undefined) { shut(1001, HOST_CLOSING); return; }
         const id = documentId(request);
         if (id === undefined) { shut(1008, "Unknown document"); return; }
         try {
           if (authorizeDocument !== undefined && !(await authorizeDocument(request, id))) { shut(1008, "Forbidden"); return; }
           const held = await hold(id);
+          if (held === "closing") { shut(1001, HOST_CLOSING); return; }
           if (held === "unknown") { shut(1008, "Unknown document"); return; }
           if (held === "full") { shut(1013, "Too many open documents"); return; }
           try {
             if (ended) return;
+            if (closing !== undefined) { shut(1001, HOST_CLOSING); return; }
             // The handler counts the socket from here, so the document stays open while it is.
             target = held.loaded.handler.accept(socket, request);
             for (const message of waiting.splice(0)) target.message(message);
           } finally { held.release(); }
         } catch (error) {
+          if (closing !== undefined) { shut(1001, HOST_CLOSING); return; }
           const holder = heldElsewhere(error);
           // A close reason is at most 123 bytes.
           if (holder !== undefined) shut(1013, `Held by ${holder}`.slice(0, 120));
@@ -365,11 +381,13 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
       };
     },
     async use<T>(id: string, work: (server: ServerDocument<S>) => T | Promise<T>): Promise<T> {
-      if (closing !== undefined) throw new Error("The host is closing");
+      if (closing !== undefined) throw new Error(HOST_CLOSING);
       const held = await hold(id);
+      if (held === "closing") throw new Error(HOST_CLOSING);
       if (held === "unknown") throw new Error(`Unknown document: ${id}`);
       if (held === "full") throw new Error("Too many open documents");
       try {
+        if (closing !== undefined) throw new Error(HOST_CLOSING);
         const { document, handler } = held.loaded;
         // The change and its save share one turn of the queue, so an unload waits for both.
         return await handlerInternals(handler).apply(() => work(document.server));
@@ -384,15 +402,17 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
         const held = await hold(id);
         if (typeof held === "object") held.release();
         return undefined;
-      } catch (error) { return heldElsewhere(error); }
+      } catch (error) { return closing === undefined ? heldElsewhere(error) : undefined; }
     },
     restore(id: string, snapshot: unknown) {
       return made.use(id, (server) => restoreServer(schema, server, snapshot));
     },
     close(): Promise<void> {
-      closing ??= (async () => {
-        await Promise.all([...entries.values()].map((entry) => unload(entry)));
-      })();
+      if (closing !== undefined) return closing;
+      const shutdown = Promise.withResolvers<void>();
+      // A socket's close callback can call back into the host during unload.
+      closing = shutdown.promise;
+      void Promise.all([...entries.values()].map(unload)).then(() => shutdown.resolve(), shutdown.reject);
       return closing;
     },
   });
