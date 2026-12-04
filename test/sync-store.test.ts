@@ -350,9 +350,36 @@ describe("connectSync with a store", () => {
     const corrupt = await db.open("corrupt");
     await corrupt.save({ clientId: "client-1" });
     await assert.rejects(connectSync(Board, { transport: h.transport(), pollInterval: 0, store: corrupt }));
+    const reopened = await db.open("corrupt");
+    assert.deepEqual(await reopened.load(), { clientId: "client-1" });
 
     const other = await db.open("other");
     await assert.rejects(connectSync(Board, { transport: h.transport(), store: other, save() {} }), TypeError);
+    const afterInvalidOptions = await db.open("other");
+    assert.equal(await afterInvalidOptions.load(), undefined);
+  });
+
+  for (const phase of ["load", "register", "save"]) it(`closes both resources when startup fails during ${phase}`, async (t) => {
+    const h = harness(), transport = h.transport();
+    const failure = new Error(`Startup ${phase} failed`);
+    const closeStore = t.mock.fn(() => { if (phase === "load") throw new Error("Store close failed"); });
+    const closeTransport = t.mock.fn(() => { if (phase === "load") throw new Error("Transport close failed"); });
+
+    await assert.rejects(connectSync(Board, { pollInterval: 0, store: {
+      async load() { if (phase === "load") throw failure; return undefined; },
+      async save() { if (phase === "save") throw failure; },
+      async clear() {},
+      close: closeStore,
+    }, transport: {
+      ...transport,
+      async register() {
+        if (phase === "register") throw failure;
+        return transport.register();
+      },
+      close: closeTransport,
+    } }), (cause) => cause === failure);
+    assert.equal(closeStore.mock.callCount(), 1);
+    assert.equal(closeTransport.mock.callCount(), 1);
   });
 
   it("runs one writer per tab from one key and lets a later tab send a closed tab's edits", async (t) => {
@@ -394,21 +421,34 @@ describe("connectSync with a store", () => {
   });
 
   it("restarts from a snapshot into the same store, replacing the old session's checkpoint", async (t) => {
-    const h = harness(), db = idb(t);
+    const db = idb(t);
     const server = createServer(Board, { maxHistory: 0 });
+    const closeTransport = t.mock.fn(() => {});
     const transport: SyncTransport = {
       async register() { return { clientId: server.openClient(), snapshot: wire(server.snapshot()) }; },
       async submit(batch) { server.receive(decodeClientBatch(Board, wire(batch))); },
       async reject(batch) { server.reject(decodeClientBatch(Board, wire(batch))); },
       async commitsSince(watermark) { return wire(server.commitsSince(watermark)); },
+      close: closeTransport,
     };
-    void h;
     const store = await db.open();
     const first = await connectSync(Board, { transport, pollInterval: 0, store });
+    t.after(() => first.close());
     const peer = server.openClient();
     server.receive({ clientId: peer, seq: 1, operations: [{ type: "value/set", path: "count", value: 1 }] });
     assert.equal(await first.sync(), false);
     assert.equal(first.status, "gap");
+
+    const before = await store.load();
+    const failure = new Error("Restart checkpoint could not be saved");
+    const save = t.mock.method(store, "save", async () => { throw failure; });
+    await assert.rejects(first.restartFromSnapshot(), (cause) => cause === failure);
+    save.mock.restore();
+    assert.equal(first.status, "gap");
+    assert.deepEqual(await store.load(), before);
+    assert.equal(closeTransport.mock.callCount(), 0);
+    await assert.rejects(db.open(), CheckpointLockedError, "the old client still holds the lock");
+
     const next = await first.restartFromSnapshot();
     t.after(() => next.close());
     assert.equal(first.status, "closed");

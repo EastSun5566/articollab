@@ -147,6 +147,7 @@ export interface PresenceSyncClient<S extends SchemaShape, P extends JsonValue =
 /**
  * Creates or restores a document and keeps it synchronized through `transport`.
  * The client owns the document's `onBatch`: local edits are scheduled for submission automatically.
+ * If startup fails, calls `close()` on the supplied store and transport and rejects with the startup error.
  */
 export function connectSync<S extends SchemaShape, P extends JsonValue = JsonValue>(
   schema: DocumentSchema<S>,
@@ -156,11 +157,17 @@ export function connectSync<S extends SchemaShape>(
   schema: DocumentSchema<S>,
   options: ConnectSyncOptions<S>
 ): Promise<SyncClient<S>>;
-export function connectSync<S extends SchemaShape>(
+export async function connectSync<S extends SchemaShape>(
   schema: DocumentSchema<S>,
   options: ConnectSyncOptions<S>
 ): Promise<SyncClient<S>> {
-  return start(schema, options, false);
+  try {
+    return await start(schema, options, false);
+  } catch (cause) {
+    try { options.store?.close(); } catch { /* Preserve the startup error. */ }
+    try { options.transport.close?.(); } catch { /* Preserve the startup error. */ }
+    throw cause;
+  }
 }
 
 /** `restarting` registers a new session even when the store holds a checkpoint. */
