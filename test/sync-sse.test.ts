@@ -3,6 +3,8 @@ import { describe, it } from "node:test";
 
 import { readServerSentEvents, type ServerSentEvent } from "../packages/sync/dist/sse.js";
 
+const maxBytes = 4 * 1024 * 1024;
+
 /** Streams `text` split at the given character offsets, encoded as UTF-8. */
 function chunked(text: string, cuts: readonly number[]): ReadableStream<Uint8Array> {
   const bytes = new TextEncoder().encode(text);
@@ -49,5 +51,39 @@ describe("readServerSentEvents", () => {
     assert.deepEqual((await events("event: commits\n\ndata: complete\n\nevent: commits\ndata: cut off")).seen,
       [{ type: "message", data: "complete", id: undefined }]);
     assert.deepEqual((await events("id: 3\nretry: 10\nunknown: x\n\n")).seen, []);
+  });
+
+  it("limits each UTF-8 line and permits multiple full events in one chunk", async () => {
+    const payload = "é".repeat((maxBytes - "data: ".length) / 2);
+    const frame = `data: ${payload}\n\n`;
+    const { seen } = await events(frame + frame);
+    assert.deepEqual(seen.map((event) => event.data.length), [payload.length, payload.length]);
+
+    const body = chunked(`data: ${payload}é\n\n`, [maxBytes + 1]);
+    await assert.rejects(readServerSentEvents(body, () => assert.fail("oversized line delivered")), /SSE line exceeds 4 MiB/);
+    assert.equal(body.locked, false);
+  });
+
+  it("rejects an oversized multi-line event before delivery", async () => {
+    const line = `data: ${"字".repeat(Math.floor(maxBytes / 5))}\n`;
+    const body = chunked(line + line + "\n", [maxBytes - 3]);
+    await assert.rejects(readServerSentEvents(body, () => assert.fail("oversized event delivered")), /SSE event exceeds 4 MiB/);
+    assert.equal(body.locked, false);
+  });
+
+  it("releases the reader on EOF and cancels it when a callback throws", async () => {
+    const complete = chunked("data: complete\n\n", []);
+    await readServerSentEvents(complete, () => {});
+    assert.equal(complete.locked, false);
+
+    const failure = new Error("callback failed");
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode("data: event\n\n")); },
+      async cancel() { cancelled = true; throw new Error("cancellation failed"); },
+    });
+    await assert.rejects(readServerSentEvents(body, () => { throw failure; }), (error) => error === failure);
+    assert.equal(cancelled, true);
+    assert.equal(body.locked, false);
   });
 });

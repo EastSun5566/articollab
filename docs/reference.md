@@ -976,6 +976,10 @@ In 0.14, a host whose `open` rejects with a `CheckpointLockedError` that has a `
 - The sync client catches up from its last applied sequence before resuming push. Custom `EventSource` consumers should also call `GET /commits` before reconnecting after an unexpected end.
 - This limit covers the handler's queue; HTTP and socket buffers are separate.
 
+#### Client receive limit
+
+The HTTP transport limits each SSE line and the combined non-comment lines of each event to 4 MiB of UTF-8 content, excluding line endings. When either limit is exceeded, the transport cancels the stream. The sync client catches up through `GET /commits` from its last applied sequence and reconnects with backoff.
+
 ### WebSocket
 
 #### Server
