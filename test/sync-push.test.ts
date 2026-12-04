@@ -235,6 +235,66 @@ describe("connectSync push", () => {
     await assert.rejects(a.sync(), (error) => error === failure);
   });
 
+  it("catches up from the last applied commit when the SSE reader reaches its limit", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.mock.method(Math, "random", () => 1);
+    const server = createServer(Board);
+    const peer = server.openClient();
+    const requests: string[] = [];
+    const encoder = new TextEncoder();
+    const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
+    let cancelled = 0;
+    const a = await connectSync(Board, { pollInterval: 0, retry: { initialDelay: 100 },
+      transport: createHttpTransport({ url: "http://sync.test/", async fetch(input) {
+        const url = new URL(input instanceof Request ? input.url : input);
+        if (url.pathname === "/clients") {
+          return Response.json({ clientId: server.openClient(), snapshot: server.snapshot() }, { status: 201 });
+        }
+        const since = Number(url.searchParams.get("since"));
+        requests.push(`${url.pathname}:${since}`);
+        if (url.pathname === "/commits") return Response.json(server.commitsSince(since));
+        assert.equal(url.pathname, "/events");
+        return new Response(new ReadableStream<Uint8Array>({
+          start(controller) { streams.push(controller); },
+          cancel() { cancelled++; },
+        }), { headers: { "Content-Type": "text/event-stream" } });
+      } }),
+    });
+    t.after(() => {
+      a.close();
+      if (cancelled === 0) streams[0]?.close();
+      streams[1]?.close();
+    });
+    const applied: number[] = [];
+    a.doc.on("change", (event) => { if (event.origin === "server") applied.push(event.commit.serverSeq); });
+    const write = (seq: number) => server.receive({ clientId: peer, seq, operations: [{ type: "value/set", path: "count", value: seq }] }).commit;
+    await a.sync(); await settle();
+    const first = write(1);
+    streams[0]!.enqueue(encoder.encode(`event: commits\ndata: ${JSON.stringify([first])}\n\n`));
+    await settle();
+    assert.deepEqual(applied, [1]);
+
+    write(2);
+    streams[0]!.enqueue(encoder.encode(`data: ${"é".repeat(2 * 1024 * 1024)}`));
+    await settle();
+    assert.equal(cancelled, 1);
+    assert.equal(a.push, "off");
+    assert.equal(a.error, undefined);
+    assert.deepEqual(applied, [1, 2]);
+    assert.deepEqual(requests, ["/commits:0", "/events:0", "/commits:1"]);
+
+    t.mock.timers.tick(99); await settle();
+    assert.equal(streams.length, 1);
+    t.mock.timers.tick(1); await settle();
+    assert.equal(a.push, "open");
+    assert.equal(requests.at(-1), "/events:2");
+    const next = write(3);
+    streams[1]!.enqueue(encoder.encode(`event: commits\ndata: ${JSON.stringify([next])}\n\n`));
+    await settle();
+    assert.deepEqual(applied, [1, 2, 3]);
+    assert.equal(a.doc.state.count.value, 3);
+  });
+
   for (const reason of ["eof", "network", "408", "429", "503"] as const) it(`keeps push ${reason} recoverable with catch-up and backoff`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     t.mock.method(Math, "random", () => 1);
