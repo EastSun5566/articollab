@@ -118,8 +118,10 @@ export interface SyncHandler {
 interface HandlerHooks {
   /** Called with the number of requests in progress, event streams and sockets, when it changes. */
   activity?: (busy: number) => void;
-  /** Called once when checkpoint storage fails. */
-  failure?: () => void;
+  /** Called once when checkpoint storage fails, with the original error. */
+  failure?: (cause: unknown) => void;
+  /** Reports errors hidden behind a generic response. */
+  error?: (cause: unknown) => void;
 }
 
 /** Internal access for `createSyncHost`: its hooks, the current activity and the write queue. */
@@ -283,11 +285,11 @@ export function createSyncHandler<S extends SchemaShape>(
       else await options.saveCheckpoint?.(server.checkpoint());
       return true;
     }
-    catch {
+    catch (cause) {
       failed = true;
       for (const subscriber of [...subscribers]) subscriber.close();
       for (const socket of [...sockets]) socket.end(1011, "Checkpoint storage failed");
-      hooks.failure?.();
+      hooks.failure?.(cause);
       return false;
     }
   }
@@ -376,7 +378,7 @@ export function createSyncHandler<S extends SchemaShape>(
       const clientId = opened;
       // Outside the queue: recording the owner must not hold up other writers.
       try { await registered(request, { clientId }); return reply; }
-      catch {
+      catch (cause) {
         // Nobody may use a session whose owner was not recorded.
         return admit(async () => {
           if (failed) return failure(503, STORAGE_FAILED);
@@ -385,7 +387,7 @@ export function createSyncHandler<S extends SchemaShape>(
             if (!(await saved())) return failure(500, "Checkpoint could not be saved");
           }
           return failure(500, "Client session could not be recorded");
-        });
+        }).finally(() => hooks.error?.(cause));
       }
     },
     async write(kind, input, allowed) {
@@ -587,7 +589,7 @@ export function createSyncHandler<S extends SchemaShape>(
     requests++;
     activity();
     try { return await handle(request); }
-    catch { return error(500, "Internal server error"); }
+    catch (cause) { hooks.error?.(cause); return error(500, "Internal server error"); }
     finally { requests--; activity(); }
   };
   const made: SyncHandler = Object.assign(handler, {

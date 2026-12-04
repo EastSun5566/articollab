@@ -18,7 +18,7 @@ function storage() {
   const saved = new Map<string, { checkpoint: unknown; entries: unknown[] }>();
   const locked = new Set<string>();
   const opened: string[] = [];
-  let failAppends = 0;
+  let appendFailure: Error | undefined;
   function store(id: string): ServerStore {
     if (locked.has(id)) throw new Error(`Opened twice: ${id}`);
     locked.add(id);
@@ -30,7 +30,11 @@ function storage() {
         return data === undefined ? undefined : { checkpoint: structuredClone(data.checkpoint), entries: structuredClone(data.entries) };
       },
       append: async (entries) => {
-        if (failAppends > 0) { failAppends--; throw new Error("disk full"); }
+        if (appendFailure !== undefined) {
+          const failure = appendFailure;
+          appendFailure = undefined;
+          throw failure;
+        }
         saved.get(id)!.entries.push(...structuredClone(entries));
       },
       compact: async (checkpoint) => { saved.set(id, { checkpoint: structuredClone(checkpoint), entries: [] }); },
@@ -39,7 +43,7 @@ function storage() {
   }
   return {
     saved, locked, opened, store,
-    failNextAppend() { failAppends = 1; },
+    failNextAppend(error: Error) { appendFailure = error; },
   };
 }
 
@@ -169,22 +173,62 @@ describe("createSyncHost", () => {
   });
 
   it("unloads a document whose storage failed, and serves it again from its store", async (t) => {
-    const errors: string[] = [];
-    const { host, stores } = setup(t, { onError: (error, id) => { errors.push(`${id}: ${String(error)}`); } });
+    const failure = new Error("disk full");
+    const errors: { error: unknown; id: string }[] = [];
+    const { host, stores } = setup(t, { onError: (error, id) => { errors.push({ error, id }); } });
     const fetch: typeof globalThis.fetch = async (input, init) => host(new Request(input, init));
     const writer = await connectSync(Board, { transport: createHttpTransport({ url: base + "doc/", fetch }), pollInterval: 0, push: false });
     t.after(() => { writer.close(); });
     writer.doc.state.items.push("first");
     assert.equal(await writer.sync(), true);
-    stores.failNextAppend();
+    stores.failNextAppend(failure);
     writer.doc.state.items.push("second");
     await writer.sync().catch(() => false);
     await until(() => !stores.locked.has("doc"), "the failed document to unload");
-    assert.ok(errors.some((error) => error.startsWith("doc: Error: Checkpoint storage failed")), errors.join("\n"));
+    const reported = errors.find(({ error }) => error instanceof Error && error.message === "Checkpoint storage failed: doc");
+    assert.ok(reported);
+    assert.equal(reported.id, "doc");
+    assert.ok(reported.error instanceof Error);
+    assert.equal(reported.error.cause, failure);
     // The writer resubmits its unsaved batch to the reopened document.
     await until(() => writer.status !== "syncing", "the failed sync to settle");
     assert.equal(await writer.sync(), true);
     assert.deepEqual(await host.use("doc", (server) => server.snapshot().data.items.values), ["first", "second"]);
+  });
+
+  it("reports registration hook failures without exposing them or retaining unowned sessions", async (t) => {
+    const failure = new Error("writer lookup failed");
+    const reports: { error: unknown; id: string }[] = [];
+    const { host, post } = setup(t, {
+      registered() { throw failure; },
+      onError(error, id) { reports.push({ error, id }); throw new Error("logger failed"); },
+    });
+    const reply = await post("doc/clients", {});
+    assert.equal(reply.status, 500);
+    const body = { error: "Client session could not be recorded" };
+    assert.deepEqual(await reply.json(), body);
+
+    const sent = Promise.withResolvers<string>();
+    const connection = host.accept({ send(message) { sent.resolve(message); }, close() {} }, new Request(base + "doc/socket"));
+    t.after(() => connection.close());
+    connection.message(JSON.stringify({ id: 1, type: "register" }));
+    assert.equal(await sent.promise, JSON.stringify({ id: 1, status: 500, body }));
+
+    assert.deepEqual(reports.map(({ id }) => id), ["doc", "doc"]);
+    for (const { error } of reports) assert.equal(error, failure);
+    assert.deepEqual(await host.use("doc", (server) => server.checkpoint().clients), []);
+  });
+
+  it("reports unexpected HTTP handler errors with the document ID and keeps the generic response", async (t) => {
+    const failure = new Error("authorization backend unavailable");
+    const onError = t.mock.fn<(error: unknown, id: string) => void>();
+    const { get } = setup(t, { authorize() { throw failure; }, onError });
+    const reply = await get("doc/commits?since=0");
+    assert.equal(reply.status, 500);
+    assert.deepEqual(await reply.json(), { error: "Internal server error" });
+    assert.equal(onError.mock.callCount(), 1);
+    assert.equal(onError.mock.calls[0]?.arguments[0], failure);
+    assert.equal(onError.mock.calls[0]?.arguments[1], "doc");
   });
 
   it("holds socket messages until the document opens, and refuses sockets it cannot serve", async (t) => {

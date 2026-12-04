@@ -865,7 +865,8 @@ With `pool`, any connections:
 - A document is opening, open or closing. Requests that arrive while it opens wait for that one `open`. A request for a closing document waits for it to close, then opens it again.
 - A document is busy while a request reaches its handler, an event stream or socket is open on it, or `use()` runs. After `idleTimeout` milliseconds idle (default 60000, `0` for at once) it is unloaded: `handler.close()`, then the document's `close()`. A failed close goes to `onError`.
 - At most `maxDocuments` documents (default 1000) are opening, open or closing at once. At the limit, opening another waits for a closing one to finish, or unloads the least recently used idle one and waits for that. When every one is opening or busy, the host answers 503 `{ error: "Too many open documents" }` with `Retry-After: 1`.
-- When a document's handler reports a failed save, the host reports it to `onError` and unloads the document at once.
+- When a save fails, the host reports an error with the original storage failure in its `cause` and unloads the document at once.
+- `onError(error, id)` also receives the original error from a failed `registered` callback or an unexpected HTTP handler failure. HTTP responses and socket replies use fixed error messages.
 - Timers do not keep a Node.js process alive.
 
 #### Sockets, changes and closing
