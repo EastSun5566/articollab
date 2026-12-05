@@ -1,8 +1,8 @@
 # Recovery
 
-Use a snapshot for a new writer and a checkpoint to resume an existing one. Before resubmitting work, catch up so already-accepted batches are acknowledged first. The [sync adapter](sync.md) follows these rules for you; this page explains them for custom transports.
+Use a snapshot to start a new writer. Use a checkpoint to resume a writer and keep its pending edits. The [sync adapter](sync.md) handles recovery for you. Follow these steps if you write your own transport.
 
-The snippets use `Board` from [Collections](collections.md) and import factories/decoders from `"@articollab/core"`. `sendLater` is your application's outbound buffer, not a package helper. These are synchronous, in-memory steps; your transport must coordinate catch-up with live delivery.
+The examples use `Board` from [Collections](collections.md) and factories and decoders from `"@articollab/core"`. Supply your own `sendLater` callback to queue outgoing batches. Coordinate catch-up with live delivery so you apply each commit once, in order.
 
 ## Late join: a snapshot
 
@@ -16,7 +16,7 @@ const late = createClient(Board, {
 });
 ```
 
-The client immediately sees the snapshot's authoritative state, starts at its watermark, and has no pending work. Its first local batch uses seq 1.
+The writer starts at the snapshot's server sequence with no pending edits. Its first batch has `seq: 1`.
 
 Persist a newly opened session before handing out its ID when recovery matters. Ensure snapshot acquisition and subsequent commit delivery have a gap-free handoff.
 
@@ -33,7 +33,7 @@ const restored = createClient(Board, {
 });
 ```
 
-Restore preserves identity, pending payloads and allocation progress. It reconstructs the optimistic view and any conflict without sending a batch or emitting change. Do not call `openClient()` again for this writer.
+Reuse the original session. Restoring recreates the local view from the checkpoint and pending edits without sending a batch or emitting a change event.
 
 To rebuild the server, use its own saved checkpoint and supply application policy/options again:
 
@@ -44,19 +44,15 @@ const server = createServer(Board, {
 });
 ```
 
-Here `resolve` is your existing synchronous policy; omit it for accept-only behavior. Restore retains authoritative state, open sessions, allocation progress, retry results and bounded history. A client snapshot is not a server checkpoint.
+Pass your existing `resolve` policy if you use one. The server checkpoint restores open sessions, retry results and the retained commit history.
 
 Use the same schema/document lineage and the original still-open session. Only one writer may use a client ID. Disconnect or reload is not permanent session closure.
 
 ### Text snapshot boundaries
 
-Text snapshots preserve each visible element, including surrogate halves inserted separately. One `insert(0, "😀")` creates one element. Separate insertions of `"\ud83d"` and `"\ude00"` create two; although both cases join to the same string, their lengths, IDs and editing indices differ.
+Text snapshots keep separate elements separate, even when joining two surrogate halves produces one emoji. The optional `surrogateBoundaries` field records where to split them on restore. Upgrade all readers before sharing snapshots that use this field. See the [snapshot reference](reference.md#snapshots).
 
-Ordinary Text snapshots are `{ idList, value }`, plus `marks` and `blocks` when the Text is formatted. Only when joining would merge separate surrogate elements does saving add `surrogateBoundaries`, an array of UTF-16 offsets in `value`. For the two-half example it is `[1]`. This field is an encoding detail: Text operations and observer notifications still use element indices. Snapshot and checkpoint restore preserve the original IDs, element boundaries and tombstones.
-
-New runtimes accept existing valid snapshots without conversion. Older runtimes reject the new field, so upgrade every reader that may receive an affected snapshot or checkpoint. Batch/commit operations and checkpoint envelopes have not changed; this is not a promise of bidirectional format compatibility.
-
-If an older snapshot already lost the boundaries and its present-ID count no longer matches its text, restore still fails. Do not guess segmentation, discard IDs or clear checkpoints. Preserve the original data and any still-running state or operation records; recovery of such data needs separate investigation, not automatic migration.
+If an older snapshot lost those boundaries, its text may no longer match its saved IDs. Keep the original snapshot, checkpoints and any operation records. Restore cannot infer the missing boundaries.
 
 ## Catch up before resubmitting
 
@@ -72,13 +68,13 @@ for (const commit of commits) restored.receive(commit);
 
 For example, batch 1 may have been accepted before the connection lost its response, while batch 2 was never submitted. Catch-up acknowledges batch 1. Only batch 2 still needs submission.
 
-After catch-up, submit the **current earliest** pending batch, deliver its result in order, then read the checkpoint again. Do not save and resend a stale pending array. Confirm that the submitted batch was acknowledged before choosing the next one; successful submission alone is not confirmation.
+After catch-up, submit the earliest batch still pending. Apply its commit in order, then read pending again before choosing the next batch.
 
 A result of `null` means the complete suffix is unavailable: the server keeps `maxHistory` commits, 1000 by default, not a byte limit. Do not replace the checkpoint with a fresh snapshot, which loses pending work. [Rebase](#coming-back-after-a-long-time-offline) instead.
 
 ## Coming back after a long time offline
 
-With Articollab 0.14 or later, a writer the server's history no longer reaches can start again from the server's current document and keep its unsent edits. The server knows how far it got with each writer session: `server.listClients()` gives each session's `lastSeq`, the last batch it processed from that writer.
+If the server no longer has the commits a writer missed, resume it from the latest snapshot. Use `server.listClients()` to get the last batch the server processed for that writer.
 
 ```ts
 const commits = server.commitsSince(watermark);
@@ -90,12 +86,9 @@ if (commits === null) {
 }
 ```
 
-`doc.rebase(snapshot, processedSeq)`:
+`doc.rebase(snapshot, processedSeq)` drops batches through `processedSeq` because the snapshot already accounts for them. Their `settled` promises stay pending because the original commits are unavailable. The client replays later batches and [blocks](#blocked-pending) at the first conflict.
 
-- **Drops what the server has.** Pending batches up to `processedSeq` are already in the snapshot. Their `settled` promises stay pending, because their commits are no longer available.
-- **Replays the rest.** Later batches are replayed on top of the snapshot, as after any commit. One that depends on an edit the server dropped [blocks](#blocked-pending).
-- **Keeps what both hold.** Elements both hold keep their identity, so cursors and editors stay in place.
-- **Reports one change.** Observers get the visible difference, and `change` listeners get `{ origin: "rebase", serverSeq }`. Tell the user the document caught up.
+Elements present in both versions keep their IDs. When the view changes, observers get the difference and change listeners receive `{ origin: "rebase", serverSeq }`.
 
 Then send the remaining pending batches as usual, in the same session. The [sync adapter](sync.md#status-and-failures) does all of this on its own. A session the server closed cannot resume: preserve the checkpoint.
 

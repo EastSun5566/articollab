@@ -1,12 +1,10 @@
 # Concepts
 
-An immediate local result is not the same as confirmed shared state. This page explains the distinction and why Articollab uses a server order and stable element identities.
+Your edits appear immediately. The server confirms which edits become part of the shared document.
 
 ## Why a server decides
 
-The server is the authority for shared state. It orders batches and can apply application policy before deciding their effect. Every client then reconciles against the same ordered results.
-
-Clients edit optimistically so a view does not wait for a network round trip. This gives responsive local editing, but an edit can later change or disappear if the server transforms or rejects it. Unlike a CRDT, this model relies on server commits rather than independent merging.
+Each client shows its own edits before the server responds. This is optimistic editing. The server puts batches in order and can change or reject them. Clients apply the same server commits to agree on the shared state.
 
 ## Four stages of an edit
 
@@ -40,7 +38,7 @@ A client must receive commits 1, 2, 3 in order, exactly once. Its own commit 3 c
 
 ## Replay keeps unconfirmed edits visible
 
-A client keeps authoritative state separately from pending batches. Its visible state is the authoritative state with the complete replayable pending prefix applied.
+A client keeps the last confirmed server state and its pending batches. To show the current document, it starts with the server state and applies pending batches in order until one fails.
 
 Suppose the authoritative score is 1 and you locally set it to 5:
 
@@ -50,20 +48,16 @@ Suppose the authoritative score is 1 and you locally set it to 5:
 | A peer sets the score to 2 | 2 | 5 |
 | The server rejects your pending write | 2 | 2 |
 
-The peer's result changes the base, but your pending write still applies over it. Rejection removes that write, revealing the base.
-
-Replay uses the recorded operations, not a rerun of your transaction callback. A pending `set(5)` stays `set(5)`; it is not an intent such as “increment the latest score.” To record increments, use a [Counter](collections.md#counter-additions-that-all-count): a pending `add(1)` replays as an addition to the latest total.
+Replay applies the recorded operations. A pending `set(5)` still sets the score to `5`, even when the server has a newer score. To add to the latest score, record `add(1)` with a [Counter](collections.md#counter-additions-that-all-count).
 
 ## Why List and Text use stable IDs
 
 An index changes when another writer inserts or deletes before it. List/Text convert local indices to stable insertion anchors and deletion targets when you edit, so the operation still refers to the intended element during replay.
 
-Deleted identities remain as tombstones: known deleted positions can still anchor an insertion. However, a rejected insertion was never authoritative. A later pending deletion targeting it may become [blocked](recovery.md#blocked-pending).
+The document remembers positions of deleted elements as tombstones, so they can still anchor an insertion. If the server rejected an insertion, its ID may be unknown. A pending deletion targeting that ID can [block replay](recovery.md#blocked-pending).
 
 ## Core and application responsibilities
 
-The core provides collection semantics, sequence checks, reconciliation and checkpoint/decoder contracts. Your application supplies message delivery, storage, quotas, business validation, authentication and recovery decisions.
-
-For example, an open client session reserves a writer identity. It does not authenticate the caller or prevent a second process from using that identity.
+The core applies edits, checks their order and replays pending work. The [sync adapter](sync.md) can deliver edits and save checkpoints. Your app decides who can edit, what edits to accept and which writer session belongs to each caller.
 
 [Previous: Quick start](quick-start.md) · [Next: Collections](collections.md)

@@ -1,21 +1,17 @@
 # Articollab
 
-Build collaborative state in TypeScript. Each client shows its own edits at once, and the server decides the final order and result.
-
-Articollab 0.12 and later use scoped npm packages. For Articollab 0.11 and its original import paths, see the [0.11 documentation](https://github.com/EastSun5566/articollab/tree/v0.11.0/docs).
+Articollab lets people edit the same document in a TypeScript app. Each client shows its own edits immediately. The server puts edits in order and can accept, change or reject them.
 
 ## When to use it
 
-Use Articollab when the server must be able to accept, change or reject edits. For example, a task board can show a card move immediately while the server checks whether the move is allowed.
-
-Pick [collections](collections.md) for what you store: a whole JSON value, an ordered list, text with optional formatting, keyed values or counts. Every client uses the same document schema.
+On a task board, you can show a card move as soon as someone drags it. The server can still decide whether the move is allowed. Use the same [document schema](collections.md) on the server and each client.
 
 ## Connect your application
 
-Use the [sync adapter](sync.md) to carry edits and commits over HTTP or a WebSocket, or write your own transport. In React, read them with the [hooks](react.md); edit formatted text in [ProseMirror](prosemirror.md) or [Tiptap](tiptap.md), and plain text or code in [CodeMirror](codemirror.md). Attach [comment threads](comments.md) to text in any of them.
+- Use the [sync adapter](sync.md) to send edits over HTTP or WebSocket and [save server data](sync.md#persist-the-server) to files or Postgres.
+- Read document state with the [React hooks](react.md).
+- Connect an editor with [ProseMirror](prosemirror.md), [Tiptap](tiptap.md) or [CodeMirror](codemirror.md). Use [comment threads](comments.md) to attach a discussion to text.
 
-Your application still owns authentication, where the server is saved (a [server store](sync.md#persist-the-server) writes it to files or Postgres) and making sure each writer opens the right document. When you change versions with saved data, read [Upgrading](upgrading.md).
-
-To start from a working app, copy the [Tiptap and React starter](https://github.com/EastSun5566/articollab/tree/main/templates/tiptap-react#readme).
+Your app authenticates users, grants access and ties each saved writer to the right document. Use the [upgrade guide](upgrading.md) when changing versions with saved data.
 
 [Next: Quick start](quick-start.md)

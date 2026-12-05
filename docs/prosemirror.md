@@ -1,10 +1,8 @@
 # ProseMirror
 
-Edit a formatted [Text](collections.md#format-text) in a [ProseMirror](https://prosemirror.net) editor. The `textSync` plugin writes each local change to the Text and shows changes from elsewhere in the editor. It compares only the part of the document a change touched, so typing costs about the same in a long document as in a short one.
+Connect a [ProseMirror](https://prosemirror.net) editor to a shared [Text](collections.md#format-text). The `textSync` plugin applies local edits to the Text and updates the editor when other writers edit it.
 
 ## Install
-
-The scoped packages start with Articollab 0.12.
 
 ```sh
 pnpm add @articollab/core @articollab/sync @articollab/prosemirror \
@@ -12,7 +10,7 @@ pnpm add @articollab/core @articollab/sync @articollab/prosemirror \
   prosemirror-schema-list prosemirror-state prosemirror-view
 ```
 
-Import it from `"@articollab/prosemirror"`. Use `prosemirror-schema-basic` and `prosemirror-schema-list` for the editor's schema, or [map your own](#map-your-own-schema). For Tiptap, use the [Tiptap extension](tiptap.md).
+Use the example schema below or [map your own](#map-your-own-schema). For Tiptap, use the [Tiptap extension](tiptap.md).
 
 ## Define the Text
 

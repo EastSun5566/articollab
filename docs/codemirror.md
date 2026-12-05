@@ -1,16 +1,14 @@
 # CodeMirror
 
-Edit a [Text](collections.md#format-text) in a [CodeMirror 6](https://codemirror.net) editor, for plain text, code or Markdown. The `textSync` extension writes each local change to the Text and shows changes from elsewhere in the editor. It converts only the offsets a change touched, so typing costs about the same in a long document as in a short one.
+Connect [CodeMirror 6](https://codemirror.net) to a shared [Text](collections.md#text-unicode-code-points). The `textSync` extension syncs edits for plain text, code and Markdown.
 
 ## Install
-
-The CodeMirror binding requires Articollab 0.13 or later.
 
 ```sh
 pnpm add @articollab/core @articollab/sync @articollab/codemirror @codemirror/state @codemirror/view
 ```
 
-Import it from `"@articollab/codemirror"`. Any Text works, with or without marks.
+The extension works with or without Text marks.
 
 ## Create the editor
 

@@ -1,20 +1,18 @@
 # Tiptap
 
-Edit a formatted [Text](collections.md#format-text) in a [Tiptap](https://tiptap.dev) editor. The `ArticollabText` extension adds the [ProseMirror plugin](prosemirror.md) to the editor, with Tiptap commands for undo and redo. Typing costs about the same in a long document as in a short one.
+Add the `ArticollabText` extension to [Tiptap](https://tiptap.dev) to edit shared text. The extension also adds Tiptap commands for collaborative undo and redo.
 
 ## Install
 
-Use Tiptap 3. The scoped packages start with Articollab 0.12.
+Use Tiptap 3.
 
 ```sh
 pnpm add @articollab/core @articollab/sync @articollab/tiptap @tiptap/core @tiptap/pm @tiptap/starter-kit
 ```
 
-Import the extension from `"@articollab/tiptap"`.
+For a complete app, copy the [Tiptap and React starter](https://github.com/EastSun5566/articollab/tree/main/templates/tiptap-react#readme).
 
-To start from a working app instead, copy the [Tiptap and React starter](https://github.com/EastSun5566/articollab/tree/main/templates/tiptap-react#readme): a Vite app and a Node sync server.
-
-The extension uses the same `prosemirror-model`, `prosemirror-state` and `prosemirror-view` as Tiptap, through `@tiptap/pm`. npm, Yarn and pnpm install one copy of each when their versions agree. If the editor loads a second copy, creating it throws `TypeError`; then add the three packages to your own dependencies at the versions `@tiptap/pm` uses.
+Tiptap and the extension must use the same copies of `prosemirror-model`, `prosemirror-state` and `prosemirror-view`. If creating the editor throws a duplicate-copy `TypeError`, match those dependencies to the versions `@tiptap/pm` uses.
 
 ## Define the Text
 

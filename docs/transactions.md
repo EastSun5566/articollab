@@ -1,6 +1,6 @@
 # Transactions and events
 
-Use a transaction when several synchronous edits should travel as one batch. Use document-level events to refresh a view, not to infer acknowledgements or save checkpoints.
+Use a transaction to send related edits in one batch. Subscribe to events to update a view as the document changes.
 
 ## Batch related edits
 
@@ -97,8 +97,6 @@ If `onBatch` or an existing change listener throws, observers do not run for tha
 
 ## Update a list view incrementally
 
-This example uses List moves, which require [Articollab 0.9 or later](reference.md#compatibility).
-
 `List.observe()` works like `Text.observe()`, but a change is a splice, an in-place set or a move. Handle `set` and `move` separately so a row keeps its own key when only its value or position changes:
 
 ```ts
@@ -172,8 +170,6 @@ Writing the value a key already holds (by `Object.is`), deleting an absent key, 
 
 ## Undo and redo
 
-Undo requires [Articollab 0.10 or later](reference.md#compatibility).
-
 `createUndoManager(doc)` records this writer's own changes as steps and reverts them on request. Undo and redo are ordinary local edits: they are sent, resolved and acknowledged like any other batch.
 
 ```ts
@@ -224,7 +220,7 @@ Only this writer's changes are recorded, and undo never overwrites a later chang
 
 Undoing a deletion inserts the element again at its place with a new ID, which later steps follow. A Counter is never superseded: undo adds the opposite of this writer's additions, so other writers' additions stay. See the [exact rules](reference.md#undo-and-redo).
 
-To bring the whole document back to an earlier point instead, restore a saved snapshot. In Articollab 0.14, `restoreSnapshot(doc, snapshot)` makes the edits as one batch of this writer, and `handler.restore(snapshot)` makes them on the server. See [Versions and restore](sync.md#versions-and-restore).
+To restore a whole document, apply a [saved snapshot](sync.md#versions-and-restore) with `restoreSnapshot(doc, snapshot)` on the client or `handler.restore(snapshot)` on the server.
 
 ## Callback failure is not rollback
 
