@@ -1,6 +1,6 @@
 # Upgrading
 
-Every release can restore valid snapshots and checkpoints from the release before it, as long as the schema and document lineage stay the same. Pending batches keep their operations and sequence numbers.
+Check the notes for both versions before upgrading. When restoring saved data, use the same schema and document lineage. Keep pending batches with their original operations and sequence numbers.
 
 New operation types are different: a runtime that does not know an operation rejects it everywhere it appears, including pending work, retry records and history. So the order is always the same:
 
@@ -11,9 +11,13 @@ New operation types are different: a runtime that does not know an operation rej
 
 Keep the original checkpoints until you no longer need to roll back. Once saved data contains a new operation, rolling back means restoring those backups, not just installing the old package.
 
+## Upgrading from 0.14.0 to 0.14.1
+
+Saved data and wire formats stay the same. Check the new [WebSocket capacity](reference.md#websocket) and [SSE input limits](reference.md#client-receive-limit) if you serve many sockets per document or use a custom SSE server.
+
 ## Upgrading from 0.13 to 0.14
 
-No operation or snapshot format changes; 0.13 readers can share documents with it.
+Operation, snapshot and checkpoint formats stay the same. Readers on 0.13 and 0.14 can share a document.
 
 - **Resuming after a history gap.** `connectSync` now resumes a writer the server's history no longer reaches, instead of stopping in `"gap"`. It uses a new `POST resume` route and socket message.
   - Upgrade the server before the clients. An older server answers 404, and the client stops in `"gap"` as before.
@@ -25,6 +29,10 @@ No operation or snapshot format changes; 0.13 readers can share documents with i
 - **Compaction by size.** A server store now also compacts once the entries after its checkpoint reach `compactBytes`, 16 MiB by default, so a log of large changes compacts sooner than before. Pass a larger `compactBytes` to keep the old behavior.
 - **File store lock files.** `openFileStore` and `openFileServerStore` now coordinate across processes. Stop all processes using the same files before upgrading, since older versions do not participate in the same lock protocol. Ordinary crash recovery can take over a lock once the process has exited on the same machine, or after 30 seconds without a refresh elsewhere. If a crash interrupts an update to the lock itself, see [Recovering an interrupted lock update](reference.md#lock-files).
 - **Postgres lease table.** The lease table of Postgres stores on a pool gains an `address` column the first time a store opens. Hosts of both versions can share a database. A lease an older host holds reports no holder, or the address of a newer host that held it before and did not release it. A request for its document then gets 502 or 503, as before, and clients retry. Upgrade every host to forward reliably.
+
+## Upgrading from 0.12 to 0.13
+
+Wire and saved data formats stay the same. Use [`registered` and `authorize`](sync.md#authenticate-writers) to record and check who owns each writer session.
 
 ## Upgrading from 0.11 to 0.12
 

@@ -6,7 +6,7 @@ Assign a new JSON value, for example `task.value = { done: true }`. To let write
 
 ## Does a change event mean my edit was saved?
 
-No. A local change fires before submission, and an acknowledgement can leave visible state unchanged. To learn what the server did with an edit, make it with [`doc.track()`](server-wire.md#accept-transform-or-reject) and await its `settled` promise. To keep unsent edits, save the checkpoint after a successful receive; the [sync adapter](sync.md#persist-checkpoints) can do this for you.
+A local change event can fire before the server sees your edit. Use [`doc.track()`](server-wire.md#accept-transform-or-reject) and await `settled` to see what the server did. To keep unsent edits across a reload, [save client checkpoints](sync.md#persist-checkpoints).
 
 ## Can I resend a batch after a lost response?
 
@@ -14,11 +14,11 @@ No. A local change fires before submission, and an acknowledgement can leave vis
 
 ## What if history is too short?
 
-`commitsSince()` returns `null`. Preserve any pending work and follow the [history-gap recovery steps](recovery.md#catch-up-before-resubmitting).
+The [sync adapter](sync.md#status-and-failures) normally resumes the same writer from a fresh snapshot and keeps its unsent edits. If it stops in `gap`, keep the checkpoint. With a custom transport, follow the [manual recovery steps](recovery.md#coming-back-after-a-long-time-offline).
 
 ## Does cancelling pending undo accepted work?
 
-[Cancelling pending work](recovery.md#cancel-a-range-of-pending-work) confirms unprocessed batches without applying their edits. Accepted or transformed effects remain.
+Accepted changes stay in the document. [Cancelling pending work](recovery.md#cancel-a-range-of-pending-work) only skips batches the server has yet to process.
 
 ## Does the namespace check authenticate a writer?
 

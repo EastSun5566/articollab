@@ -1,10 +1,10 @@
 # Comments
 
-Attach comment threads to a range of a [Text](collections.md#text-unicode-code-points). The range follows its text as writers edit, and the server checks comments like any other change. Comments use two Maps and a range of cursors, so they need no new wire format. Ranges and highlights require Articollab 0.14 or later.
+Attach a comment thread to a [Text](collections.md#text-unicode-code-points) range. The highlight follows that text as writers edit the document.
 
 ## Store threads and comments
 
-Keep threads and comments in two Maps. Give each comment a key of its own, so replies two writers send at once are both kept:
+Store threads and replies in separate Maps. Give each reply its own key so two people can reply at the same time.
 
 ```ts
 import { defineDocument, map, text, type CursorRange } from "@articollab/core";

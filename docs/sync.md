@@ -1,6 +1,6 @@
 # Sync adapter
 
-Use `@articollab/sync` to submit edits and receive ordered commits over HTTP or a WebSocket. The client catches up before resubmitting and waits for each batch's acknowledgement before sending the next.
+Connect a writer to a server over HTTP or WebSocket. The sync client sends edits, receives commits in order and catches up after a disconnect.
 
 ## Install
 
@@ -9,8 +9,6 @@ Install the core and sync packages:
 ```sh
 pnpm add @articollab/core @articollab/sync
 ```
-
-Articollab 0.13 added `toNodeListener`, `toFetchRequest`, and the `registered` hook. If you use 0.12, follow the [0.12.0 Sync guide](https://github.com/EastSun5566/articollab/blob/v0.12.0/docs/sync.md).
 
 ## Serve the routes
 
@@ -37,12 +35,13 @@ export const handleSync = createSyncHandler(Board, server, {
 | `batches` | POST batch | Submit the next batch. The commit confirms it when delivered. |
 | `commits?since=n` | GET | Every commit after watermark `n`, or `null` when history no longer covers it |
 | `events?since=n` | GET | A `text/event-stream` of the commits after `n`, then each new commit; see [Live updates](#live-updates) |
+| `resume` | POST `{ clientId }` | Get a fresh snapshot and the last batch processed for this writer |
 | `rejections` | POST batch | Confirm cancellation when `allowRejections: true`. |
 | `presence` | POST `{ clientId, state }` | Share this writer's [presence](#share-presence) when `presence` is enabled. |
 
-Authenticate callers and authorize each request, including the requested `clientId` on submissions and rejections. The handler waits for `saveCheckpoint` before serving a commit. If saving fails, restore the last saved checkpoint and recreate the handler.
+[Authenticate writers](#authenticate-writers) before they submit or receive changes. The handler waits for `saveCheckpoint` before serving a commit. If a save fails, restore the last saved checkpoint and recreate the handler.
 
-`saveCheckpoint` receives the whole server checkpoint after every change, so each save grows with the document and its history. To save only what changed, [persist the server](#persist-the-server) instead.
+`saveCheckpoint` saves the whole checkpoint. To append changes and take checkpoints periodically, [use a server store](#persist-the-server).
 
 Use `toNodeListener` from `"@articollab/sync/node"` to serve the handler with Node's `http` module. It streams responses and aborts the request's `signal` when the client disconnects:
 
@@ -59,7 +58,7 @@ createHttpServer((request, response) => {
 
 ## Persist the server
 
-The server store examples require Articollab 0.11 or later. If you are switching an existing server to a store, see [Upgrading from 0.10 to 0.11](upgrading.md#upgrading-from-010-to-011).
+Use a server store to save changes to files or Postgres. If you already save full checkpoints, follow the [server store migration steps](upgrading.md#upgrading-from-010-to-011).
 
 A server store appends each change, a few hundred bytes. It writes a full checkpoint only every `compactEvery` changes (1,000 by default) or `compactBytes` of them (16 MiB by default), whichever comes first. With a file store:
 
@@ -77,9 +76,9 @@ export const handleSync = createSyncHandler(Board, persisted.server, {
 });
 ```
 
-`openServer` restores the server from the store: its latest checkpoint, then every change saved after it. An empty store starts a new server. It takes the same options as `createServer`, such as `resolve` and `maxHistory`, except `checkpoint`. With `persist`, the handler saves at the same points as with `saveCheckpoint`: before it answers a write and before it pushes a commit. A failed save also answers 503 until you open the server again from the store.
+`openServer` restores the latest checkpoint and any changes saved after it. An empty store starts a new document. Pass your usual `createServer` options, such as `resolve` or `maxHistory`. The store supplies the checkpoint.
 
-In 0.14, writes that arrive while a save is running share the next save: the handler applies them all, saves once, then answers each. Many writers sending at once then wait for a few disk flushes instead of one each.
+With `persist`, the handler saves before it answers writes or pushes commits. Writes that arrive during a save can share the next save.
 
 For Postgres, pass a pool:
 
@@ -91,22 +90,11 @@ const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 const persisted = await openServer(Board, await openPostgresServerStore({ pool, document: "board-1" }));
 ```
 
-The store creates the tables `articollab_checkpoints`, `articollab_entries` and `articollab_leases` when they are missing; `table` changes that prefix. Any client with a `query(text, values)` method that returns `{ rows }`, such as [PGlite](https://pglite.dev), works.
+Each document has one active server. A second store throws `CheckpointLockedError`. With a Postgres pool, another host can open the document after the first host's lease expires. Once it takes over, the old host cannot write.
 
-Only one server may write a document. Opening a second store for it throws `CheckpointLockedError`: from any host for Postgres. With 0.14 file stores, this also applies across processes.
+If you pass a dedicated Postgres `client`, the store takes an advisory lock on that connection. Stop every server using a dedicated connection for a document before switching it to a pool.
 
-A 0.14 server file store keeps its lock in a file named `lock` inside the store directory. The holder refreshes it every 10 seconds and removes it on close. If a process stops without closing its store, another takes the lock over:
-
-- **On the same machine**, as soon as that process has exited.
-- **Elsewhere**, such as a container replaced by a new one, once the lock goes 30 seconds without a refresh.
-
-Close stores when your process gets `SIGTERM` to release the lock immediately. If a crash leaves `lock.guard` (or `<path>.lock.guard` for a client file store), stop every process using that store before removing the empty guard with `rmdir`. Keep the lock file and saved data. The next open follows the normal takeover rules.
-
-Use the same lock protocol on every host. A shared filesystem must support exclusive directory creation and atomic replacement by rename in the same directory. If it cannot provide both, give each machine its own directory.
-
-With `pool`, the store holds a lease on the document, renewed every third of `leaseTtl` (30 seconds by default). Each write checks the lease in the same statement. If a host stops renewing, for example because it crashed or stalled, another host can open the document once the lease expires. From then on, the first host's writes throw `CheckpointLockedError` instead of landing.
-
-Instead of a pool, you can pass `client`, one dedicated connection per open document. The store then holds an advisory lock on that connection's session. Do not open one document with both: a lease does not see an advisory lock. Stop every server that opens a document with `client` before you open it with `pool`.
+File stores also lock across processes. Close the store during shutdown. A shared filesystem must support exclusive directory creation and atomic rename in the same directory. See [File locks](reference.md#lock-files) for crash recovery.
 
 When you change the server outside the handler, call `await handleSync.notify()` to push any new commits. With `persist`, this flushes the store before broadcasting. With `saveCheckpoint`, save the checkpoint yourself before calling `notify()`.
 
@@ -161,7 +149,7 @@ With Postgres, give every document's store the same [pool](#persist-the-server).
 
 ## Run several servers
 
-In 0.14, several hosts can share the documents of one database. With Postgres stores on a [pool](#persist-the-server), one host at a time holds each document's lease and serves it. Send each document's requests to that host.
+Several hosts can share a Postgres database. One host holds the lease for each document. Route requests for that document to the host that holds it.
 
 ### Route by document
 
@@ -232,7 +220,7 @@ The [several servers example](https://github.com/EastSun5566/articollab/blob/mai
 
 ## Versions and restore
 
-A version is a snapshot of the document: save what `server.snapshot()` returns, as JSON, wherever your application keeps its data. In 0.14, `handler.restore(snapshot)` brings the document back to it:
+Save the result of `server.snapshot()` as JSON wherever your app keeps versions. Use `handler.restore(snapshot)` to apply a saved version as a new commit.
 
 ```ts
 // Save a version, for example when a user names one.
@@ -301,7 +289,7 @@ sync.on("status", (status) => console.log(status));
 
 ## Persist checkpoints
 
-To keep unsent edits across reloads, pass a `store` when you call `connectSync`. Built-in stores require Articollab 0.8 or later. Use the same `Board` and `transport` as above.
+Pass a `store` to `connectSync` to keep unsent edits across reloads. Reuse the `Board` and `transport` from the previous example.
 
 ```ts
 import { connectSync, openIndexedDbStore } from "@articollab/sync";
@@ -314,9 +302,7 @@ The store restores the same writer and pending edits after a reload. If another 
 
 ### Open the same key in several tabs
 
-`slots` requires [Articollab 0.10 or later](reference.md#compatibility).
-
-One stored writer belongs to one tab at a time. To let several tabs edit, give the key `slots`:
+One stored writer belongs to one tab at a time. Set `slots` to give each tab its own writer and pending edits.
 
 ```ts
 const store = await openIndexedDbStore({ database: "my-app", key: `${documentId}:writer`, slots: 8 });
@@ -343,7 +329,7 @@ const sync = await connectSync(Board, { transport, store: await openFileStore("w
 
 The default file lock uses [`navigator.locks`](https://nodejs.org/download/release/latest-v24.x/docs/api/globals.html#navigatorlocks), which is available from Node.js 24.5. On an earlier Node.js 24 release, pass a lock manager in `openFileStore(path, { locks })`.
 
-With 0.14, the store takes a lock file at `<path>.lock` and refuses a second process. If you use 0.13 or earlier, give each process its own checkpoint file. If the stored checkpoint cannot be decoded, `connectSync` rejects. Inspect the data before clearing it.
+The store locks the checkpoint file while the writer is open. If `connectSync` cannot decode the checkpoint, it rejects. Keep the file so you can inspect it.
 
 For application-managed storage, pass a checkpoint decoded with `decodeClientCheckpoint` and a `save` callback instead. Local edits queue a save even when a network request is pending.
 
@@ -358,8 +344,6 @@ sync.on("push", (state) => setLiveIndicator(state === "open")); // "off" | "conn
 If you use `EventSource` directly, fetch and apply `GET /commits` from the last applied sequence before reconnecting after an unexpected end. Apply that catch-up before opening another stream, especially after [the stream queue fills](reference.md#sync-adapter).
 
 ## Use WebSocket
-
-WebSocket requires [Articollab 0.10 or later](reference.md#compatibility).
 
 Over a WebSocket, a writer's requests and pushes share one connection. That suits frequent presence updates, such as carets, and hosts built around sockets. HTTP with SSE stays the simpler default: it passes through proxies and CDNs that stream responses, and headers carry authorization.
 
@@ -405,8 +389,6 @@ Browsers cannot set headers on a WebSocket, so authenticate with a cookie or a t
 
 ## Share presence
 
-Presence requires [Articollab 0.10 or later](reference.md#compatibility).
-
 Presence is what each writer wants the others to see right now, such as a name and a selection, but that is not part of the document. Enable it on the handler and the client, and it travels over the same push channel:
 
 ```ts
@@ -440,7 +422,7 @@ Presence lives only in the handler's memory: it is not saved, not part of checkp
 
 If you choose to discard blocked work, call `rejectPending()`. It cancels batches pending when you call it and catches up first to confirm any edits the server already accepted. Each cancelled batch is reported by the document's [`transform`](server-wire.md#accept-transform-or-reject) event, so ignore those events while your own call runs.
 
-When the server's history no longer reaches a writer, for example after a long time offline, 0.14 resumes it by default.
+After a long disconnect, the server may no longer have the commits the writer missed. The sync client tries to resume the same session.
 
 1. It asks the handler for the current snapshot and how far the server got with this writer's session.
 2. It [rebases](recovery.md#coming-back-after-a-long-time-offline) the document onto that snapshot.

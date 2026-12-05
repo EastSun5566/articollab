@@ -1,6 +1,6 @@
 # @articollab/sync
 
-HTTP and WebSocket sync and persistence for Articollab documents: a client, a handler for one document, a host that serves many, and file and Postgres server stores.
+Sync Articollab documents over HTTP or WebSocket. Serve one document or a group of documents, and save changes to files or Postgres.
 
 [Read the sync guide](https://eastsun5566.github.io/articollab/#/sync).
 

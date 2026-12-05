@@ -1,16 +1,14 @@
 # React
 
-Read a document, its sync client, presence and undo manager from React components. The hooks re-render a component only when what it reads changes.
+Use the hooks to read shared data, connection status and presence in React, and to wire up undo and redo.
 
 ## Install
 
-Use React 18 or later. The scoped packages start with Articollab 0.12.
+Use React 18 or later.
 
 ```sh
 pnpm add @articollab/core @articollab/sync @articollab/react react
 ```
-
-Import them from `"@articollab/react"`.
 
 ## Create the writer outside React
 

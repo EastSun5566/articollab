@@ -1,17 +1,17 @@
 # Articollab examples
 
-Nine runnable examples. They need a checkout of this repository: run these once from its root with Node 26 (`.nvmrc`), then start any example below.
+Use the Node version in `.nvmrc`. Run these commands from the repository root, then start an example below.
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm build
 ```
 
-New to Articollab? Read the [quick start](../docs/quick-start.md) first. To build your own app, copy the [Tiptap and React starter](../templates/tiptap-react/README.md) instead: it installs the packages from npm and runs outside this repository. The examples are demos, not production code: none has authentication, and apart from the server store and several servers examples, the servers keep documents in memory.
+For your own app, copy the [Tiptap and React starter](../templates/tiptap-react/README.md). It installs Articollab from npm and runs outside this repository.
 
 | Example | Shows |
 | --- | --- |
-| [Sync adapter](#sync-adapter) | `@articollab/sync` in about 80 lines of Node: two writers, a lost response, push |
+| [Sync adapter](#sync-adapter) | Two writers, recovery after a lost response, and live updates over HTTP |
 | [Server store](#server-store) | A server that saves each change to files and restarts without losing a writer's edits |
 | [React todo list](#react-todo-list) | The [React hooks](../docs/react.md): collections, a derived count, sync status, presence and undo; signed-in writers |
 | [Kanban board](#kanban-board) | List moves, Maps, Counters, undo, IndexedDB checkpoints and several tabs |
@@ -31,8 +31,6 @@ Two writers connect to `createSyncHandler` over HTTP. Writer A's first response 
 
 ## Server store
 
-Requires Articollab 0.11 or later. The workspace uses the local build.
-
 ```sh
 node examples/server-store.ts [directory]
 ```
@@ -40,8 +38,6 @@ node examples/server-store.ts [directory]
 A server saves each change in a directory through a [server store](../docs/sync.md#persist-the-server), and compacts every three changes. A writer adds two items; the server closes its store and opens again from the directory; the writer adds a third without registering again. It prints the items, the server sequence and the files left: the latest checkpoint and the changes after it.
 
 ## React todo list
-
-Requires Articollab 0.12 or later. The workspace uses the local build.
 
 ```sh
 pnpm --dir examples/react-todo start
@@ -139,11 +135,9 @@ This host keeps only the last 20 changes, as a server keeps a limited history.
 
 `connectSync` does this on its own when the server's history no longer reaches a writer; see [Coming back after a long time offline](../docs/recovery.md#coming-back-after-a-long-time-offline).
 
-[`editor.js`](rich-editor/editor.js) adds the [`textSync`](../docs/prosemirror.md) plugin from `@articollab/prosemirror`, which keeps the editor in one standard shape and writes each transaction's change to the Text. It compares only the top-level nodes a change touched, so a keystroke costs about the same in a long document as in a short one. During a composition, edits from elsewhere wait, so the input method's text is left alone; the confirmed text is then written into the Text as it is by then.
+[`editor.js`](rich-editor/editor.js) connects the editor to Text with [`textSync`](../docs/prosemirror.md). During input method composition, the plugin holds remote updates to that editor and sends the confirmed text when composition ends.
 
 ## Tiptap in React
-
-Requires Articollab 0.12 or later. The workspace uses the local build.
 
 ```sh
 pnpm --dir examples/tiptap-react start

@@ -1,10 +1,10 @@
 # @articollab/core
 
-Articollab is a TypeScript library for collaborative state. Clients show edits immediately. The server orders commits and decides their effect.
+Define shared data and edit it locally while the server decides which changes to apply.
 
 ## Install
 
-The scoped packages start with Articollab 0.12. Use Node.js 24 or later and an ESM project (`"type": "module"`).
+Use Node.js 24 or later. Set `"type": "module"` in your project's `package.json`.
 
 ```sh
 pnpm add @articollab/core
@@ -30,11 +30,11 @@ doc.state.points.value = 1;
 console.log(doc.state.points.value); // 1
 ```
 
-The example opens a writer session, submits one edit and delivers the server commit back to the writer. It prints `1`.
+The server confirms the edit and the example prints `1`.
 
 ## Documentation
 
-Visit the [Articollab documentation](https://eastsun5566.github.io/articollab/) for collections, sync and recovery.
+See the [Articollab guides](https://eastsun5566.github.io/articollab/) for collections, sync and recovery.
 
 ## License
 

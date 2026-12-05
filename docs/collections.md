@@ -1,6 +1,6 @@
 # Value, List, Text, Map and Counter
 
-Choose a Value for whole immutable JSON replacements, a List for stable elements, Text for strings edited by range, with optional marks and paragraph attributes, a Map for values under string keys, and a Counter for integers that several writers add to. Schema property keys are fixed wire paths.
+Choose a collection based on how people edit the data. A Value replaces a whole value, a List holds ordered items, and Text edits characters and formatting. Use a Map for values under string keys and a Counter to add or subtract a number shared by several writers.
 
 ```ts
 const Board = defineDocument({
@@ -10,7 +10,9 @@ const Board = defineDocument({
 });
 ```
 
-Import `defineDocument`, `value`, `list` and `text` from `"@articollab/core"`. List and Text start empty. The following snippets assume `doc` was created from this schema, with `count = 0` and empty collections; use the [quick start](quick-start.md) for client/server construction.
+Import the factories from `"@articollab/core"`. Use the [quick start](quick-start.md) to create a client and server from `Board`. List and Text start empty.
+
+Before using new collection types or operations in an existing document, [upgrade every reader that needs to understand them](upgrading.md).
 
 ## Value: replace the whole payload
 
@@ -67,8 +69,6 @@ To update a view without calling `toArray()` after every change, subscribe with 
 
 ### Move an element
 
-List moves require [Articollab 0.9 or later](reference.md#compatibility). Before enabling moves in a shared document, [upgrade all its readers](upgrading.md#upgrading-from-08-to-09).
-
 `move(from, to)` moves the element at index `from` so that it ends at index `to`, like moving an array item. With the List above containing `"Implement API"`:
 
 ```ts
@@ -89,8 +89,6 @@ Moves stay within one List. To move an item between Lists, delete and insert it,
 Delete + insert inside a transaction still creates a new element identity. If two writers concurrently do this for the same old element, both new insertions can remain: the second deletion targets an already-deleted ID.
 
 ## Map: keyed values
-
-Map requires Articollab 0.8 or later. When adding Map to a shared document, [upgrade its readers first](upgrading.md).
 
 A Map holds JSON values under string keys at one schema path. It starts empty:
 
@@ -122,8 +120,6 @@ Each key is decided on its own, by server order: the last `set` or `delete` the 
 Map updates have no `discard` event: a `set` is never a no-op, because it recreates a deleted key. If an application should not recreate a key, for example a deleted record's field, its server policy must drop that `set`; the writer learns of it through [`transform`](server-wire.md#accept-transform-or-reject). To follow changes, subscribe with `observe()`; see [Update a view from a Map](transactions.md#update-a-view-from-a-map).
 
 ## Counter: additions that all count
-
-Counters require Articollab 0.10 or later. When adding one to a shared document, [upgrade its readers first](upgrading.md#upgrading-from-09-to-010).
 
 A Value records the number a writer set, so two writers who each turn 1 into 2 leave 2: one increment is lost. A Counter records what each writer added, and the server adds every addition in order, so pending additions replay on top of everyone else's. `counter(initialValue = 0)` holds one integer; `counterMap()` holds one integer per string key, such as votes per card:
 
@@ -191,8 +187,6 @@ One string insertion uses a continuous ID range. One delete produces one operati
 
 ### Format text
 
-Text marks require [Articollab 0.10 or later](reference.md#compatibility).
-
 List the marks a Text accepts, then format ranges of it:
 
 ```ts
@@ -233,8 +227,6 @@ A mark's `payload` schema validates its values like the [payload schemas](#valid
 
 ### Format paragraphs
 
-Paragraph attributes require [Articollab 0.10 or later](reference.md#compatibility).
-
 Paragraphs are the parts of a Text between `"\n"` characters. List the attributes they accept, then set them:
 
 ```ts
@@ -263,11 +255,11 @@ A paragraph's attributes belong to the `"\n"` that starts it; the first paragrap
 
 A `text()` without `blocks` is unchanged, and `toDelta()` lists only marks. Nest lists with an attribute such as `indent`; there are no tables or other nested blocks.
 
-`toDelta(index, count)` and `blocks(index, count)` read only part of a long Text (0.12 or later). To edit a formatted Text in an editor, use the [ProseMirror plugin](prosemirror.md).
+Pass `index` and `count` to `toDelta()` or `blocks()` to read part of a Text. To edit formatted text, use the [ProseMirror plugin](prosemirror.md).
 
 ### Embed objects in text
 
-Embeds require [Articollab 0.12 or later](reference.md#compatibility), in every reader of the document.
+Before writing embeds to an existing document, [upgrade every reader that uses an older format](upgrading.md#upgrading-from-011-to-012).
 
 List the kinds of object a Text can hold, then insert them. Each one is a single element, like a character:
 
@@ -298,8 +290,6 @@ console.log(doc.state.body.embedAt(4)); // { image: { src: "https://example.com/
 An embed alone on its line can stand for a block, such as a horizontal rule, when an [editor mapping](prosemirror.md#images-rules-and-other-leaf-nodes) says so; the Text holds it like any other embed. A `text()` without `embeds` is unchanged, and `toDelta()` inserts are strings. Undo puts a deleted embed back with its value and marks, and takes back a new value that no one has changed since.
 
 ## Validate payloads
-
-Payload schemas require [Articollab 0.10 or later](reference.md#compatibility).
 
 Value, List and Map payloads are only checked to be JSON unless you give the collection a schema. Pass any [Standard Schema](https://standardschema.dev), such as one from Zod, Valibot or ArkType, and the payload type comes from it:
 

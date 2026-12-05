@@ -1,33 +1,18 @@
 # Quick start
 
-Follow one batch from an optimistic edit to a commit shared by two clients.
-
-## Start from a template
-
-To build an app straight away, copy the [Tiptap and React starter](https://github.com/EastSun5566/articollab/tree/main/templates/tiptap-react#readme). It is a shared note editor with a Node server that saves each document to files, shows other writers' carets and keeps offline edits.
-
-```sh
-npx degit EastSun5566/articollab/templates/tiptap-react my-notes
-cd my-notes
-npm install
-npm run dev
-```
-
-The rest of this page builds the core pieces by hand.
+Edit a shared score with two clients and see when the server confirms the edit.
 
 ## Before you start
 
-Use Node.js 24 or later and an ESM project (`"type": "module"`).
+Use Node.js 24 or later. Set `"type": "module"` in your project's `package.json`.
 
 ## Install and run
 
-Install the core package from npm:
+Install the core package.
 
 ```sh
 pnpm add @articollab/core
 ```
-
-If you get an earlier version, check pnpm's [minimum release age](https://pnpm.io/settings/dependency-resolution#minimumreleaseage). It can delay newly published versions.
 
 Save this example as `score.ts` and run `node score.ts`.
 
@@ -81,12 +66,21 @@ Pending: 0
 
 ## Follow the data
 
-`openClient()` opens a writer session. The two assignments take effect immediately and produce one batch. This example queues the batch in `onBatch`.
+`openClient()` gives each writer its own session. The two assignments update the local score and produce one batch. The server still shows `0`.
 
-`server.receive(batch)` returns a receipt. Deliver its `commit` to each client in server order. At the writer, receiving the commit clears its pending batch. The visible score stays at `3`.
+`server.receive(batch)` applies the batch and returns a receipt with the commit. Deliver the commit to both clients in server order. The peer now shows `3`, and the writer clears its pending batch.
 
-A Value keeps the number you set, so it suits a score one writer owns. When several writers add to the same number, use a [Counter](collections.md#counter-additions-that-all-count): it records additions, so they all count.
+This example sets a score. To add to a score that several writers share, use a [Counter](collections.md#counter-additions-that-all-count) so every addition counts.
 
-When listeners submit new work, [finish delivering the current commit first](server-wire.md#deliver-in-order).
+## Start from a template
+
+Copy the [Tiptap and React starter](https://github.com/EastSun5566/articollab/tree/main/templates/tiptap-react#readme) for a shared note editor with a Node.js server.
+
+```sh
+npx degit EastSun5566/articollab/templates/tiptap-react my-notes
+cd my-notes
+npm install
+npm run dev
+```
 
 [Previous: Overview](README.md) · [Next: Concepts](concepts.md)

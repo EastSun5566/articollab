@@ -1,10 +1,17 @@
 # Core reference
 
-Look up the public API and exact collaboration contracts here. For a runnable introduction, start with the [Quick start](quick-start.md); for design reasons, read [Concepts](concepts.md).
+Look up public APIs, data formats and sync rules. For a runnable example, start with the [quick start](quick-start.md).
 
 ## Compatibility
 
-Articollab 0.14 adds forwarding between [several hosts](#several-hosts), [`doc.rebase`](#rebase-after-a-history-gap) and resuming after a history gap, [`restoreSnapshot`](#restore-a-snapshot), `handler.restore` and `host.restore`, [ranges](#ranges) on Text and editor [highlights](#highlights) for [comments](comments.md). Articollab 0.13 added the [CodeMirror binding](#codemirror), `toNodeListener`, `toFetchRequest` and the `registered` hook. Articollab 0.12 added Text range reads, [Text embeds](#text-embeds), the [ProseMirror plugin](#prosemirror), the [Tiptap extension](#tiptap), the [sync host](#sync-host), `handler.close()` and Postgres stores on a `pool`. Articollab 0.11 added the [React hooks](#react) and [server stores](#server-persistence). Articollab 0.10 added Text marks and paragraph attributes, undo and redo, `track()` and `settled()`, payload schemas, Counters, presence, store `slots` and the WebSocket transport. Articollab 0.9 added List moves and the `transform` event.
+| Version | Added |
+| --- | --- |
+| 0.14 | [Host forwarding](#several-hosts), [resume after a history gap](#rebase-after-a-history-gap), [snapshot restore](#restore-a-snapshot), [Text ranges](#ranges) and [comment highlights](#highlights) |
+| 0.13 | [CodeMirror](#codemirror), `toNodeListener`, `toFetchRequest` and `registered` |
+| 0.12 | Text range reads and [embeds](#text-embeds), [ProseMirror](#prosemirror), [Tiptap](#tiptap), [Sync Host](#sync-host), `handler.close()` and Postgres stores on a pool |
+| 0.11 | [React hooks](#react) and [server stores](#server-persistence) |
+| 0.10 | Text marks and paragraph attributes, undo and redo, `track()` and `settled()`, payload schemas, Counters, presence, store `slots` and WebSocket |
+| 0.9 | List moves and the `transform` event |
 
 Upgrade every runtime that reads a document before it exchanges new operations or snapshot formats; see [Upgrading](upgrading.md).
 
@@ -287,7 +294,7 @@ Edge cases:
 #### Server `change` events
 
 - Server events are `{ origin: "server", commit }`. They fire only when visible state or the replay-conflict descriptor changes, not just because an acknowledgement or watermark advanced.
-- In 0.14, a [rebase](#rebase-after-a-history-gap) fires `{ origin: "rebase", serverSeq }` under the same condition.
+- A [rebase](#rebase-after-a-history-gap) fires `{ origin: "rebase", serverSeq }` under the same condition.
 - Value, List and Map payloads compare with `Object.is`. List also compares visible permanent element IDs and their order, Text visible stable IDs, their marks and paragraph attributes, and Map visible keys.
 - List moves can require comparing the whole List. For a single remote move with no pending work or replay conflict, the moved element's index decides whether the order changed.
 - An accepted own commit is silent when that comparison and the conflict are unchanged.
@@ -405,7 +412,7 @@ See the [incremental List example](transactions.md#update-a-list-view-incrementa
 
 #### Ranges
 
-In 0.14, `text.rangeAt(index, count): CursorRange` takes safe integers with `index + count <= length` and returns a frozen `{ from, to }`, with `from = cursorAt(index, "right")` and `to = cursorAt(index + count, "left")`. A count of 0 gives an empty range at the gap.
+`text.rangeAt(index, count): CursorRange` takes safe integers with `index + count <= length` and returns a frozen `{ from, to }`, with `from = cursorAt(index, "right")` and `to = cursorAt(index + count, "left")`. A count of 0 gives an empty range at the gap.
 
 - Text inserted at either edge stays outside, and text inserted between its first and last elements joins it. Deleting part of it shrinks it.
 - `text.rangeIndex(range)` resolves both cursors. It returns `{ index, count }`, or `undefined` while either anchor is unknown here.
@@ -476,7 +483,7 @@ A non-number option throws `TypeError`, and an out-of-range one `RangeError`. A 
 
 ### Restore a snapshot
 
-In 0.14, `restoreSnapshot(doc, snapshot)` edits a `ClientDocument` so that its optimistic state reads as `snapshot`.
+`restoreSnapshot(doc, snapshot)` edits a `ClientDocument` so that its optimistic state reads as `snapshot`.
 
 - `snapshot` is what `server.snapshot()` returned, as an object or after a JSON round trip. It is decoded against `doc`'s schema; a snapshot of another schema throws `WireDecodeError`. An object that is not a `ClientDocument` throws `TypeError`.
 - The edits form one transaction, so one batch. Inside a transaction they join it. Where no state differs there are no operations and no batch.
@@ -527,7 +534,7 @@ An operation that is well formed but cannot apply to the current state is a coll
 
 ### Rebase after a history gap
 
-In 0.14, `doc.rebase(snapshot, processedSeq)` starts a writer again from a newer snapshot when `commitsSince` returns `null` for its watermark. `processedSeq` is the writer's session `lastSeq` from `server.listClients()`. Read it in the same turn as the snapshot, with no batch from this writer processed between them.
+`doc.rebase(snapshot, processedSeq)` starts a writer again from a newer snapshot when `commitsSince` returns `null` for its watermark. `processedSeq` is the writer's session `lastSeq` from `server.listClients()`. Read it in the same turn as the snapshot, with no batch from this writer processed between them.
 
 - Pending batches with `seq <= processedSeq` are dropped: the snapshot holds their effect. Their `settled` promises never settle, as for batches never acknowledged.
 - The rest are replayed on top of the snapshot, as after any commit, and can set a replay conflict. Local sequences and ID allocation continue; the session is the same.
@@ -776,13 +783,13 @@ Types: `SyncClient`, `PresenceSyncClient`, `SyncStatus`, `SyncPushState`, `SyncT
 
 #### `openFileStore`
 
-- It locks `articollab:file:<absolute path>` within the process. In 0.14, unless `fs` is given, it also creates the file's directory when missing and takes the [lock file](#lock-files) `<path>.lock`.
+- It locks `articollab:file:<absolute path>` within the process. Unless you pass `fs`, it creates the parent directory when needed and takes the [lock file](#lock-files) `<path>.lock`.
 - It writes each checkpoint to a temporary file in the same directory, flushes it and renames it over the target.
 - Unparsable contents are an error, not an empty store.
 
 #### Lock files
 
-In 0.14, the file stores take a lock file that excludes other processes:
+The file stores use a lock file to exclude other processes.
 
 - **Taking it.** The store creates the file only if it does not exist, with `{ host, pid, token }`: the machine's host name, the process ID and a random token.
 - **Refreshing it.** Every 10 seconds the holder opens the lock file, checks the token and updates that same file. Renewal can continue while another process is checking whether to take over.
@@ -814,10 +821,10 @@ A `ServerStore` holds one server's latest checkpoint and the log entries after i
 
 #### Flushes
 
-- `persistServer(server, store, { compactEvery?, compactBytes? })` records the server's entries from then on; `store` must already hold a checkpoint they follow. `compactEvery` is a positive integer, default 1000. `compactBytes`, in 0.14, is a positive integer, default 16 MiB (16,777,216).
+- `persistServer(server, store, { compactEvery?, compactBytes? })` records the server's entries from then on; `store` must already hold a checkpoint they follow. `compactEvery` is a positive integer, default 1000. `compactBytes` is a positive integer, default 16 MiB (16,777,216).
 - `flush()` appends the entries recorded since the last flush, one flush at a time. It also compacts with `server.checkpoint()` once both of these hold:
   - none is waiting;
-  - the store holds, after its checkpoint, `compactEvery` entries or, in 0.14, `compactBytes` bytes of them as UTF-8 JSON.
+  - the store holds, after its checkpoint, `compactEvery` entries or `compactBytes` bytes of them as UTF-8 JSON.
 - After a failed append or compaction, every flush rejects with that error: the server has changes the store lacks, so open it again from the store.
 - `close()` stops recording, finishes the last flush and waits for the store to close. It closes the store even if the flush fails. If both fail, it rejects with the flush error. Later flushes reject, and repeated closes share the same result.
 - `openServer(schema, store, options)` loads the store and passes its checkpoint and entries to `createServer` with `options`. An empty store gets a new server's checkpoint first. Entries already past `compactEvery`, or `compactBytes`, are compacted at the first flush. If it rejects, the caller still owns the store.
@@ -830,7 +837,7 @@ A `ServerStore` holds one server's latest checkpoint and the log entries after i
 - A compaction writes `checkpoint-<n+1>.json` through a temporary file, flush and rename, then removes generation `n`. An interrupted compaction leaves generation `n` or `n+1` complete.
 - A load uses the newest checkpoint, removes older and temporary files, and truncates a last line without a line break, which no append reported as stored. The first append without a load truncates it too.
 - `append()` before any checkpoint rejects.
-- It takes the lock `articollab:server-file:<absolute path>` within the process. In 0.14 it also takes the [lock file](#lock-files) `lock` in the directory.
+- It takes the lock `articollab:server-file:<absolute path>` within the process and the [lock file](#lock-files) `lock` in the directory.
 
 #### `openPostgresServerStore`
 
@@ -847,7 +854,7 @@ With `pool`, any connections:
 - It also creates `<table>_leases (document, epoch, owner, expires_at)`. Opening takes the document's lease in one statement when it is free or expired, incrementing `epoch`; otherwise it throws `CheckpointLockedError`. Times come from the database's `now()`.
 - `leaseTtl` is a positive integer of milliseconds, default 30000. The store renews the lease every third of it while open, and `close()` releases it.
 - If releasing a pool lease fails, `close()` reports the error and renewal stops. The same pool can reopen the document once the lease is free or expires.
-- In 0.14, the lease table also has an `address` column, added when missing. A store opened with `address`, a nonempty string, records it with its lease, and releasing clears it. A store that cannot take the lease reads the current holder's `address` and throws `CheckpointLockedError` with it as `holder`. `holder` is `undefined` when the holder recorded none, such as an older host, and for every other store and error.
+- The store adds an `address` column if it is missing. Pass a nonempty `address` to record where other hosts can reach this store. Releasing the lease clears the address. A store that cannot take the lease reads the current holder's `address` and throws `CheckpointLockedError` with it as `holder`. `holder` is `undefined` when the holder recorded none, such as an older host, and for every other store and error.
 - An append and a compaction are each one statement that first locks the lease row and checks that this store's `owner` and `epoch` still hold an unexpired lease. When they do not, nothing is written and it throws `CheckpointLockedError`, which fails the server's persistence.
 - A failed renewal is not reported; the lease then expires, and the next write fails.
 - Do not open one document with both `client` and `pool`.
@@ -881,7 +888,7 @@ With `pool`, any connections:
 
 #### Several hosts
 
-In 0.14, a host whose `open` rejects with a `CheckpointLockedError` that has a `holder` treats the document as served there:
+If `open` throws a `CheckpointLockedError` with a `holder`, the host treats that address as the server for the document.
 
 - **HTTP requests.**
   - With `forward(request, holder)`, the host answers with its response; a rejection answers 502 `{ error }` with `Retry-After: 1`.
@@ -902,7 +909,7 @@ In 0.14, a host whose `open` rejects with a `CheckpointLockedError` that has a `
 - A pass saves the checkpoint if it changed and catches up. It then saves, submits the earliest pending batch and catches up until that batch is acknowledged.
 - Catch-up decodes every commit and checks that server sequences are consecutive before applying any.
 - Overlapping calls share one pass. Work created after its final pending check starts another pass.
-- A `null` catch-up result resumes, in 0.14, unless `resume` is `false` or the transport has no `resume(clientId)`:
+- On a `null` catch-up result, the client tries to resume unless `resume` is `false` or the transport lacks `resume(clientId)`:
   - It calls `transport.resume(clientId)` for `{ snapshot, lastSeq }`, decodes the snapshot, rebases onto it with `lastSeq`, saves, and goes on with the pass in the same session.
   - A snapshot older than the watermark fails the client with `watermark_ahead`. An invalid snapshot, or a `lastSeq` the rebase refuses, also fails it.
   - A retryable error retries the pass. Any other error from `resume`, such as 403 or 409, sets `"gap"`.
@@ -948,7 +955,7 @@ In 0.14, a host whose `open` rejects with a `CheckpointLockedError` that has a `
 
 - The handler checks JSON content types and uses `decodeClientBatch` for submissions and rejections.
 - It opens sessions, receives batches and, with `allowRejections`, rejects them, one at a time. When the server changed, it calls `saveCheckpoint` before answering.
-- In 0.14, batches gather in groups that save once:
+- The handler can save several batches together:
   - Batches that arrive while an earlier write or save runs join one group.
   - The group applies each batch in arrival order and then, if any changed the server, saves once and pushes.
   - Each batch gets its own answer, such as 409 for one that could not be applied.
@@ -956,11 +963,11 @@ In 0.14, a host whose `open` rejects with a `CheckpointLockedError` that has a `
 - A failed save makes it answer 503 to every later request; recreate the server from its last saved checkpoint.
 - Catch-up and event streams read commits only between queued writes and their saves, so no commit is served or pushed before it is saved.
 - Catch-up and subscription requests with malformed watermarks return 400. A valid watermark ahead of the server returns 409 with `{ error, code: "watermark_ahead" }` over HTTP and WebSocket. The client enters `"failed"` and keeps pending work. See [how to diagnose this](sync.md#status-and-failures).
-- `authorize` receives the request and `{ action, clientId? }`; `false` answers 403. The actions are `register`, `submit`, `reject`, `catchUp`, `presence` and, in 0.14, `resume`, which names the session.
+- `authorize` receives the request and `{ action, clientId? }`; `false` answers 403. The actions are `register`, `submit`, `reject`, `catchUp`, `presence` and `resume`. For `resume`, `clientId` names the session to resume.
 - `POST resume` with `{ clientId }` answers, in the write queue, `{ snapshot, lastSeq }`: the current snapshot and the last batch sequence the server processed from that session. An unknown or closed session answers 409.
 - `registered(request, { clientId })` runs for each new session after it is saved and before the registration is answered, outside the write queue. If it throws or rejects, the session is closed, the close is saved and the request is answered with 500 `{ error: "Client session could not be recorded" }`. See [Authenticate writers](sync.md#authenticate-writers).
 - `notify()` pushes commits made outside the handler; call it after saving them.
-- `restore(snapshot)`, in 0.14, runs in the write queue. It opens a writer session on the server, makes the edits [`restoreSnapshot`](#restore-a-snapshot) finds against `server.snapshot()`, has the server receive them as one batch through `resolve`, and closes the session; under `maxClients`, it needs a free session. It saves with `persist` or `saveCheckpoint`, pushes the commit and resolves to `{ commit }`. Where nothing differs it saves nothing and resolves to `undefined`. It loads the document and the snapshot once each, so a long restore holds the queue about as long as two writers joining from snapshots. A snapshot of another schema rejects with `WireDecodeError` before the server changes. It rejects after `close()`, and a failed save rejects it and fails the handler as for a writer's batch.
+- `restore(snapshot)` runs in the write queue. It opens a writer session on the server, makes the edits [`restoreSnapshot`](#restore-a-snapshot) finds against `server.snapshot()`, has the server receive them as one batch through `resolve`, and closes the session; under `maxClients`, it needs a free session. It saves with `persist` or `saveCheckpoint`, pushes the commit and resolves to `{ commit }`. Where nothing differs it saves nothing and resolves to `undefined`. A snapshot of another schema rejects with `WireDecodeError` before the server changes. It rejects after `close()`, and a failed save rejects it and fails the handler as for a writer's batch.
 - `close()` ends event streams, closes sockets with 1001, drops presence states and answers later requests and socket messages with 503 or a 1001 close, including a request still waiting for `authorize` when it ran. It resolves once the writes and saves already queued have finished, and does not close `persist`; `notify()` does nothing afterwards. Repeated calls share the same result.
 - Responses use `Cache-Control: no-store`, and error messages are fixed.
 
@@ -1204,14 +1211,14 @@ Import from `"@articollab/codemirror"`; it needs `@codemirror/state` and `@codem
 
 ## Highlights
 
-In 0.14, the ProseMirror, Tiptap and CodeMirror bindings mark ranges of their Text with the same API. See [Comments](comments.md).
+ProseMirror, Tiptap and CodeMirror use the same API to highlight Text ranges. See [Comments](comments.md).
 
 - `setHighlights(view, highlights)` replaces every highlight with `{ id, range, class? }`. It returns `{ id, resolved }` for each one, where `resolved` is `false` while either end of its range is unknown here; such a range is drawn once its text arrives.
 - A highlight is placed from its cursors when it is set and whenever the editor shows a change from the Text. In between, edits move it, and text inserted at either edge stays outside.
 - Each one is drawn as one inline decoration (ProseMirror) or mark decoration (CodeMirror) with the class `articollab-highlight`, or the plugin's `class` option, then its own `class`, and the attribute `data-highlight-id`. A range with `count: 0` is not drawn.
 - Nothing is drawn from `compositionstart` until the editor shows the Text after the composition ends.
 - `highlightsAt(state)` returns the IDs of the drawn highlights at the selection, in the order they start, without duplicates. For a caret, those with `from <= caret < to`; for a range, those it overlaps. Without the plugin it returns `[]`.
-- They are placed again after each change from the Text, so the cost of a remote change grows with the number of highlights. Setting 800 highlights in a 40,000-character document takes tens of milliseconds, and each remote keystroke a few milliseconds more.
+- Changes from Text reposition the highlights. The cost grows with the number of highlights.
 
 ## Boundaries
 

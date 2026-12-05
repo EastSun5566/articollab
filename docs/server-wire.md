@@ -1,6 +1,6 @@
 # Server policy and wire data
 
-Submit batches to decide their authoritative effect, decode untrusted messages at the transport boundary, and deliver commits in global order. Policy, validation and delivery solve different problems.
+Decide which edits your app accepts and what to send over a custom transport. Decode incoming messages and deliver commits in server order.
 
 ## Submit a batch
 
@@ -34,7 +34,7 @@ const server = createServer(Score, {
 
 A pending `set(12)` displays 12 locally, then becomes 10 after receiving its transformed commit. Once the authoritative score is 10, this policy rejects later batches.
 
-The `transform` event requires [Articollab 0.9 or later](reference.md#compatibility). Listen on the writer's client to learn which operations the server dropped or added when it acknowledged the batch:
+Listen for `transform` on the writer's client to see which operations the server dropped or added.
 
 ```ts
 const stop = doc.on("transform", ({ commit, added }) => {
@@ -43,7 +43,7 @@ const stop = doc.on("transform", ({ commit, added }) => {
 });
 ```
 
-To follow one change rather than every batch, make it with `doc.track()`, which requires [Articollab 0.10 or later](reference.md#compatibility). It works like `transact()` and also returns the batch and a promise of what the server did with it:
+Use `doc.track()` to follow one edit. It groups edits like `transact()` and returns the batch and a `settled` promise for its server outcome.
 
 ```ts
 const { settled } = doc.track(() => { doc.state.points.value = 12; });
