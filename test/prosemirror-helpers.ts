@@ -30,7 +30,7 @@ export const Note = defineDocument({
   body: text({
     marks: { bold: { expand: "after" }, italic: { expand: "after" }, strike: { expand: "after" }, underline: { expand: "after" },
       code: { expand: "after" }, link: { expand: "none", payload: href } },
-    blocks: { heading: {}, list: {}, indent: {}, quote: {}, code: {} },
+    blocks: { heading: {}, list: {}, indent: {}, quote: {}, code: {}, checked: {} },
     embeds: { image: { payload: image }, mention: {}, rule: {} },
   }),
 });
@@ -45,6 +45,22 @@ type Batch = ClientBatch<Operation>;
 
 /** ProseMirror's basic schema with lists, as `basicMapping` expects. */
 export const editorSchema = new Schema({ nodes: addListNodes(basic.spec.nodes, "paragraph block*", "block"), marks: basic.spec.marks });
+
+/** `editorSchema` with task lists, whose items hold a paragraph, then nested lists. */
+export const taskSchema = new Schema({
+  nodes: editorSchema.spec.nodes.append({
+    task_list: { content: "task_item+", group: "block", parseDOM: [{ tag: "ul[data-tasks]" }], toDOM: () => ["ul", { "data-tasks": "" }, 0] },
+    task_item: {
+      attrs: { checked: { default: false } }, content: "paragraph block*", defining: true,
+      parseDOM: [{ tag: "li[data-checked]", getAttrs: (dom) => ({ checked: dom.getAttribute("data-checked") === "true" }) }],
+      toDOM: (node) => ["li", { "data-checked": String(node.attrs.checked) }, 0],
+    },
+  }),
+  marks: editorSchema.spec.marks,
+});
+
+/** `basicMapping` with `taskSchema`'s task lists. */
+export const taskMapping: TextMapping = { ...basicMapping, lists: { ...basicMapping.lists!, task: { list: "task_list", item: "task_item" } } };
 
 /** The server's policy: links must use http: or https:, so a dropped link disappears from its writer. */
 function keepSafeLinks({ batch }: { batch: { operations: readonly Operation[] } }): readonly Operation[] {
