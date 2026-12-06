@@ -222,7 +222,10 @@ export interface TrackedChange<T, TOperation extends Operation = Operation> {
   readonly value: T;
   /** Undefined when the callback recorded no operation. */
   readonly batch: ClientBatch<TOperation> | undefined;
-  /** Resolves once the batch's acknowledgement is received; to undefined when there is no batch. Never rejects. */
+  /**
+   * Resolves once the batch's acknowledgement is received, or as unknown when a rebase drops it; to
+   * undefined when there is no batch. Never rejects.
+   */
   readonly settled: Promise<BatchOutcome<TOperation> | undefined>;
 }
 

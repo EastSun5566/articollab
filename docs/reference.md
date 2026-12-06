@@ -345,7 +345,7 @@ Edge cases:
 
 `doc.settled(batch)` returns the outcome promise of a batch still pending in this document, matched by `clientId` and `seq`, including batches restored from a checkpoint. Each batch has one promise; a batch that is not pending throws.
 
-- The promise resolves when `receive()` applies the batch's acknowledgement, even one delivered synchronously inside `onBatch`.
+- The promise resolves when `receive()` applies the batch's acknowledgement, even one delivered synchronously inside `onBatch`, or when a [rebase](#rebase-after-a-history-gap) drops the batch.
 - It resolves to a frozen `{ status, batch, commit, dropped, added, discarded }`:
   - `status` is `"rejected"` when the commit has no operations, `"transformed"` when its operations are not JSON-equal to the batch's, and `"accepted"` otherwise;
   - after a [rebase](#rebase-after-a-history-gap), a batch the server had already processed resolves with `status: "unknown"`, `commit` undefined and empty `dropped`, `added` and `discarded`: its commit is gone, so what the server did with it cannot be told;
