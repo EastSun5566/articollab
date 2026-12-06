@@ -14,8 +14,10 @@
     "docs:serve": "node scripts/docs.ts serve",
     "build": "pnpm --filter './packages/*' --fail-if-no-match build",
     "bench": "pnpm --silent build && node --expose-gc scripts/bench.ts",
-    "check": "tsc -p tsconfig.json",
-    "test": "pnpm --silent build && node --test --test-concurrency=2 test/*.test.ts",
+    "check": "pnpm build && pnpm lint && pnpm knip && pnpm typecheck && pnpm test:run && pnpm docs:check",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "pnpm --silent build && pnpm test:run",
+    "test:run": "node --test --test-concurrency=2 test/*.test.ts",
     "test:package": "node --unhandled-rejections=strict --test test/package-consumer/smoke.test.ts",
     "test:coverage": "pnpm --silent build && node --experimental-test-coverage --test --test-concurrency=2 test/*.test.ts"
   },
