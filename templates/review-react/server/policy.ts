@@ -29,6 +29,8 @@ export function reviewPolicy(trusted: ReadonlySet<string>) {
         return operation.value === null || (typeof operation.value === "string" && /^https?:\/\//.test(operation.value));
       }
       if (operation.type === "list/insert" && operation.path === "order") {
+        // A card whose column was set to Doing before it joined the board counts when it joins.
+        if (!present.has(operation.value) && column.get(operation.value) === "doing" && inDoing() >= DOING_LIMIT) return false;
         present.add(operation.value);
         return true;
       }

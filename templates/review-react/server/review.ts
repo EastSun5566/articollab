@@ -56,9 +56,12 @@ export function createReviewHandler({ host, reviewed, sessionOf, ownerOf }: Revi
         const { proposals } = snapshot.data;
         const proposal = Object.hasOwn(proposals, key) ? proposals[key] : undefined;
         if (proposal === undefined) return { status: 404, error: "There is no such proposal." };
-        if (ownerOf(document, proposal.by) === session) {
-          return { status: 403, proposal, error: "Someone else must approve your proposal." };
+        // Fail closed: without a record of who opened the proposing writer, its author could approve it.
+        const author = ownerOf(document, proposal.by);
+        if (author === undefined) {
+          return { status: 409, proposal, error: "The server cannot tell who made this proposal. Propose it again." };
         }
+        if (author === session) return { status: 403, proposal, error: "Someone else must approve your proposal." };
         return approve(server, snapshot, review, key, proposal);
       }));
     } catch {

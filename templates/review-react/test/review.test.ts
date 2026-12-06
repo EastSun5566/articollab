@@ -228,6 +228,34 @@ test("the server keeps writers from approving, impersonating or rewriting propos
   const third = a.doc.track(() => { moveCard(a.doc, cards[2], "doing"); });
   assert.equal((await third.settled)?.status, "transformed");
   assert.equal(a.doc.state.columns.get(cards[2]), "todo");
+  // Nor can a batch put cards in Doing before adding them to the board.
+  moveCard(a.doc, cards[1], "todo");
+  const ghosts = ["g1", "g2"];
+  await a.doc.track(() => {
+    for (const id of ghosts) a.doc.state.columns.set(id, "doing");
+    for (const id of ghosts) { a.doc.state.titles.set(id, id); a.doc.state.order.push(id); }
+  }).settled;
+  await b.sync();
+  assert.deepEqual(cardsIn(b.doc, "doing"), [cards[0], "g1"]);
+});
+
+test("approval refuses a proposal when the server no longer knows who made it", async (t) => {
+  const { url, data, server } = await app(t);
+  const [alice, bob] = [await session(url), await session(url)];
+  const a = await writer(t, url, alice);
+  a.doc.state.body.insert(0, "Ship on Friday");
+  const key = proposeText(a.doc, "Friday", "Monday");
+  await a.sync();
+  a.close();
+  // The record of who opened each writer is lost, as after a crash or a deleted file.
+  await server.close();
+  await rm(join(data, ".writers.json"));
+  const again = await start({ port: 0, data });
+  t.after(() => again.close());
+  for (const cookie of [alice, bob]) {
+    const result = await approveAs(again.url, cookie, key);
+    assert.deepEqual([result.ok, !result.ok && result.error], [false, "The server cannot tell who made this proposal. Propose it again."]);
+  }
 });
 
 test("a lost response: approving twice applies once, and a proposal whose acknowledgement was lost is sent once", async (t) => {
