@@ -6,13 +6,14 @@ import type { Node, Schema } from "prosemirror-model";
 import { EditorState, Selection, TextSelection, type Command } from "prosemirror-state";
 
 import { selectionCursors, textToDoc, type TextMapping } from "@articollab/prosemirror";
-import { editorSchema, json, network, ruleMapping } from "./prosemirror-helpers.ts";
+import { json, network, ruleMapping, taskSchema } from "./prosemirror-helpers.ts";
 
 // Loaded after the helpers set up a DOM.
 const { getSchema } = await import("@tiptap/core");
 const { StarterKit } = await import("@tiptap/starter-kit");
 const { Image } = await import("@tiptap/extension-image");
-const { starterKitMapping } = await import("@articollab/tiptap");
+const { TaskItem, TaskList } = await import("@tiptap/extension-list");
+const { starterKitMapping, taskListMapping } = await import("@articollab/tiptap");
 
 /** An editor schema with its mapping, and the commands a writer runs at random. */
 interface Variant { readonly schema: Schema; readonly mapping: TextMapping; readonly commands: readonly (readonly [string, Command])[] }
@@ -73,16 +74,42 @@ function variant(schema: Schema, mapping: TextMapping, names: {
   return { schema, mapping, commands };
 }
 
-const tiptapSchema = getSchema([StarterKit.configure({ undoRedo: false, trailingNode: false }), Image.configure({ inline: true })]);
+/** Task list commands: make one, split, nest and lift its items, and check or uncheck the item at the selection. */
+function taskCommands(schema: Schema, list: string, item: string): (readonly [string, Command])[] {
+  const type = schema.nodes[item]!;
+  return [
+    ["tasks", wrapInList(schema.nodes[list]!)],
+    ["enter task", splitListItem(type)],
+    ["sink task", sinkListItem(type)],
+    ["lift task", liftListItem(type)],
+    ["check", (state, dispatch) => {
+      const { $from } = state.selection;
+      for (let depth = $from.depth; depth > 0; depth--) {
+        const node = $from.node(depth);
+        if (node.type !== type) continue;
+        dispatch?.(state.tr.setNodeAttribute($from.before(depth), "checked", node.attrs.checked !== true));
+        return true;
+      }
+      return false;
+    }],
+  ];
+}
+
+const tiptapSchema = getSchema([StarterKit.configure({ undoRedo: false, trailingNode: false }), Image.configure({ inline: true }),
+  TaskList, TaskItem.configure({ nested: true })]);
 const variants: Record<string, Variant> = {
-  ProseMirror: variant(editorSchema, ruleMapping, {
+  ProseMirror: variant(taskSchema, { ...ruleMapping, lists: { ...ruleMapping.lists!, task: { list: "task_list", item: "task_item" } } }, {
     item: "list_item", bullets: "bullet_list", numbers: "ordered_list", code: "code_block", quote: "blockquote", br: "hard_break",
     strong: "strong", em: "em", hr: "horizontal_rule",
-  }),
-  Tiptap: variant(tiptapSchema, { ...starterKitMapping, embeds: { image: { node: "image" }, rule: { node: "horizontalRule" } } }, {
+  }, taskCommands(taskSchema, "task_list", "task_item")),
+  Tiptap: variant(tiptapSchema, {
+    ...starterKitMapping, lists: { ...starterKitMapping.lists!, task: taskListMapping },
+    embeds: { image: { node: "image" }, rule: { node: "horizontalRule" } },
+  }, {
     item: "listItem", bullets: "bulletList", numbers: "orderedList", code: "codeBlock", quote: "blockquote", br: "hardBreak",
     strong: "bold", em: "italic", hr: "horizontalRule",
   }, [
+    ...taskCommands(tiptapSchema, "taskList", "taskItem"),
     ["strike", toggleMark(tiptapSchema.marks.strike!)],
     ["underline", toggleMark(tiptapSchema.marks.underline!)],
     ["code block js", setBlockType(tiptapSchema.nodes.codeBlock!, { language: "js" })],
