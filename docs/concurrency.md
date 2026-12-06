@@ -109,6 +109,7 @@ A real policy also checks that a conditional edit only changes text inside its r
 ### What they guarantee
 
 - A range deletion takes what the server already has in the range. Text typed into it that arrives later still lands, so when both writers edit the same word, both should use these edits: a range deletion with a conditional edit deletes the whole word in either order.
+- The resolver replaces every deletion in a tagged batch with the range deletion, so put each range deletion in a batch of its own, as `deleteRange` does: another deletion in the same batch would be dropped without a rejection.
 - A plain edit is never checked. Arriving after a conditional replacement, it lands next to the replacement.
 - Text added right after a word, such as "-ish" after "Friday", is outside the word's range, so a conditional edit of the word does not see it.
 - Reading the range builds a document from the snapshot for each batch, which costs time in proportion to the document's size.

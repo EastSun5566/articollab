@@ -74,6 +74,7 @@ export const resolveIntents: ServerResolver<Shape> = ({ batch, snapshot }) => {
   if (intent.kind === "editWord") {
     return slice(body.toString(), range.index, range.count) === intent.original ? rest : [];
   }
+  // deleteRange puts the deletion in a batch of its own, so every deletion here is the range's.
   const others = rest.filter((operation) => operation.type !== "text/delete");
   if (range.count === 0) return others;
   const ids = Array.from({ length: range.count }, (_, offset) => body.cursorAt(range.index + offset, "right").anchor!);
