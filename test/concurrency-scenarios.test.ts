@@ -3,13 +3,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { defineDocument, list, text, type ClientDocument } from "@articollab/core";
+import { defineDocument, list, map, text, type ClientDocument, type CursorRange } from "@articollab/core";
 import { concurrent } from "./fixtures/concurrency.ts";
 import { deleteRange, editWord, Note, resolveIntents } from "./fixtures/conflict-aware.ts";
 
 const Plain = defineDocument({ body: text(), items: list<string>() });
 type Body = { insert(index: number, value: string): void; delete(index: number, count: number): void; toString(): string };
 const words = (doc: { readonly state: { readonly body: Body } }) => doc.state.body.toString();
+/** Deltas hold frozen objects; compare them as JSON. */
+const json = (input: unknown): unknown => JSON.parse(JSON.stringify(input));
 const both = <V>(result: { ab: { view: V }; ba: { view: V } }) => [result.ab.view, result.ba.view];
 /** Types `value` one character per batch, from `index` rightward. */
 const typeAt = (value: string, index: number) => (doc: { readonly state: { readonly body: Body } }) => {
@@ -123,5 +125,138 @@ describe("insertion direction", () => {
     // One batch per writer keeps each writer's items together however the writers' batches arrive.
     assert.deepEqual(both(concurrent(Plain, { view, arrival: "interleaved", a: prependAll("a"), b: prependAll("b") })),
       [["b1", "b2", "b3", "a1", "a2", "a3"], ["a1", "a2", "a3", "b1", "b2", "b3"]]);
+  });
+});
+
+describe("moves", () => {
+  const Items = defineDocument({ items: list<string>() });
+  const setup = (doc: ClientDocument<typeof Items.definition>) => { for (const item of ["A", "B", "C", "D"]) doc.state.items.push(item); };
+  const view = (doc: ClientDocument<typeof Items.definition>) => doc.state.items.toArray();
+
+  it("an item inserted after an item that moves stays at the old place, not next to the moved item", () => {
+    const result = concurrent(Items, { setup, view, a: (doc) => { doc.state.items.insert(4, "E"); }, b: (doc) => { doc.state.items.move(3, 0); } });
+    assert.deepEqual(both(result), [["D", "A", "B", "C", "E"], ["D", "A", "B", "C", "E"]]);
+  });
+
+  it("of two moves of one item, the later to arrive wins, and the item is never duplicated", () => {
+    const result = concurrent(Items, { setup, view, a: (doc) => { doc.state.items.move(0, 3); }, b: (doc) => { doc.state.items.move(0, 1); } });
+    assert.deepEqual(both(result), [["B", "A", "C", "D"], ["B", "C", "D", "A"]]);
+  });
+
+  it("a card reordered while another writer moves it to another column keeps both changes", () => {
+    const Board = defineDocument({ order: list<string>(), columns: map<string>() });
+    const result = concurrent(Board, {
+      setup: (doc) => { for (const [card, column] of [["a", "todo"], ["b", "todo"], ["c", "doing"], ["d", "todo"]] as const) { doc.state.order.push(card); doc.state.columns.set(card, column); } },
+      view: (doc) => Object.fromEntries(["todo", "doing"].map((column) => [column, doc.state.order.toArray().filter((card) => doc.state.columns.get(card) === column)])),
+      a: (doc) => { doc.state.order.move(3, 0); }, b: (doc) => { doc.state.columns.set("d", "doing"); } });
+    assert.deepEqual(both(result), [{ todo: ["a", "b"], doing: ["d", "c"] }, { todo: ["a", "b"], doing: ["d", "c"] }]);
+  });
+
+  it("tree children kept as arrays in a Map duplicate a node moved while its old parent is reordered; a parent Map with one List does not", () => {
+    // Writer A moves x from folder P to folder Q; writer B reorders P, putting x last.
+    const Arrays = defineDocument({ children: map<string[]>() });
+    const arrays = concurrent(Arrays, {
+      setup: (doc) => { doc.state.children.set("P", ["x", "y"]); doc.state.children.set("Q", ["z"]); },
+      view: (doc) => ({ P: doc.state.children.get("P"), Q: doc.state.children.get("Q") }),
+      a: (doc) => { doc.transact(() => { doc.state.children.set("P", ["y"]); doc.state.children.set("Q", ["z", "x"]); }); },
+      b: (doc) => { doc.state.children.set("P", ["y", "x"]); } });
+    assert.deepEqual(both(arrays), [{ P: ["y", "x"], Q: ["z", "x"] }, { P: ["y"], Q: ["z", "x"] }]);
+
+    const Parents = defineDocument({ order: list<string>(), parents: map<string>() });
+    const parents = concurrent(Parents, {
+      setup: (doc) => { for (const [node, parent] of [["x", "P"], ["y", "P"], ["z", "Q"]] as const) { doc.state.order.push(node); doc.state.parents.set(node, parent); } },
+      view: (doc) => Object.fromEntries(["P", "Q"].map((parent) => [parent, doc.state.order.toArray().filter((node) => doc.state.parents.get(node) === parent)])),
+      a: (doc) => { doc.state.parents.set("x", "Q"); }, b: (doc) => { doc.state.order.move(0, 2); } });
+    assert.deepEqual(both(parents), [{ P: ["y"], Q: ["z", "x"] }, { P: ["y"], Q: ["z", "x"] }]);
+  });
+});
+
+describe("map values", () => {
+  it("two writers changing different fields of one Map value keep only the later value; separate Maps keep both", () => {
+    const Cards = defineDocument({ cards: map<{ title: string; owner: string }>(), titles: map<string>(), owners: map<string>() });
+    const result = concurrent(Cards, {
+      setup: (doc) => { doc.state.cards.set("c", { title: "Draft", owner: "Ann" }); doc.state.titles.set("c", "Draft"); doc.state.owners.set("c", "Ann"); },
+      view: (doc) => ({ whole: doc.state.cards.get("c"), split: { title: doc.state.titles.get("c"), owner: doc.state.owners.get("c") } }),
+      a: (doc) => { doc.transact(() => { doc.state.cards.set("c", { ...doc.state.cards.get("c")!, title: "Final" }); doc.state.titles.set("c", "Final"); }); },
+      b: (doc) => { doc.transact(() => { doc.state.cards.set("c", { ...doc.state.cards.get("c")!, owner: "Bo" }); doc.state.owners.set("c", "Bo"); }); } });
+    assert.deepEqual(both(result), [
+      { whole: { title: "Draft", owner: "Bo" }, split: { title: "Final", owner: "Bo" } },
+      { whole: { title: "Final", owner: "Ann" }, split: { title: "Final", owner: "Bo" } },
+    ]);
+  });
+});
+
+describe("formatting, comments and blocks", () => {
+  const Rich = defineDocument({
+    body: text({ marks: { bold: { expand: "after" }, link: { expand: "none" } }, blocks: { heading: {} } }),
+    comments: map<CursorRange>(),
+  });
+  type Doc = ClientDocument<typeof Rich.definition>;
+  const delta = (doc: Doc) => doc.state.body.toDelta();
+  const hello = (doc: Doc) => { doc.state.body.insert(0, "hello world"); };
+
+  it("a mark covers text typed into its range concurrently, and text at its end only if it expands there", () => {
+    const edges = (doc: Doc) => { doc.state.body.insert(11, "!"); doc.state.body.insert(8, "-"); doc.state.body.insert(6, "big "); };
+    const bold = concurrent(Rich, { setup: hello, view: delta, a: (doc) => { doc.state.body.format(6, 5, "bold", true); }, b: edges });
+    assert.deepEqual(both(bold).map(json), Array(2).fill([{ insert: "hello big " }, { insert: "wo-rld!", attributes: { bold: true } }]));
+    const link = concurrent(Rich, { setup: hello, view: delta, a: (doc) => { doc.state.body.format(6, 5, "link", "https://example.com"); }, b: edges });
+    assert.deepEqual(both(link).map(json),
+      Array(2).fill([{ insert: "hello big " }, { insert: "wo-rld", attributes: { link: "https://example.com" } }, { insert: "!" }]));
+  });
+
+  it("a mark whose first characters are deleted concurrently still covers the rest", () => {
+    const result = concurrent(Rich, { setup: hello, view: delta, a: (doc) => { doc.state.body.format(6, 5, "bold", true); }, b: (doc) => { doc.state.body.delete(4, 4); } });
+    assert.deepEqual(both(result).map(json), Array(2).fill([{ insert: "hell" }, { insert: "rld", attributes: { bold: true } }]));
+  });
+
+  it("where bolding and unbolding overlap, the later to arrive wins", () => {
+    const result = concurrent(Rich, { setup: hello, view: delta,
+      a: (doc) => { doc.state.body.format(0, 8, "bold", true); }, b: (doc) => { doc.state.body.format(4, 7, "bold", null); } });
+    assert.deepEqual(both(result).map(json), [
+      [{ insert: "hell", attributes: { bold: true } }, { insert: "o world" }],
+      [{ insert: "hello wo", attributes: { bold: true } }, { insert: "rld" }],
+    ]);
+  });
+
+  it("a comment whose text is deleted becomes empty, or covers only what was typed into it concurrently", () => {
+    const setup = (doc: Doc) => { hello(doc); doc.state.comments.set("c", doc.state.body.rangeAt(6, 5)); };
+    const view = (doc: Doc) => ({ text: doc.state.body.toString(), comment: doc.state.body.rangeIndex(doc.state.comments.get("c")!) });
+    const emptied = concurrent(Rich, { setup, view, a: (doc) => { doc.state.body.delete(5, 6); }, b: (doc) => { doc.state.body.insert(0, ">"); } });
+    assert.deepEqual(both(emptied), Array(2).fill({ text: ">hello", comment: { index: 6, count: 0 } }));
+    const typedInto = concurrent(Rich, { setup, view, a: (doc) => { doc.state.body.delete(5, 6); }, b: (doc) => { doc.state.body.insert(8, "x"); } });
+    assert.deepEqual(both(typedInto), Array(2).fill({ text: "hellox", comment: { index: 5, count: 1 } }));
+  });
+
+  describe("moving a paragraph", () => {
+    // Text has no block move: moving "Two" to the top deletes it and inserts a copy.
+    const setup = (doc: Doc) => {
+      doc.state.body.insert(0, "One\nTwo\nThree");
+      doc.state.body.formatBlocks(4, 3, "heading", 2);
+      doc.state.comments.set("c", doc.state.body.rangeAt(4, 3));
+    };
+    const view = (doc: Doc) => ({
+      text: doc.state.body.toString(),
+      headings: doc.state.body.blocks().map((block) => block.attributes.heading ?? null),
+      comment: doc.state.body.rangeIndex(doc.state.comments.get("c")!),
+    });
+    const moveTwoUp = (doc: Doc) => { doc.transact(() => {
+      doc.state.body.delete(3, 4); // "\nTwo": the paragraph and the line break that starts it
+      doc.state.body.insert(0, "Two\n");
+      doc.state.body.formatBlocks(0, 3, "heading", 2);
+    }); };
+
+    it("sends text typed into it concurrently to the end of the paragraph before its old place, and empties its comments", () => {
+      const result = concurrent(Rich, { setup, view, a: moveTwoUp, b: (doc) => { doc.state.body.insert(7, "!"); } });
+      assert.deepEqual(both(result), Array(2).fill({ text: "Two\nOne!\nThree", headings: [2, null, null], comment: { index: 7, count: 0 } }));
+    });
+
+    it("hands its block attributes to the next paragraph if the line break after it is deleted instead of the one before", () => {
+      const result = concurrent(Rich, { setup, view, b: () => {}, a: (doc) => { doc.transact(() => {
+        doc.state.body.delete(4, 4); // "Two\n"
+        doc.state.body.insert(0, "Two\n");
+        doc.state.body.formatBlocks(0, 3, "heading", 2);
+      }); } });
+      assert.deepEqual(both(result), Array(2).fill({ text: "Two\nOne\nThree", headings: [2, null, 2], comment: { index: 8, count: 0 } }));
+    });
   });
 });
