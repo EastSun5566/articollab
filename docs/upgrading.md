@@ -11,6 +11,10 @@ New operation types are different: a runtime that does not know an operation rej
 
 Keep the original checkpoints until you no longer need to roll back. Once saved data contains a new operation, rolling back means restoring those backups, not just installing the old package.
 
+## Upgrading file store locks
+
+Stop every process using the same files before switching from a release that could take over a lock after 30 seconds. Upgrade them together. With the new [file locks](reference.md#lock-files), crash takeover requires evidence that the local owner has exited. If an old lock remains after shutdown, follow the manual recovery steps there. Checkpoint and log formats stay the same.
+
 ## Upgrading from 0.14.0 to 0.14.1
 
 Saved data and wire formats stay the same. Check the new [WebSocket capacity](reference.md#websocket) and [SSE input limits](reference.md#client-receive-limit) if you serve many sockets per document or use a custom SSE server.
@@ -27,7 +31,7 @@ Operation, snapshot and checkpoint formats stay the same. Readers on 0.13 and 0.
 - **`SyncAction`.** It now includes `"resume"`.
 - **`Cursor` and `CursorRange`.** They are object types, so `Value`, `Map` and `List` payloads can hold them. Their fields are unchanged.
 - **Compaction by size.** A server store now also compacts once the entries after its checkpoint reach `compactBytes`, 16 MiB by default, so a log of large changes compacts sooner than before. Pass a larger `compactBytes` to keep the old behavior.
-- **File store lock files.** `openFileStore` and `openFileServerStore` now coordinate across processes. Stop all processes using the same files before upgrading, since older versions do not participate in the same lock protocol. Ordinary crash recovery can take over a lock once the process has exited on the same machine, or after 30 seconds without a refresh elsewhere. If a crash interrupts an update to the lock itself, see [Recovering an interrupted lock update](reference.md#lock-files).
+- **File store lock files.** `openFileStore` and `openFileServerStore` now coordinate across processes. Stop all processes using the same files before upgrading, since older versions do not participate in the same lock protocol. See [File locks](reference.md#lock-files) for current recovery steps.
 - **Postgres lease table.** The lease table of Postgres stores on a pool gains an `address` column the first time a store opens. Hosts of both versions can share a database. A lease an older host holds reports no holder, or the address of a newer host that held it before and did not release it. A request for its document then gets 502 or 503, as before, and clients retry. Upgrade every host to forward reliably.
 
 ## Upgrading from 0.12 to 0.13

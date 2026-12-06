@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import * as fs from "node:fs/promises";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import { setImmediate as settle } from "node:timers/promises";
 import { describe, it, type TestContext } from "node:test";
 
-import { CheckpointLockedError } from "@articollab/sync";
+import { CheckpointLockedError, type LockManagerLike } from "@articollab/sync";
 import { openFileServerStore, openFileStore, type FileStoreFileSystem } from "@articollab/sync/node";
 import { acquireFileLock } from "../packages/sync/dist/file-lock.js";
 
@@ -17,106 +17,122 @@ async function directory(t: TestContext): Promise<string> {
   return path;
 }
 
-/** Another Node.js process that opens a server store in `path` and keeps it open until killed. */
-async function holdInAnotherProcess(t: TestContext, path: string) {
+/** Another Node.js process that stays alive with the store open until killed. */
+async function holdInAnotherProcess(t: TestContext, path: string, seed = false) {
   const code = `
     import { openFileServerStore } from "@articollab/sync/node";
-    await openFileServerStore(${JSON.stringify(path)});
+    const store = await openFileServerStore(${JSON.stringify(path)});
+    if (${String(seed)}) {
+      await store.compact({ serverSeq: 0 });
+      await store.append([{ serverSeq: 1 }]);
+    }
     console.log("ready");
     setInterval(() => {}, 1000);
   `;
   const child = spawn(process.execPath, ["--input-type=module", "--eval", code], { stdio: ["ignore", "pipe", "inherit"] });
-  t.after(() => { child.kill("SIGKILL"); });
-  const [chunk] = await once(child.stdout, "data") as [Buffer]; // oxlint-disable-line typescript/no-unsafe-type-assertion -- A data event's chunk.
-  assert.equal(chunk.toString().trim(), "ready");
+  t.after(async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    child.kill("SIGKILL");
+    await once(child, "exit");
+  });
+  const [event, detail] = await Promise.race([
+    once(child.stdout, "data").then(([chunk]: unknown[]) => ["data", chunk]),
+    once(child, "exit").then(([status, signal]: unknown[]) => ["exit", { status, signal }]),
+  ]);
+  assert.equal(event, "data", JSON.stringify(detail));
+  assert.ok(Buffer.isBuffer(detail));
+  assert.equal(detail.toString().trim(), "ready");
   return child;
 }
 
-/** Writes a lock file as another holder would, refreshed `age` milliseconds ago. */
-async function plant(path: string, holder: unknown, age = 0) {
-  await fs.writeFile(path, typeof holder === "string" ? holder : JSON.stringify(holder));
-  const then = new Date(Date.now() - age);
-  await fs.utimes(path, then, then);
+async function deadHolder(t: TestContext, path: string, seed = false) {
+  const child = await holdInAnotherProcess(t, path, seed);
+  child.kill("SIGKILL");
+  await once(child, "exit");
+  return join(path, "lock");
 }
 
-const fast = { heartbeat: 20, stale: 200 };
+const crashTakeover = { skip: !["linux", "darwin"].includes(process.platform) && "No kernel process scope on this OS" };
+
+/** Bypass the in-process Web Lock, as another process on the same filesystem would. */
+const independentLocks: LockManagerLike = {
+  request: (name, _options, callback) => callback({ name }),
+};
+
 const tick = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe("file store locks across processes", () => {
-  it("refuses a directory another process holds, and takes it over as soon as that process dies", async (t) => {
+  it("refuses an old lock owned by a live process", async (t) => {
     const path = join(await directory(t), "board");
     const child = await holdInAnotherProcess(t, path);
+    const lock = join(path, "lock");
+    const prior = await fs.readFile(lock, "utf8");
+    await fs.utimes(lock, 1, 1);
     const refused = await openFileServerStore(path).then(() => assert.fail("opened twice"), (error: unknown) => error);
     assert.ok(refused instanceof CheckpointLockedError);
     assert.match(refused.message, new RegExp(`process ${String(child.pid)} on `));
-    assert.match(refused.message, /30 seconds/);
-    child.kill("SIGKILL");
-    await once(child, "exit");
-    const store = await openFileServerStore(path);
-    await store.close();
-    assert.deepEqual(await fs.readdir(path), [], "close removes the lock file");
+    assert.equal(await fs.readFile(lock, "utf8"), prior);
   });
 
-  it("writes and refreshes a lock file with this machine, pid and a token, and removes it on close", async (t) => {
+  it("takes over a lock after a process in the same scope exits", crashTakeover, async (t) => {
+    const path = join(await directory(t), "board");
+    await deadHolder(t, path, true);
+    const store = await openFileServerStore(path);
+    try {
+      await store.append([{ serverSeq: 2 }]);
+      assert.deepEqual(await store.load(), { checkpoint: { serverSeq: 0 }, entries: [{ serverSeq: 1 }, { serverSeq: 2 }] });
+    } finally { await store.close(); }
+    assert.deepEqual((await fs.readdir(path)).sort(), ["checkpoint-1.json", "log-1.jsonl"]);
+  });
+
+  it("records ownership and releases it once on close", async (t) => {
     const path = join(await directory(t), "lock");
-    const lock = await acquireFileLock(path, fast);
-    const holder = JSON.parse(await fs.readFile(path, "utf8")) as { host: string; pid: number; token: string }; // oxlint-disable-line typescript/no-unsafe-type-assertion -- The lock's content.
+    const lock = await acquireFileLock(path);
+    const holder: unknown = JSON.parse(await fs.readFile(path, "utf8"));
+    assert.ok(typeof holder === "object" && holder !== null && "host" in holder && "pid" in holder && "token" in holder);
     assert.equal(holder.host, hostname());
     assert.equal(holder.pid, process.pid);
     assert.equal(typeof holder.token, "string");
-    const old = new Date(Date.now() - 60_000);
-    await fs.utimes(path, old, old);
-    await tick(80);
-    assert.ok(Date.now() - (await fs.stat(path)).mtimeMs < 1000, "refreshed");
     await lock.check();
-    await lock.release();
+    const closing = lock.release();
+    assert.equal(lock.release(), closing);
+    await closing;
     await assert.rejects(fs.stat(path), { code: "ENOENT" });
   });
 
-  it("takes over a lock refreshed too long ago, or left by this process's pid in an earlier life", async (t) => {
-    const dir = await directory(t);
-    const cases: [string, unknown, number][] = [
-      ["another machine, long ago", { host: "elsewhere", pid: 1, token: "x" }, 1000],
-      ["this pid, a token it does not hold", { host: hostname(), pid: process.pid, token: "earlier" }, 0],
-      ["unreadable, long ago", "{\"host", 1000],
+  it("keeps old locks whose owners cannot be identified or proved dead", async (t) => {
+    const dir = await directory(t), path = join(dir, "lock");
+    const first = await acquireFileLock(path);
+    const own: unknown = JSON.parse(await fs.readFile(path, "utf8"));
+    assert.ok(typeof own === "object" && own !== null);
+    await first.release();
+    const cases: [string, string][] = [
+      ["same PID with a different token", JSON.stringify({ ...own, token: "different" })],
+      ["legacy metadata", JSON.stringify({ host: hostname(), pid: 0x7fffffff, token: "old" })],
+      ["different process scope", JSON.stringify({ ...own, pid: 0x7fffffff, processScope: "different" })],
+      ["invalid PID", JSON.stringify({ ...own, pid: 0x180000001 })],
+      ["unreadable", "{\"host"],
+      ["empty", ""],
     ];
-    for (const [name, holder, age] of cases) {
-      const path = join(dir, name);
-      await plant(path, holder, age);
-      const lock = await acquireFileLock(path, fast);
-      await lock.release();
-      assert.deepEqual((await fs.readdir(dir)).filter((file) => file.includes("stale")), [], name);
+    for (const [reason, content] of cases) {
+      await fs.writeFile(path, content);
+      await fs.utimes(path, 1, 1);
+      await assert.rejects(acquireFileLock(path), CheckpointLockedError, reason);
+      assert.equal(await fs.readFile(path, "utf8"), content, reason);
     }
   });
 
-  it("refuses a lock refreshed recently by another machine or a running process, or not yet written", async (t) => {
-    const dir = await directory(t);
-    const cases: [string, unknown][] = [
-      ["another machine", { host: "elsewhere", pid: 1, token: "x" }],
-      ["a running process", { host: hostname(), pid: process.ppid, token: "x" }],
-      ["not yet written", ""],
-    ];
-    for (const [name, holder] of cases) {
-      const path = join(dir, name);
-      await plant(path, holder);
-      await assert.rejects(acquireFileLock(path, fast), CheckpointLockedError, name);
-      assert.equal(await fs.readFile(path, "utf8"), typeof holder === "string" ? holder : JSON.stringify(holder), "left as it was");
-    }
-  });
-
-  it("lets only one of several stores take over the same abandoned lock", async (t) => {
-    const path = join(await directory(t), "lock");
-    await plant(path, { host: "elsewhere", pid: 1, token: "x" }, 1000);
-    const results = await Promise.allSettled(Array.from({ length: 5 }, () => acquireFileLock(path, fast)));
+  it("lets only one store take over an abandoned lock", crashTakeover, async (t) => {
+    const path = await deadHolder(t, await directory(t));
+    const results = await Promise.allSettled(Array.from({ length: 5 }, () => acquireFileLock(path)));
     const won = results.filter((result) => result.status === "fulfilled");
-    for (const result of results) if (result.status === "rejected") assert.ok(result.reason instanceof CheckpointLockedError);
     for (const result of won) await result.value.release();
+    for (const result of results) if (result.status === "rejected") assert.ok(result.reason instanceof CheckpointLockedError);
     assert.equal(won.length, 1);
   });
 
-  it("keeps the prior or new token readable throughout a takeover and refuses competing opens", async (t) => {
-    const dir = await directory(t), path = join(dir, "lock");
-    await plant(path, { host: "elsewhere", pid: 1, token: "old" }, 1000);
+  it("keeps the prior or new token readable throughout a takeover", crashTakeover, async (t) => {
+    const dir = await directory(t), path = await deadHolder(t, dir);
     const prior = await fs.readFile(path, "utf8");
     const ready = Promise.withResolvers<void>(), publish = Promise.withResolvers<void>();
     const published = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
@@ -127,19 +143,19 @@ describe("file store locks across processes", () => {
       published.resolve();
       await finish.promise;
     } };
-    const acquired = acquireFileLock(path, { ...fast, heartbeat: 60_000 }, paused);
+    const acquired = acquireFileLock(path, paused);
     try {
-      await ready.promise;
-      assert.equal(await fs.readFile(path, "utf8"), prior, "the old token stays until replacement");
-      await assert.rejects(acquireFileLock(path, fast), CheckpointLockedError);
+      await Promise.race([ready.promise, acquired]);
+      assert.equal(await fs.readFile(path, "utf8"), prior);
+      assert.ok((await fs.readdir(dir)).some((file) => file.endsWith(".lock-update")));
+      await assert.rejects(acquireFileLock(path), CheckpointLockedError);
       publish.resolve();
-      await published.promise;
+      await Promise.race([published.promise, acquired]);
       const current = await fs.readFile(path, "utf8");
       assert.notEqual(current, prior);
-      await assert.rejects(acquireFileLock(path, fast), CheckpointLockedError);
+      await assert.rejects(acquireFileLock(path), CheckpointLockedError);
       finish.resolve();
-      const winner = await acquired;
-      await winner.check();
+      await (await acquired).check();
       assert.equal(await fs.readFile(path, "utf8"), current);
       assert.deepEqual(await fs.readdir(dir), ["lock"]);
     } finally {
@@ -147,250 +163,92 @@ describe("file store locks across processes", () => {
       finish.resolve();
       await (await acquired).release();
     }
-    const reopened = await acquireFileLock(path, fast);
-    await reopened.release();
   });
 
-  it("starts the lease when the lock is published even if the staged file aged out", async (t) => {
-    const path = join(await directory(t), "lock");
-    const timings = { heartbeat: 60_000, stale: 30_000 };
-    const delayed = { ...fs, async rename(...args: Parameters<typeof fs.rename>) {
-      // The staging and rename may take longer than the lease.
-      await fs.utimes(args[0], 1, 1);
-      await fs.rename(...args);
-    } };
-    const holder = await acquireFileLock(path, timings, delayed);
-    try {
-      const contender = await acquireFileLock(path, timings).then((lock) => ({ lock }), (error: unknown) => ({ error }));
-      if ("lock" in contender) await contender.lock.release();
-      assert.ok("error" in contender && contender.error instanceof CheckpointLockedError);
-      await holder.check();
-    } finally { await holder.release(); }
-  });
-
-  it("removes the new lock if setting its initial timestamp fails", async (t) => {
-    const dir = await directory(t), path = join(dir, "lock");
-    const failed = new Error("initial timestamp failed");
-    const broken = { ...fs, utimes() { return Promise.reject(failed); } };
-    await assert.rejects(acquireFileLock(path, fast, broken), (error) => error === failed);
-    assert.deepEqual(await fs.readdir(dir), []);
-    const recovered = await acquireFileLock(path, fast);
-    await recovered.release();
-  });
-
-  it("keeps the staged lock separate from the prior store's checkpoint cleanup", async (t) => {
-    const dir = await directory(t), path = join(dir, "lock");
-    const previous = await openFileServerStore(dir);
-    await previous.compact({ checkpoint: 1 });
-    await fs.utimes(path, 1, 1);
-    const staged = Promise.withResolvers<void>(), publish = Promise.withResolvers<void>();
-    const paused = { ...fs, async rename(...args: Parameters<typeof fs.rename>) {
-      staged.resolve();
-      await publish.promise;
-      await fs.rename(...args);
-    } };
-    const acquired = acquireFileLock(path, { ...fast, heartbeat: 60_000 }, paused);
-    const result = acquired.then(async (lock) => {
-      try { await lock.check(); }
-      finally { await lock.release(); }
-    });
-    try {
-      await staged.promise;
-      assert.deepEqual(await previous.load(), { checkpoint: { checkpoint: 1 }, entries: [] });
-      publish.resolve();
-      await result;
-    } finally {
-      publish.resolve();
-      try { await result; }
-      finally { await previous.close(); }
-    }
-  });
-
-  it("keeps the live holder renewed while an opener is stalled under the guard", async (t) => {
-    t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
-    const path = join(await directory(t), "lock");
-    let pulse = Promise.withResolvers<void>();
-    const observed = { ...fs,
-      async open(...args: Parameters<typeof fs.open>) {
-        const file = await fs.open(...args);
-        if (args[1] === "r+") {
-          const close = file.close.bind(file);
-          t.mock.method(file, "close", async () => { await close(); pulse.resolve(); });
-        }
-        return file;
-      },
-    };
-    t.mock.method(observed, "mkdir", async (target: Parameters<typeof fs.mkdir>[0]) => {
-      try { await fs.mkdir(target); }
-      catch (error) {
-        // Before the fix, a skipped heartbeat signals here instead of closing a file.
-        pulse.resolve();
-        throw error;
-      }
-    });
-    const holder = await acquireFileLock(path, fast, observed);
-    const now = new Date();
-    await fs.utimes(path, now, now);
-    const reading = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
-    const paused = { ...fs };
-    t.mock.method(paused, "stat", async (target: Parameters<typeof fs.stat>[0]) => {
-      reading.resolve();
-      await resume.promise;
-      return fs.stat(target);
-    });
-    const opening = acquireFileLock(path, fast, paused).then((lock) => ({ lock }), (error: unknown) => ({ error }));
-    try {
-      await reading.promise;
-      for (let i = 0; i <= fast.stale / fast.heartbeat; i++) {
-        pulse = Promise.withResolvers<void>();
-        t.mock.timers.tick(fast.heartbeat);
-        await pulse.promise;
-        await settle();
-      }
-      resume.resolve();
-      const result = await opening;
-      assert.ok("error" in result && result.error instanceof CheckpointLockedError);
-      await holder.check();
-    } finally {
-      resume.resolve();
-      const result = await opening;
-      if ("lock" in result) await result.lock.release();
-      await holder.release();
-    }
-  });
-
-  it("keeps a prior lock that renewed while its replacement was being prepared", async (t) => {
-    const dir = await directory(t), path = join(dir, "lock");
-    await plant(path, { host: "elsewhere", pid: 1, token: "old" }, 1000);
-    const prior = await fs.readFile(path, "utf8");
-    const staging = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
-    const paused = { ...fs, async open(...args: Parameters<typeof fs.open>) {
-      if (args[1] === "wx") {
-        staging.resolve();
-        await resume.promise;
-      }
-      return fs.open(...args);
-    } };
-    const opening = acquireFileLock(path, fast, paused).then((lock) => ({ lock }), (error: unknown) => ({ error }));
-    try {
-      await staging.promise;
-      const now = new Date();
-      await fs.utimes(path, now, now);
-      resume.resolve();
-      const result = await opening;
-      assert.ok("error" in result && result.error instanceof CheckpointLockedError);
-      assert.equal(await fs.readFile(path, "utf8"), prior);
-      assert.deepEqual(await fs.readdir(dir), ["lock"]);
-    } finally {
-      resume.resolve();
-      const result = await opening;
-      if ("lock" in result) await result.lock.release();
-    }
-  });
-
-  it("waits for an in-flight refresh before removing the lock", async (t) => {
-    t.mock.timers.enable({ apis: ["setInterval"] });
-    const dir = await directory(t), path = join(dir, "lock");
-    const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
-    const paused = { ...fs, async open(...args: Parameters<typeof fs.open>) {
-      const file = await fs.open(...args);
-      if (args[1] === "r+") {
-        const renew = file.utimes.bind(file);
-        t.mock.method(file, "utimes", async (...times: Parameters<typeof file.utimes>) => {
-          entered.resolve();
-          await resume.promise;
-          await renew(...times);
-        });
-      }
-      return file;
-    } };
-    const lock = await acquireFileLock(path, fast, paused);
-    t.mock.timers.tick(fast.heartbeat);
-    await entered.promise;
-    const closing = lock.release();
-    try {
-      assert.equal(lock.release(), closing);
-      await lock.check();
-      await assert.rejects(acquireFileLock(path, fast), CheckpointLockedError);
-      await fs.utimes(path, 1, 1);
-      const next = await acquireFileLock(path, { ...fast, heartbeat: 60_000 });
-      try {
-        // A late heartbeat from the first holder must leave the replacement's timestamp alone.
-        const marked = new Date(Date.now() - 60_000);
-        await fs.utimes(path, marked, marked);
-        const stamp = (await fs.stat(path)).mtimeMs;
-        resume.resolve();
-        await closing;
-        assert.equal((await fs.stat(path)).mtimeMs, stamp);
-        await next.check();
-      } finally { await next.release(); }
-    } finally {
-      resume.resolve();
-      await closing;
-    }
-    assert.deepEqual(await fs.readdir(dir), []);
-    const reopened = await acquireFileLock(path, fast);
-    await reopened.release();
-  });
-
-  it("leaves an abandoned guard in place and bounds the wait on close", async (t) => {
+  it("leaves an interrupted guard in place and bounds the wait on close", async (t) => {
     const dir = await directory(t), path = join(dir, "lock"), guard = `${path}.guard`;
-    const lock = await acquireFileLock(path, fast);
+    const lock = await acquireFileLock(path);
     const holder = await fs.readFile(path, "utf8");
     await fs.mkdir(guard);
     await fs.utimes(guard, 1, 1);
-    await assert.rejects(acquireFileLock(path, fast), CheckpointLockedError);
+    await assert.rejects(acquireFileLock(path), CheckpointLockedError);
     let now = 0;
-    t.mock.method(performance, "now", () => { now += fast.heartbeat; return now; });
+    t.mock.method(performance, "now", () => { now += 10_000; return now; });
     await assert.rejects(lock.release(), CheckpointLockedError);
     assert.equal(await fs.readFile(path, "utf8"), holder);
     assert.ok((await fs.stat(guard)).isDirectory());
-    // All writers have stopped. Remove the empty guard and let ordinary takeover handle the lock.
     await fs.rmdir(guard);
-    const recovered = await acquireFileLock(path, fast);
-    await recovered.check();
-    await recovered.release();
-    assert.deepEqual(await fs.readdir(dir), []);
+    await assert.rejects(acquireFileLock(path), CheckpointLockedError, "the owner is still alive");
   });
 
-  it("preserves the prior lock and original error if publishing the replacement fails", async (t) => {
-    const dir = await directory(t), path = join(dir, "lock");
-    await plant(path, { host: "elsewhere", pid: 1, token: "old" }, 1000);
+  it("preserves the prior lock and original error if replacement fails", crashTakeover, async (t) => {
+    const dir = await directory(t), path = await deadHolder(t, dir);
     const prior = await fs.readFile(path, "utf8");
     const failed = new Error("rename failed");
     const broken = { ...fs, rename() { return Promise.reject(failed); } };
-    await assert.rejects(acquireFileLock(path, fast, broken), (error) => error === failed);
+    await assert.rejects(acquireFileLock(path, broken), (error) => error === failed);
     assert.equal(await fs.readFile(path, "utf8"), prior);
     assert.deepEqual(await fs.readdir(dir), ["lock"]);
-    const recovered = await acquireFileLock(path, fast);
+    const recovered = await acquireFileLock(path);
     await recovered.release();
   });
 
-  it("leaves the new holder's lock when the old holder closes before noticing the takeover", async (t) => {
+  it("leaves a replaced lock alone even if the old owner closes before checking", async (t) => {
     const path = join(await directory(t), "lock");
-    const timings = { ...fast, heartbeat: 60_000 };
-    const first = await acquireFileLock(path, timings);
-    await fs.utimes(path, 1, 1);
-    const next = await acquireFileLock(path, timings);
-    try {
-      await first.release();
-      await next.check();
-    } finally {
-      await first.release();
-      await next.release();
-    }
+    const first = await acquireFileLock(path);
+    const replacement = JSON.stringify({ host: "elsewhere", pid: 1, token: "theirs" });
+    await fs.writeFile(path, replacement);
+    await first.release();
+    assert.equal(await fs.readFile(path, "utf8"), replacement);
   });
 
-  it("stops a store whose lock another process took over, and leaves that process's lock alone", async (t) => {
-    const dir = await directory(t);
-    const path = join(dir, "lock");
-    const lock = await acquireFileLock(path, fast);
-    await plant(path, { host: "elsewhere", pid: 1, token: "theirs" });
-    await tick(80);
-    await assert.rejects(lock.check(), CheckpointLockedError);
-    await lock.release();
-    assert.match(await fs.readFile(path, "utf8"), /theirs/);
-  });
+  for (const operation of ["append", "compact"] as const) {
+    it(`keeps the lock while ${operation} is in flight, even with an old timestamp`, async (t) => {
+      const path = await directory(t);
+      const first = await openFileServerStore(path);
+      t.after(() => first.close());
+      await first.compact({ serverSeq: 0 });
+      const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+      const open = fs.open;
+      const mock = t.mock.method(fs, "open", async (...args: Parameters<typeof open>) => {
+        const file = await open(...args);
+        if (typeof args[0] !== "string") return file;
+        const wait = async () => { entered.resolve(); await resume.promise; };
+        if (operation === "append" && args[0] === join(path, "log-1.jsonl")) {
+          const append = file.appendFile.bind(file);
+          t.mock.method(file, "appendFile", async (...params: Parameters<typeof append>) => { await wait(); await append(...params); });
+        }
+        if (operation === "compact" && args[0].startsWith(join(path, ".checkpoint-2.json."))) {
+          const sync = file.sync.bind(file);
+          t.mock.method(file, "sync", async () => { await wait(); await sync(); });
+        }
+        return file;
+      });
+      syncBuiltinESMExports();
+      const write = operation === "append" ? first.append([{ serverSeq: 1 }]) : first.compact({ serverSeq: 1 });
+      try {
+        await Promise.race([entered.promise, write.then(() => assert.fail("write did not pause"))]);
+        const lock = join(path, "lock");
+        const before = await fs.readFile(lock, "utf8");
+        await fs.utimes(lock, 1, 1);
+        await assert.rejects(openFileServerStore(path, { locks: independentLocks }), CheckpointLockedError);
+        assert.equal(await fs.readFile(lock, "utf8"), before);
+      } finally {
+        resume.resolve();
+        mock.mock.restore();
+        syncBuiltinESMExports();
+        try { await write; }
+        finally { await first.close(); }
+      }
+      const next = await openFileServerStore(path, { locks: independentLocks });
+      try {
+        await next.append([{ serverSeq: 2 }]);
+        assert.deepEqual(await next.load(), operation === "append"
+          ? { checkpoint: { serverSeq: 0 }, entries: [{ serverSeq: 1 }, { serverSeq: 2 }] }
+          : { checkpoint: { serverSeq: 1 }, entries: [{ serverSeq: 2 }] });
+      } finally { await next.close(); }
+    });
+  }
 
   it("refuses the next operation at once after another process takes the lock over", async (t) => {
     const dir = await directory(t);
@@ -399,9 +257,9 @@ describe("file store locks across processes", () => {
     const file = join(dir, "writer.json");
     const client = await openFileStore(file);
     await client.save({ seq: 1 });
-    // As a process that found these locks abandoned would, without waiting for a refresh.
-    await plant(join(dir, "board", "lock"), { host: "elsewhere", pid: 1, token: "theirs" });
-    await plant(`${file}.lock`, { host: "elsewhere", pid: 1, token: "theirs" });
+    const replacement = JSON.stringify({ host: "elsewhere", pid: 1, token: "theirs" });
+    await fs.writeFile(join(dir, "board", "lock"), replacement);
+    await fs.writeFile(file + ".lock", replacement);
     await assert.rejects(server.append([{ entry: 1 }]), CheckpointLockedError);
     await assert.rejects(client.save({ seq: 2 }), CheckpointLockedError);
     assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), { seq: 1 }, "nothing written after the takeover");
