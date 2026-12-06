@@ -11,19 +11,21 @@ New operation types are different: a runtime that does not know an operation rej
 
 Keep the original checkpoints until you no longer need to roll back. Once saved data contains a new operation, rolling back means restoring those backups, not just installing the old package.
 
-## Upgrading file store locks
+## Upgrading from 0.14 to 0.15
+
+### Upgrading file store locks
 
 Stop every process using the same files before switching from a release that could take over a lock after 30 seconds. Upgrade them together. With the new [file locks](reference.md#lock-files), crash takeover requires evidence that the local owner has exited. If an old lock remains after shutdown, follow the manual recovery steps there. Checkpoint and log formats stay the same.
 
-## Using task lists
+### Using task lists
 
 Saved data and wire formats stay the same. The ProseMirror and Tiptap bindings can map task lists to `list: "task"` lines with a `checked` attribute. Mappings without `lists.task`, including `basicMapping` and `starterKitMapping`, are unchanged. An editor whose mapping has none shows those lines as paragraphs, and removes their `list` once it writes them. Upgrade every editor before using task lists, and add `checked` to the Text's `blocks`.
 
-## Unknown outcomes after a rebase
+### Unknown outcomes after a rebase
 
 After a history gap, the batches the server had already processed now settle with `status: "unknown"` instead of staying pending. `BatchOutcome` is now `KnownBatchOutcome | UnknownBatchOutcome`; an unknown outcome has `commit: undefined`. Add an `"unknown"` case where you switch on `status`, and check `status` before reading `commit`.
 
-## Using schema versions
+### Using schema versions
 
 Saved data and wire formats stay the same until a schema has a version. Then every batch carries it, and older servers refuse those batches as invalid. Upgrade the server first, then give the schema a version. A writer whose pending batches have no version is refused too once the server's schema has one: see [Deploying a new schema](recovery.md#deploying-a-new-schema).
 

@@ -2,6 +2,30 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [0.15.0](https://github.com/EastSun5566/articollab/compare/v0.14.1...v0.15.0) (2026-12-07)
+
+### Upgrading from 0.14
+
+* Handle `status: "unknown"` before reading a `BatchOutcome`'s commit. A batch the server already processed now settles after a history-gap rebase, even when its original commit is unavailable.
+* Upgrade the server before enabling a schema version. Preserve pending work from older writers before moving them to the new version.
+* Stop all processes that use the same file store and upgrade them together. The checkpoint and log formats stay the same. See [Upgrading](docs/upgrading.md#upgrading-from-014-to-015).
+
+### Features
+
+* Set a [schema version](docs/reference.md#schema-versions) to refuse edits from writers using a different schema version. With no version configured, batch encoding stays the same.
+* Collaborate on [task lists](docs/tiptap.md#task-lists) with ProseMirror and Tiptap. Enable the task list mapping when your schema supports checked items.
+
+### Bug Fixes
+
+* Keep a file-store lock while its owner can still write. Automatic takeover requires confirmation that the owning process exited.
+* Limit HTTP bodies before forwarding and bound messages queued while WebSockets wait for a document. A Node HTTP response that arrives before the request body finishes closes that connection after sending the response.
+* Report errors from writer allocation and batch application to the Sync Host's `onError`, while keeping the existing HTTP and WebSocket replies.
+
+### Examples
+
+* Try task lists in the rich editors. The Tiptap example shares one copy of ProseMirror.
+* The Tiptap starter rejects short session signing keys and can set Secure cookies for HTTPS deployments.
+
 ## [0.14.1](https://github.com/EastSun5566/articollab/compare/v0.14.0...v0.14.1) (2026-12-05)
 
 ### Upgrading from 0.14.0
