@@ -31,7 +31,7 @@ export function rangeOf(doc: Doc, selection: { readonly from: Cursor; readonly t
   const from = body.cursorIndex(selection.from), to = body.cursorIndex(selection.to);
   if (from === undefined || to === undefined || to <= from) return "Select the text to replace.";
   const runs = body.toDelta(from, to - from);
-  const original = runs.map(({ insert }) => (typeof insert === "string" ? insert : "￼")).join("");
+  const original = runs.map(({ insert }) => (typeof insert === "string" ? insert : "\uFFFC")).join("");
   if (!isLine(original) || runs.some(({ insert }) => typeof insert !== "string")) {
     return "Select up to 512 characters of text within one paragraph.";
   }
