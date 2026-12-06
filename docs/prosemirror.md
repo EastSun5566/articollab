@@ -152,11 +152,37 @@ const mapping: TextMapping = {
 | `heading` | A node with a `level` attribute. A level outside `levels` is stored as the nearest one. |
 | `codeBlock` | A code block. Each of its lines is a paragraph with `code: true`; its text has no marks. With `language`, the name of its language attribute, a block with a language stores it as the value of `code`. Without it, every `code` value shows as a code block and is kept when written. |
 | `blockquote` | A node around paragraphs, for `quote: true`. |
-| `lists` | `item`, `bullet` and `ordered` nodes, for `list` and `indent`. Each item holds one paragraph and its nested lists. `maxIndent` flattens deeper nesting. |
+| `lists` | `item`, `bullet` and `ordered` nodes, for `list` and `indent`. Each item holds one paragraph and its nested lists. `maxIndent` flattens deeper nesting. With `task`, [task lists](#task-lists) too. |
 | `lineBreak` | An inline node, such as a hard break, that ends a line: the text after it is a new paragraph with the same attributes. So <kbd>Shift</kbd>+<kbd>Enter</kbd> works like <kbd>Enter</kbd>. |
 | `embeds` | One entry per [Text embed](collections.md#embed-objects-in-text) key: an inline leaf node, such as an inline image or a mention, and optionally `value(node)` and `attrs(value)`. By default the value is the node's attributes without those that are `null`. |
 
 Leave out what your schema does not have. Creating the editor state throws `TypeError` if the schema lacks a node or mark the mapping names. Nodes and marks the mapping does not name are not stored: an image or a horizontal rule disappears from the editor.
+
+### Task lists
+
+`prosemirror-schema-list` has no task lists, so `basicMapping` maps none. Add a list node and an item node with a boolean attribute, and name them in `lists.task`:
+
+```ts
+import { Schema } from "prosemirror-model";
+
+const schema = new Schema({
+  nodes: addListNodes(basic.spec.nodes, "paragraph block*", "block").append({
+    task_list: { content: "task_item+", group: "block", toDOM: () => ["ul", { "data-type": "tasks" }, 0] },
+    task_item: { attrs: { checked: { default: false } }, content: "paragraph block*", toDOM: () => ["li", 0] },
+  }),
+  marks: basic.spec.marks,
+});
+
+const Note = defineDocument({ body: text({ /* … */ blocks: { heading: {}, list: {}, indent: {}, quote: {}, code: {}, checked: {} } }) });
+const mapping: TextMapping = { ...basicMapping, lists: { ...basicMapping.lists!, task: { list: "task_list", item: "task_item" } } };
+```
+
+- Each item's line has `list: "task"`, and `checked: true` while the item is checked. `task.checked` names another attribute than `checked`.
+- The item must take a paragraph, then nested lists, or the mapping throws `TypeError`. Task lists nest in other lists and the other way round, with `indent` as usual.
+- Checking an item is a change of its attributes, as `setNodeAttribute(pos, "checked", true)` makes. It writes only `checked`, so a writer who checks an item and another who changes its list to bullets at the same time both keep their change. A line keeps `checked` while it is in another kind of list, and the editor shows no box for it. The editor removes it the next time it writes that line.
+- An editor whose mapping has no `lists.task` shows such lines as paragraphs.
+
+Draw the box with a node view that dispatches that change. The [rich editor example](https://github.com/EastSun5566/articollab/blob/main/examples/README.md#rich-text-editor) has one.
 
 ### Images, rules and other leaf nodes
 

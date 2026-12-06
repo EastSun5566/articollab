@@ -16,7 +16,7 @@ For your own app, copy the [Tiptap and React starter](../templates/tiptap-react/
 | [React todo list](#react-todo-list) | The [React hooks](../docs/react.md): collections, a derived count, sync status, presence and undo; signed-in writers |
 | [Kanban board](#kanban-board) | List moves, Maps, Counters, undo, IndexedDB checkpoints and several tabs |
 | [Text editor](#text-editor) | Text in CodeMirror through `@articollab/codemirror`: marks, headings and lists as decorations, cursors and presence over WebSocket, input methods |
-| [Rich text editor](#rich-text-editor) | Text marks and paragraph attributes in ProseMirror: headings, lists, quotes, code |
+| [Rich text editor](#rich-text-editor) | Text marks and paragraph attributes in ProseMirror: headings, lists, task lists, quotes, code |
 | [Tiptap in React](#tiptap-in-react) | Tiptap with StarterKit in React, images and comment threads on text |
 | [Folder tree](#folder-tree) | A server policy that keeps concurrent moves from making cycles |
 | [Several servers](#several-servers) | Two hosts sharing one database, forwarding each document's requests to the host that holds it |
@@ -103,6 +103,7 @@ pnpm --dir examples/rich-editor start
 Two ProseMirror editors share one Text. Bold, italic, code and links are [marks](../docs/collections.md#format-text); headings, lists, quotes and code blocks are [paragraph attributes](../docs/collections.md#format-paragraphs). Try:
 
 - Make a list, press <kbd>Tab</kbd> to nest an item and <kbd>Enter</kbd> to add one, while the other writer types in it.
+- Click **☐ Tasks** for a task list, and check a task in either writer: the box is that line's `checked` attribute. Click **• List** in it to switch the list's kind in place.
 - Turn writer A **Offline**, edit a paragraph, then reload this tab while the host is still running. A reopens with the same writer ID and its saved edits. Turn **Offline** off to send them to writer B. Reload can recover edits once their IndexedDB write has finished. Within a browser profile, each writer can be open in one tab at a time. Restarting the host starts a fresh document in this example.
 - Add a link to `javascript:alert(1)`: the server drops it, and the writer sees it go.
 - Click **Image** to put an image in the text, an [embed](../docs/collections.md#embed-objects-in-text). Select it and click **Image** again to describe it: the other writer sees the new description on the same image. An image whose address is not `http:` or `https:` comes back empty from the server.
@@ -146,6 +147,7 @@ pnpm --dir examples/tiptap-react start
 Two writers share one Text, each a React tree with a [Tiptap](https://tiptap.dev) editor and StarterKit. The page loads React and Tiptap from esm.sh, so it needs internet access; there is no bundler. Try:
 
 - Use the toolbar or shortcuts for bold, strikethrough, underline, headings and lists while the other writer types.
+- Click **☐ Tasks** for a task list, nest a task with <kbd>Tab</kbd>, and check it in the other writer.
 - Pick a language for a code block, and press <kbd>Shift</kbd>+<kbd>Enter</kbd>: the new line is a paragraph of its own in both writers.
 - Turn one writer **Offline**, quote a paragraph there and edit it in the other writer, then go back online.
 - Press **Undo** or <kbd>Ctrl</kbd>+<kbd>Z</kbd>: only your own edits come back.

@@ -11,6 +11,12 @@ New operation types are different: a runtime that does not know an operation rej
 
 Keep the original checkpoints until you no longer need to roll back. Once saved data contains a new operation, rolling back means restoring those backups, not just installing the old package.
 
+## Upgrading from 0.14 to 0.15
+
+Saved data and wire formats stay the same.
+
+- **Task lists.** The ProseMirror and Tiptap bindings can map task lists to `list: "task"` lines with a `checked` attribute. Mappings without `lists.task`, including `basicMapping` and `starterKitMapping`, are unchanged. An editor whose mapping has none shows those lines as paragraphs, and removes their `list` once it writes them. Upgrade every editor before using task lists, and add `checked` to the Text's `blocks`.
+
 ## Upgrading from 0.14.0 to 0.14.1
 
 Saved data and wire formats stay the same. Check the new [WebSocket capacity](reference.md#websocket) and [SSE input limits](reference.md#client-receive-limit) if you serve many sockets per document or use a custom SSE server.
