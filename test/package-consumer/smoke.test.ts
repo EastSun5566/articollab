@@ -50,7 +50,7 @@ import assert from "node:assert/strict";
 import {
   EMBED_CHARACTER,
   assertClientBatchNamespace,
-  createClient, createServer, createUndoManager, defineDocument, list, map, text, value, PayloadValidationError,
+  createClient, createServer, createUndoManager, defineDocument, list, map, text, value, PayloadValidationError, SchemaVersionError,
   decodeClientBatch, decodeServerCommit, decodeClientCheckpoint, decodeServerCheckpoint, decodeCursor, decodeCursorRange, counter, counterMap,
   CollectionConflictError, decodeSnapshot, restoreSnapshot,
 } from "@articollab/core";
@@ -303,6 +303,12 @@ assert.throws(() => tagged.state.tags.set("k", "long"), (error) => error instanc
 const looseTags = createClient(defineDocument({ tags: map() }), { clientId: taggedServer.openClient(), onBatch() {} });
 looseTags.state.tags.set("k", "long");
 assert.throws(() => taggedServer.receive(decodeClientBatch(Tagged, roundTrip(looseTags.checkpoint().pendingBatches[0]))), PayloadValidationError);
+const Versioned = defineDocument({ tags: map() }, { version: 2 });
+const versionedServer = createServer(Versioned);
+const oldWriter = createClient(defineDocument({ tags: map() }, { version: 1 }), { clientId: versionedServer.openClient(), onBatch() {} });
+oldWriter.state.tags.set("k", "v");
+assert.throws(() => versionedServer.receive(decodeClientBatch(Versioned, roundTrip(oldWriter.checkpoint().pendingBatches[0]))),
+  (error) => error instanceof SchemaVersionError && error instanceof TypeError && error.expected === 2 && error.received === 1);
 
 const trackServer = createServer(Board, { resolve: ({ batch }) => batch.operations.filter((operation) => operation.type !== "list/insert") });
 const trackWriter = createClient(Board, { clientId: trackServer.openClient(), onBatch() {} });
@@ -378,6 +384,7 @@ assert.equal(await overSocket.sync(), true);
 assert.deepEqual(overSocket.doc.state.items.toArray(), ["synced", "pushed"]);
 overSocket.close();
 assert.equal(new SyncRequestError(503).retryable, true);
+assert.equal(new SyncRequestError(409, "schema_version").code, "schema_version");
 
 assert.equal(NodeLockedError, CheckpointLockedError, "both entrypoints share one error class");
 assert.equal(typeof toNodeListener(() => new Response()), "function", "the Node adapter is exported");
@@ -574,6 +581,7 @@ import {
   type ListSnapshotData, type ListSetOperation, type ListMoveOperation, type ListMoveEntry, type TextSnapshotData, type ClientCheckpoint, type ServerCheckpoint,
   type CreateServerOptions, type ClientBatch, type ServerCommit, type ServerClientSession, type DiscardEvent, type TransformEvent,
   createUndoManager, type UndoManager, type UndoManagerOptions, type BatchOutcome, type TrackedChange, restoreSnapshot,
+  type KnownBatchOutcome, type UnknownBatchOutcome, type DocumentOptions, SchemaVersionError,
   PayloadValidationError, type StandardSchemaV1, type PayloadOf, type ServerLogEntry, type JsonValue,
 } from "@articollab/core";
 import {
@@ -738,7 +746,19 @@ const payloadError = new PayloadValidationError(["tags", "k"], [{ message: "Too 
 type PayloadPath = Expect<Equal<typeof payloadError.path, readonly (string | number)[]>>;
 const trackedChange = doc.track(() => "value");
 type Tracked = Expect<Equal<typeof trackedChange, TrackedChange<string, Operation>>>;
-type TrackedStatus = Expect<Equal<NonNullable<Awaited<typeof trackedChange.settled>>["status"], "accepted" | "transformed" | "rejected">>;
+type TrackedStatus = Expect<Equal<NonNullable<Awaited<typeof trackedChange.settled>>["status"], "accepted" | "transformed" | "rejected" | "unknown">>;
+type Outcomes = Expect<Equal<BatchOutcome<Operation>, KnownBatchOutcome<Operation> | UnknownBatchOutcome<Operation>>>;
+type UnknownCommit = Expect<Equal<UnknownBatchOutcome["commit"], undefined>>;
+const versionOptions: DocumentOptions = { version: 2 };
+const versioned = defineDocument({ items: list<string>() }, versionOptions);
+type SchemaVersion = Expect<Equal<typeof versioned.version, number | undefined>>;
+type VersionError = Expect<Equal<SchemaVersionError["expected"], number | undefined>>;
+void trackedChange.settled.then((outcome) => {
+  if (outcome?.status === "unknown") return;
+  // A known outcome always has its commit.
+  const seq: number | undefined = outcome?.commit.serverSeq;
+  void seq;
+});
 type Outcome = Expect<Equal<ReturnType<typeof doc.settled>, Promise<BatchOutcome<Operation>>>>;
 // @ts-expect-error track() takes a synchronous callback, like transact().
 doc.track(async () => {});

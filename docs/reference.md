@@ -25,7 +25,8 @@ Import from `"@articollab/core"`; internal modules and example helpers are not p
 
 | API | Purpose |
 | --- | --- |
-| `defineDocument(definition)`, `value(initialValue)`, `list<T>()`, `text(options?)`, `map<T>()`, `counter(initialValue = 0)`, `counterMap()` | Fixed typed schema; property keys are wire paths. List, Text, Map and `counterMap()` start empty. `text({ marks, blocks, embeds })` lists the marks, paragraph attributes and embedded objects a Text accepts. |
+| `defineDocument(definition, options?)`, `value(initialValue)`, `list<T>()`, `text(options?)`, `map<T>()`, `counter(initialValue = 0)`, `counterMap()` | Fixed typed schema; property keys are wire paths. `options.version` gives it a [version](#schema-versions). List, Text, Map and `counterMap()` start empty. `text({ marks, blocks, embeds })` lists the marks, paragraph attributes and embedded objects a Text accepts. |
+| `SchemaVersionError` | Thrown by `server.receive()` for a batch made under another [schema version](#schema-versions). |
 | `value(initialValue, schema)`, `list(schema)`, `map(schema)`, `PayloadValidationError` | Validate every written payload with a Standard Schema, locally and on the server; the payload type comes from the schema. |
 | `createClient(schema, options)` | Requires nonempty `clientId` and `onBatch`; optional `snapshot` or `checkpoint`, never both. |
 | `doc.state` | Readonly collection bindings; mutate through Value/List/Text/Map/Counter methods. |
@@ -67,6 +68,7 @@ The entrypoint also exports these types, grouped by role rather than implementat
 | Types | Role |
 | --- | --- |
 | `JsonPrimitive`, `JsonValue` | JSON-compatible payload types. |
+| `DocumentOptions` | The options of `defineDocument()`. |
 | `SchemaShape`, `CollectionSchema`, `ValueSchema`, `ListSchema`, `TextSchema`, `MapSchema`, `CounterSchema`, `CounterMapSchema`, `ValueType`, `ListType`, `MapType` | Schema descriptors and inferred element types. |
 | `MarkConfig`, `MarkExpand`, `MarkShape`, `MarkValue`, `BlockConfig`, `BlockShape`, `EmbedConfig`, `EmbedShape` | Text mark, paragraph attribute and embed configuration, and the value type of each. |
 | `Value`, `List`, `Text`, `MapCollection`, `Counter`, `CounterMap`, `DocumentState` | Typed collection views. |
@@ -78,6 +80,7 @@ The entrypoint also exports these types, grouped by role rather than implementat
 | `LocalChangeEvent`, `ServerChangeEvent`, `ChangeEvent`, `PendingReplayConflict` | Local/server notifications and the first blocked pending operation. |
 | `DiscardEvent` | This writer's List sets and moves that had no effect because their element was already deleted. |
 | `TransformEvent` | This writer's original batch, the acknowledged commit and the operations the server dropped. |
+| `BatchOutcome`, `KnownBatchOutcome`, `UnknownBatchOutcome` | What [`settled()`](#track-and-settled) resolves to. |
 | `TextChange`, `TextChangeEvent`, `TextFormatChange`, `TextBlockChange`, `TextEmbedChange` | Visible Text element edits, format changes, paragraph changes and new or changed embeds from an opt-in subscription. |
 | `TextMark`, `TextAttributes`, `TextAttributesOf`, `TextDeltaOp`, `TextEmbed`, `TextBlock`, `TextBlockEntry`, `TextEmbedEntry` | Saved marks, an element's marks, `toDelta()` runs, an embed's object, `blocks()` entries, saved paragraph attributes and saved embeds. |
 | `ListChange`, `ListChangeEvent` | Visible List moves, splices and in-place sets from an opt-in subscription. |
@@ -120,9 +123,19 @@ The entrypoint also exports these types, grouped by role rather than implementat
 
 #### Schemas
 
-- Schema paths are fixed, nonempty strings from `defineDocument()`. There are no nested collections and no schema migration.
+- Schema paths are fixed, nonempty strings from `defineDocument()`. There are no nested collections and no schema migration; a [version](#schema-versions) turns away writers on another schema.
 - `value(0)` infers `Value<number>`, not a literal zero.
 - TypeScript types do not check incoming JSON at runtime; payload schemas do.
+
+#### Schema versions
+
+`defineDocument(definition, { version })` gives a schema a version, a positive safe integer; anything else throws `TypeError`. Raise it when older writers' edits are no longer safe to apply, for example when old code would write Map values without a field the new code needs.
+
+- A client marks each batch with its schema's `version`; checkpoints keep it, so a batch keeps the version it was made under after a restore. Without a version, batches carry none and the wire is unchanged.
+- `server.receive()` refuses a batch whose version differs from its schema's, including a batch with a version on a server without one and the reverse. It throws `SchemaVersionError`, a `TypeError` with `expected` and `received`, before the namespace check, with state, sequences, sessions and history unchanged.
+- A retry of the batch the server processed last still returns its original result. `server.reject()` does not check the version, so trusted code can cancel such a batch.
+- Readers are not checked: an older client can still receive commits, and is stopped at its first edit.
+- Upgrade the server first: the older server refuses batches with a version as invalid. See [Deploying a new schema](recovery.md#deploying-a-new-schema).
 
 #### Payload schemas
 
@@ -332,9 +345,10 @@ Edge cases:
 
 `doc.settled(batch)` returns the outcome promise of a batch still pending in this document, matched by `clientId` and `seq`, including batches restored from a checkpoint. Each batch has one promise; a batch that is not pending throws.
 
-- The promise resolves when `receive()` applies the batch's acknowledgement, even one delivered synchronously inside `onBatch`.
+- The promise resolves when `receive()` applies the batch's acknowledgement, even one delivered synchronously inside `onBatch`, or when a [rebase](#rebase-after-a-history-gap) drops the batch.
 - It resolves to a frozen `{ status, batch, commit, dropped, added, discarded }`:
   - `status` is `"rejected"` when the commit has no operations, `"transformed"` when its operations are not JSON-equal to the batch's, and `"accepted"` otherwise;
+  - after a [rebase](#rebase-after-a-history-gap), a batch the server had already processed resolves with `status: "unknown"`, `commit` undefined and empty `dropped`, `added` and `discarded`: its commit is gone, so what the server did with it cannot be told;
   - `dropped` and `added` follow the `transform` event's rules and are empty when accepted;
   - `discarded` lists the commit's List sets and moves whose element was already deleted, as `discard` reports them, so an accepted outcome can carry some.
 - It never rejects: a server rejection is a status.
@@ -536,7 +550,7 @@ An operation that is well formed but cannot apply to the current state is a coll
 
 `doc.rebase(snapshot, processedSeq)` starts a writer again from a newer snapshot when `commitsSince` returns `null` for its watermark. `processedSeq` is the writer's session `lastSeq` from `server.listClients()`. Read it in the same turn as the snapshot, with no batch from this writer processed between them.
 
-- Pending batches with `seq <= processedSeq` are dropped: the snapshot holds their effect. Their `settled` promises never settle, as for batches never acknowledged.
+- Pending batches with `seq <= processedSeq` are dropped: the snapshot holds their effect. Their `settled` promises resolve with `status: "unknown"`, before any `change` listener runs.
 - The rest are replayed on top of the snapshot, as after any commit, and can set a replay conflict. Local sequences and ID allocation continue; the session is the same.
 - Collections are compared in full. Observers get the visible difference, elements both states hold keep their identity, and `change` listeners get `{ origin: "rebase", serverSeq }` when anything visible or the replay conflict changed.
 - It throws, changing nothing:
@@ -710,7 +724,7 @@ An operation that is well formed but cannot apply to the current state is a coll
 - Keep one active writer per client ID and the same schema and document lineage, and retire old writers before restoring.
 - Restore keeps sequence and ID progress, including rejected or rolled-back allocations.
 - Do not fork checkpoints, resume stale work that misses already-sent batches, or replace pending work with a fresh snapshot.
-- There is no schema ID, migration, writer lock, automatic resend, history-gap recovery or core lineage check.
+- There is no migration, writer lock, automatic resend, history-gap recovery or core lineage check. Pending batches keep the [schema version](#schema-versions) they were made under.
 - If you persist, save server checkpoints before delivering new commits, and client pending work before sending. Saving and transport are your application's job. After a failed save, do not keep using the advanced in-memory server.
 - Nested payloads in snapshots and checkpoints follow the immutable-value rule. Point-in-time containers do not protect against mutating shared JSON.
 
@@ -747,14 +761,14 @@ Import from `"@articollab/sync"`. It uses Core's document and adapter interfaces
 | `handler.close()` | Ends event streams and sockets, answers later requests with 503 and resolves once accepted writes are saved. |
 | `createSyncHost(schema, { open, authorizeDocument?, authorize?, registered?, documentId?, idleTimeout?, maxDocuments?, onError?, forward?, … })` | A `SyncHost`: one handler for every document of a schema, each opened on first use and unloaded when idle; see [Sync host](#sync-host). It takes the handler's options except `saveCheckpoint` and `persist`. |
 | `host.accept(socket, request)`, `host.use(id, work)`, `host.restore(id, snapshot)`, `host.holderOf(request)`, `host.documents`, `host.close()` | Serve a WebSocket for the document its URL names, run a server-side change, restore a document to a snapshot, find the host that holds a request's document, list the open documents, unload them all. |
-| `SyncRequestError` | A sync request answered with an unexpected status, with `status` and `retryable`. Its `code` is `"watermark_ahead"` when the server reports that the requested watermark is newer than its current sequence, and `undefined` otherwise. The sync client retries HTTP 408, 429 and 5xx, as well as network failures during a pass. |
+| `SyncRequestError` | A sync request answered with an unexpected status, with `status` and `retryable`. Its `code` is `"watermark_ahead"` when the server reports that the requested watermark is newer than its current sequence, `"schema_version"` when it refused a batch made under another [schema version](#schema-versions), and `undefined` otherwise. The sync client retries HTTP 408, 429 and 5xx, as well as network failures during a pass. |
 | `openServer(schema, store, options?)`, `persistServer(server, store, options?)` | Restore a server from a `ServerStore` and keep the store up to date, or keep it up to date for a server you created; see [Server persistence](#server-persistence). |
 | `openFileServerStore(directory, { locks? })`, `openPostgresServerStore({ client \| pool, document, table?, leaseTtl?, address? })` | Open a `ServerStore` in a directory, or in Postgres, after taking its lock or lease; one held elsewhere throws `CheckpointLockedError`. |
 | `toNodeListener(handler)` | A `node:http` request listener for a Fetch API handler, such as a `SyncHandler` or `SyncHost`. It streams the response, waits while the connection is backed up, aborts the request's `signal` when the client disconnects and sends every `Set-Cookie` header. A response sent before the whole request arrives closes the connection. A handler that throws answers 500, or ends the connection once the response has started. |
 | `forwardRequest(request, holder, maxBodySize?)`, `forwardUpgrade(incoming, socket, head, holder, { timeout? })` | Forward a request, or from `"@articollab/sync/node"` a WebSocket upgrade, to the host that holds its document; see [Several hosts](#several-hosts). |
 | `toFetchRequest(incoming, { signal? })` | A `Request` for a `node:http` request, with every header. The URL's host comes from the `Host` header, which the client chooses, or is `localhost` when that header would change the path. The body streams in for methods other than GET and HEAD. Give a WebSocket upgrade request to `accept` this way. |
 
-Types: `SyncClient`, `PresenceSyncClient`, `SyncStatus`, `SyncPushState`, `SyncTransport`, `SyncSubscription`, `ConnectSyncOptions`, `SyncRetryOptions`, `SyncPresence`, `SyncPresenceOptions`, `SyncHandlerPresenceOptions`, `HttpTransportOptions`, `WebSocketTransportOptions`, `WebSocketLike`, `SyncHandler`, `SyncHandlerOptions`, `SyncAction`, `SyncSocket`, `SyncConnection`, `SyncHost`, `SyncHostOptions`, `HostedDocument`, `CheckpointStore`, `IndexedDbCheckpointStore`, `IndexedDbStoreOptions`, `IdbFactoryLike`, `LockManagerLike`, `ServerStore`, `ServerPersistence`, `PersistedServer`, `PersistServerOptions`, `OpenServerOptions`; from `"@articollab/sync/node"` also `FileStoreOptions`, `FileStoreFileSystem`, `FileServerStoreOptions`, `FetchRequestOptions` and `ForwardUpgradeOptions`; from `"@articollab/sync/postgres"`, `PostgresClient` and `PostgresServerStoreOptions`.
+Types: `SyncClient`, `PresenceSyncClient`, `SyncStatus`, `SyncPushState`, `SyncTransport`, `SyncSubscription`, `ConnectSyncOptions`, `SyncRetryOptions`, `SyncPresence`, `SyncPresenceOptions`, `SyncHandlerPresenceOptions`, `HttpTransportOptions`, `WebSocketTransportOptions`, `WebSocketLike`, `SyncHandler`, `SyncHandlerOptions`, `SyncAction`, `SyncErrorCode`, `SyncSocket`, `SyncConnection`, `SyncHost`, `SyncHostOptions`, `HostedDocument`, `CheckpointStore`, `IndexedDbCheckpointStore`, `IndexedDbStoreOptions`, `IdbFactoryLike`, `LockManagerLike`, `ServerStore`, `ServerPersistence`, `PersistedServer`, `PersistServerOptions`, `OpenServerOptions`; from `"@articollab/sync/node"` also `FileStoreOptions`, `FileStoreFileSystem`, `FileServerStoreOptions`, `FetchRequestOptions` and `ForwardUpgradeOptions`; from `"@articollab/sync/postgres"`, `PostgresClient` and `PostgresServerStoreOptions`.
 
 ### Client persistence
 
@@ -958,6 +972,7 @@ If `open` throws a `CheckpointLockedError` with a `holder`, the host treats that
 - A failed save makes it answer 503 to every later request; recreate the server from its last saved checkpoint.
 - Catch-up and event streams read commits only between queued writes and their saves, so no commit is served or pushed before it is saved.
 - Catch-up and subscription requests with malformed watermarks return 400. A valid watermark ahead of the server returns 409 with `{ error, code: "watermark_ahead" }` over HTTP and WebSocket. The client enters `"failed"` and keeps pending work. See [how to diagnose this](sync.md#status-and-failures).
+- A batch made under another [schema version](#schema-versions) returns 409 with `{ error, code: "schema_version" }` over HTTP and WebSocket. The client enters `"failed"` and keeps pending work; see [Deploying a new schema](recovery.md#deploying-a-new-schema).
 - `authorize` receives the request and `{ action, clientId? }`; `false` answers 403. The actions are `register`, `submit`, `reject`, `catchUp`, `presence` and `resume`. For `resume`, `clientId` names the session to resume.
 - `POST resume` with `{ clientId }` answers, in the write queue, `{ snapshot, lastSeq }`: the current snapshot and the last batch sequence the server processed from that session. An unknown or closed session answers 409.
 - `registered(request, { clientId })` runs for each new session after it is saved and before the registration is answered, outside the write queue. If it throws or rejects, the session is closed, the close is saved and the request is answered with 500 `{ error: "Client session could not be recorded" }`. See [Authenticate writers](sync.md#authenticate-writers).

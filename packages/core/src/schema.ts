@@ -98,9 +98,39 @@ export type SchemaShape = Record<string, CollectionSchema>;
 
 export class DocumentSchema<S extends SchemaShape> {
   readonly definition: Readonly<S>;
+  /** The version `defineDocument()` was given: writers' batches must carry it. Undefined when none. */
+  readonly version: number | undefined;
 
-  constructor(definition: S) {
+  constructor(definition: S, version?: number) {
+    if (version !== undefined && (!Number.isSafeInteger(version) || version < 1)) {
+      throw new TypeError(`A schema version must be a positive safe integer: ${String(version)}`);
+    }
     this.definition = Object.freeze({ ...definition });
+    this.version = version;
+  }
+}
+
+/** Options for `defineDocument()`. */
+export interface DocumentOptions {
+  /**
+   * The schema's version, a positive integer. Raise it when a change makes older writers' edits
+   * unsafe: the server refuses batches made under another version.
+   */
+  readonly version?: number;
+}
+
+/** A batch made under another schema version than the server's. */
+export class SchemaVersionError extends TypeError {
+  /** The server's schema version; undefined when it has none. */
+  readonly expected: number | undefined;
+  /** The batch's schema version; undefined when it carries none. */
+  readonly received: number | undefined;
+
+  constructor(expected: number | undefined, received: number | undefined) {
+    super(`The batch was made under schema version ${String(received ?? "none")}, but the server's is ${String(expected ?? "none")}`);
+    this.name = "SchemaVersionError";
+    this.expected = expected;
+    this.received = received;
   }
 }
 
@@ -240,7 +270,8 @@ export function text(
 
 /** Defines the fixed schema shared by every copy of a document. */
 export function defineDocument<const S extends SchemaShape>(
-  definition: S
+  definition: S,
+  options: DocumentOptions = {}
 ): DocumentSchema<S> {
   for (const key of Object.keys(definition)) {
     if (key.length === 0) {
@@ -248,7 +279,7 @@ export function defineDocument<const S extends SchemaShape>(
     }
   }
 
-  return new DocumentSchema(definition);
+  return new DocumentSchema(definition, options.version);
 }
 
 export type ValueType<D> = D extends ValueSchema<infer T> ? T : never;

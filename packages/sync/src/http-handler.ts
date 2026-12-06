@@ -1,5 +1,6 @@
 import {
   decodeClientBatch,
+  SchemaVersionError,
   type ClientBatch,
   type DocumentOperation,
   type DocumentSchema,
@@ -20,7 +21,7 @@ import {
   readServerSequence,
   checkPayload,
 } from "@articollab/core/adapter";
-import { WATERMARK_AHEAD, WATERMARK_AHEAD_MESSAGE } from "./errors.ts";
+import { SCHEMA_VERSION, SCHEMA_VERSION_MESSAGE, WATERMARK_AHEAD, WATERMARK_AHEAD_MESSAGE } from "./errors.ts";
 import { bodyTooLarge, DEFAULT_MAX_BODY_SIZE, readBody } from "./http-body.ts";
 import { restoreServer } from "./restore.ts";
 import {
@@ -253,7 +254,9 @@ export function createSyncHandler<S extends SchemaShape>(
           // Acceptance is not an acknowledgement: the writer confirms it through catch-up.
           replies.push({ status: 204 });
         } catch (cause) {
-          replies.push(failure(409, "Batch could not be applied"));
+          replies.push(cause instanceof SchemaVersionError
+            ? { status: 409, body: { error: SCHEMA_VERSION_MESSAGE, code: SCHEMA_VERSION } }
+            : failure(409, "Batch could not be applied"));
           hooks.error?.(cause);
         }
       }

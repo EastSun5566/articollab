@@ -12,16 +12,20 @@ type Doc = ClientDocument<Shape>;
 
 const visible = (doc: Doc) => JSON.stringify([doc.state.title.value, doc.state.items.toArray(), doc.state.body.toDelta()]);
 
-function run(seed: number, steps: number) {
+async function run(seed: number, steps: number) {
   let state = seed >>> 0;
   const pick = (n: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state % n; };
   // Short history, so writers that are away often come back past it.
   const server = createServer(Note, { maxHistory: 1 + pick(4) });
   let rebases = 0;
+  const outcomes: Promise<string>[] = [];
   const writers = [0, 1, 2].map(() => {
     const clientId = server.openClient();
     const outbox: ClientBatch<DocumentOperation<Shape>>[] = [];
-    const doc = createClient(Note, { clientId, snapshot: server.snapshot(), onBatch(batch) { outbox.push(batch); } });
+    const doc: Doc = createClient(Note, { clientId, snapshot: server.snapshot(), onBatch(batch) {
+      outbox.push(batch);
+      outcomes.push(doc.settled(batch).then(({ status }) => status));
+    } });
     return {
       clientId, doc, outbox, online: true,
       send() { for (const batch of outbox.splice(0, 1 + pick(outbox.length))) server.receive(batch); },
@@ -68,7 +72,10 @@ function run(seed: number, steps: number) {
     const session = server.listClients().find((each) => each.clientId === writer.clientId)!;
     assert.equal(session.lastSeq, writer.doc.checkpoint().lastLocalSeq, `seed ${seed}: ${writer.clientId} sent every batch`);
   }
-  return rebases;
+  // Every batch settles: acknowledged ones with what the server did, dropped ones as unknown.
+  const statuses = await Promise.race([Promise.all(outcomes), new Promise<null>((done) => { setTimeout(done, 1000, null); })]);
+  assert.ok(statuses !== null, `seed ${seed}: every batch settles`);
+  return { rebases, unknown: statuses.filter((status) => status === "unknown").length };
 }
 
 // More seeds locally with REBASE_FUZZ_SEEDS=200.
@@ -76,9 +83,10 @@ const count = Number(process.env.REBASE_FUZZ_SEEDS ?? 0);
 const seeds = count > 0 ? Array.from({ length: count }, (_, index) => index + 1) : [1, 7, 42, 2026];
 
 describe("rebasing after history gaps under random edits", () => {
-  it("converges every writer to the server, with every batch applied once", () => {
-    let rebases = 0;
-    for (const seed of seeds) rebases += run(seed, 200);
+  it("converges every writer to the server, with every batch applied once and settled", async () => {
+    let rebases = 0, unknown = 0;
+    for (const seed of seeds) { const result = await run(seed, 200); rebases += result.rebases; unknown += result.unknown; }
     assert.ok(rebases > seeds.length, `writers came back past history (${rebases} rebases)`);
+    assert.ok(unknown > 0, `some batches were dropped by a rebase (${unknown})`);
   });
 });
