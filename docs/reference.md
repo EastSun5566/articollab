@@ -854,6 +854,7 @@ A `ServerStore` holds one server's latest checkpoint and the log entries after i
 - It creates `<table>_checkpoints (document, checkpoint)` and `<table>_entries (document, position, entry)` when missing, with `json` values kept as written. `table` matches `[a-z_][a-z0-9_]*`, at most 48 characters, default `"articollab"`.
 - `load()` reads the checkpoint and its ordered entries from one database snapshot.
 - A second store of the same document in this process throws `CheckpointLockedError` at once, unless the first is closing: then it waits for that close.
+- The store waits for queries in flight during shutdown. Configure [connection and query timeouts](sync.md#persist-the-server) on the supplied driver to handle a database that stops responding.
 
 With `client`, one dedicated connection:
 - An append is one insert. A compaction upserts the checkpoint and deletes the document's entries in one transaction.
@@ -862,7 +863,7 @@ With `client`, one dedicated connection:
 With `pool`, any connections:
 - It also creates `<table>_leases (document, epoch, owner, expires_at)`. Opening takes the document's lease in one statement when it is free or expired, incrementing `epoch`; otherwise it throws `CheckpointLockedError`. Times come from the database's `now()`.
 - `leaseTtl` is a positive integer of milliseconds, default 30000. The store renews the lease every third of it while open, and `close()` releases it.
-- If releasing a pool lease fails, `close()` reports the error and renewal stops. The same pool can reopen the document once the lease is free or expires.
+- If releasing a pool lease fails, the store's `close()` rejects and renewal stops. The Sync Host reports that error through `onError` during unload. The same pool can reopen the document once the lease is free or expires.
 - The store adds an `address` column if it is missing. Pass a nonempty `address` to record where other hosts can reach this store. Releasing the lease clears the address. A store that cannot take the lease reads the current holder's `address` and throws `CheckpointLockedError` with it as `holder`. `holder` is `undefined` when the holder recorded none, such as an older host, and for every other store and error.
 - An append and a compaction are each one statement that first locks the lease row and checks that this store's `owner` and `epoch` still hold an unexpired lease. When they do not, nothing is written and it throws `CheckpointLockedError`, which fails the server's persistence.
 - A failed renewal is not reported; the lease then expires, and the next write fails.
