@@ -127,6 +127,8 @@ Adding undelete, other same-ID Text replacement or intent-based replay breaks th
 | [Deploy documentation](.github/workflows/docs.yml) | Called by CI on `main` when `PAGES_ENABLED=true` |
 | [Release](.github/workflows/release.yml) | Pushed `v*` tags |
 
+The full validation job checks GitHub Actions workflow files with actionlint. Run `actionlint` from the repository root to check workflow changes locally.
+
 Approve workflow runs from forks only after reviewing them. For the docs site, set Pages to deploy from GitHub Actions and set `PAGES_ENABLED=true`.
 
 ## Release
