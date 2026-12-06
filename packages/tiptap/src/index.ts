@@ -3,7 +3,8 @@ import type { Mark } from "prosemirror-model";
 
 import type { ClientDocument, JsonValue, SchemaShape, UndoManager } from "@articollab/core";
 import {
-  highlights, redo, remoteSelections, textSync, undo, type HighlightsOptions, type RemoteSelectionsOptions, type TextMapping, type TextPath,
+  highlights, redo, remoteSelections, textSync, undo, type HighlightsOptions, type RemoteSelectionsOptions, type TaskListMapping, type TextMapping,
+  type TextPath,
 } from "@articollab/prosemirror";
 
 export {
@@ -26,6 +27,7 @@ export {
   type RemoteSelection,
   type RemoteSelectionsOptions,
   type RemoteSelectionStatus,
+  type TaskListMapping,
   type TextMapping,
   type TextPath,
 } from "@articollab/prosemirror";
@@ -51,6 +53,12 @@ export const starterKitMapping: TextMapping = Object.freeze({
   lists: Object.freeze({ item: "listItem", bullet: "bulletList", ordered: "orderedList" }),
   lineBreak: Object.freeze({ node: "hardBreak" }),
 });
+
+/**
+ * The task lists of Tiptap's TaskList and TaskItem, for `lists.task`. Configure TaskItem with
+ * `nested: true`: `{ ...starterKitMapping, lists: { ...starterKitMapping.lists, task: taskListMapping } }`.
+ */
+export const taskListMapping: TaskListMapping = Object.freeze({ list: "taskList", item: "taskItem" });
 
 /** The parts of a client document the extension uses; any `ClientDocument` has them. */
 export interface CollaborativeDocument {
