@@ -1573,7 +1573,6 @@ export class ServerDocument<S extends SchemaShape> {
       const at = `Server log entry ${index}`;
       if (entry.type === "open") {
         if (entry.clientId !== `client-${this.lastClientNumber + 1}`) throw new Error(`${at} opens ${entry.clientId} out of order`);
-        if (this.maxClients !== undefined && this.clients.size >= this.maxClients) throw new Error(`${at} exceeds maxClients`);
         this.clients.set(entry.clientId, null);
         this.lastClientNumber++;
       } else if (entry.type === "close") {
@@ -1592,6 +1591,9 @@ export class ServerDocument<S extends SchemaShape> {
         this.nextServerSeq++;
       }
     }
+    // Like a checkpoint, the log must leave no more sessions open than allowed. Sessions that
+    // server.write() opens and closes are outside maxClients, so the count is checked at the end.
+    if (this.maxClients !== undefined && this.clients.size > this.maxClients) throw new Error("Server log exceeds maxClients");
   }
 
   /**

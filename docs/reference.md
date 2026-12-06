@@ -710,16 +710,17 @@ An operation that is well formed but cannot apply to the current state is a coll
 
 | Entry | When |
 | --- | --- |
-| `{ type: "open", clientId }` | `openClient()` |
-| `{ type: "close", clientId }` | `closeClient()` closes an open session |
-| `{ type: "batch", batch, commit }` | `receive()` or `reject()` processes a new batch: accepted, transformed or rejected |
+| `{ type: "open", clientId }` | `openClient()`, or `write()` opening its session |
+| `{ type: "close", clientId }` | `closeClient()` closes an open session, or `write()` closes its session |
+| `{ type: "batch", batch, commit }` | `receive()` or `reject()` processes a new batch, accepted, transformed or rejected, or `write()` commits one |
 
 - Retries, failed calls and closing a closed session record nothing.
 - A listener throw propagates from that call after the change is made, skips later listeners and undoes nothing.
 - `createServer(schema, { checkpoint, log })` applies `log` after the checkpoint, or after a new server without one, in order, as the server made them:
-  - `open` must name the next client ID, and stay within `maxClients`;
+  - `open` must name the next client ID;
   - `close` must name an open session;
   - `batch` must name an open session, with the next batch sequence and the next server sequence. Its commit's operations are applied without the resolver, namespace or payload checks, like a checkpoint's state, and update the retry entry and history.
+- Once every entry is applied, the sessions still open must fit `maxClients`, as for a checkpoint. A session open only while the log runs, such as one `write()` opened and closed, does not count.
 - Every entry is decoded with `decodeServerLogEntry` first. An entry that does not follow from the state before it throws, as does a collection conflict; no server is created.
 - The result equals the server that recorded the entries: its checkpoint, catch-up and retries.
 

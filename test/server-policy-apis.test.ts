@@ -18,6 +18,10 @@ function writer(server: ReturnType<typeof createServer<Shape>>) {
   return { doc, outbox };
 }
 
+/** The items the server holds. */
+const read = (server: ReturnType<typeof createServer<Shape>>) =>
+  createClient(Doc, { clientId: "reader", snapshot: server.snapshot(), onBatch() {} }).state.items.toArray();
+
 describe("doc.clientId", () => {
   it("is the writer ID the client was created with, readable inside a transaction", () => {
     const server = createServer(Doc);
@@ -141,6 +145,7 @@ describe("server.write()", () => {
     assert.throws(() => server.write((state) => { state.items.push("lost"); throw new Error("stop"); }), /stop/);
     assert.deepEqual(server.listClients(), []);
     assert.equal(server.snapshot().serverSeq, 0);
+    assert.deepEqual(read(server), []);
   });
 
   it("checks payloads against the schema, committing nothing when one is invalid", () => {
@@ -152,6 +157,7 @@ describe("server.write()", () => {
     assert.throws(() => server.write((state) => { state.owners.set("x", 1 as unknown as string); }), PayloadValidationError);
     assert.deepEqual(server.listClients(), []);
     assert.equal(server.snapshot().serverSeq, 0);
+    assert.deepEqual(createClient(Checked, { clientId: "reader", snapshot: server.snapshot(), onBatch() {} }).state.owners.toObject(), {});
   });
 
   it("refuses an async callback, committing none of its edits", () => {
@@ -160,6 +166,7 @@ describe("server.write()", () => {
     assert.throws(() => server.write(async (state) => { state.items.push("before the await"); await Promise.resolve(); }), TypeError);
     assert.deepEqual(server.listClients(), []);
     assert.equal(server.snapshot().serverSeq, 0);
+    assert.deepEqual(read(server), []);
   });
 
   it("does not need a free session, and closes the one it opens", () => {
@@ -177,6 +184,20 @@ describe("server.write()", () => {
     assert.deepEqual(entries.map((entry) => entry.type), ["open", "batch", "close"]);
     const restored = createServer(Doc, { log: entries });
     assert.deepEqual(restored.snapshot(), server.snapshot());
+  });
+
+  it("leaves a log that restores under the same maxClients, even with every session in use", () => {
+    for (const maxClients of [0, 2]) {
+      const entries: ServerLogEntry<Shape>[] = [];
+      const server = createServer(Doc, { maxClients });
+      server.on("entry", (entry) => { entries.push(entry); });
+      for (let index = 0; index < maxClients; index++) server.openClient();
+      server.write((state) => { state.items.push("written"); });
+      server.write(() => {});
+      const restored = createServer(Doc, { log: entries, maxClients });
+      assert.deepEqual(restored.snapshot(), server.snapshot());
+      assert.deepEqual(restored.listClients(), server.listClients());
+    }
   });
 
   it("cannot run inside a resolver or inside another write", () => {
