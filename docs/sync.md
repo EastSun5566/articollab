@@ -86,9 +86,16 @@ For Postgres, pass a pool:
 import pg from "pg";
 import { openPostgresServerStore } from "@articollab/sync/postgres";
 
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+const pool = new pg.Pool({
+  connectionString: process.env.DATABASE_URL,
+  connectionTimeoutMillis: 5_000,
+  statement_timeout: 10_000,
+  query_timeout: 15_000,
+});
 const persisted = await openServer(Board, await openPostgresServerStore({ pool, document: "board-1" }));
 ```
+
+Set timeouts on the pool or dedicated client. The example limits cover getting a connection, executing a statement in Postgres, and waiting for a query in the driver. Choose values that allow normal saves and restores. Shutdown waits for queries to finish or fail. See the [node-postgres connection options](https://node-postgres.com/apis/client#new-client).
 
 Each document has one active server. A second store throws `CheckpointLockedError`. With a Postgres pool, another host can open the document after the first host's lease expires. Once it takes over, the old host cannot write.
 
@@ -99,6 +106,8 @@ File stores coordinate processes on one host using a local filesystem. Close the
 When you change the server outside the handler, call `await handleSync.notify()` to push any new commits. With `persist`, this flushes the store before broadcasting. With `saveCheckpoint`, save the checkpoint yourself before calling `notify()`.
 
 Without the handler, call `await persisted.flush()` after each change and before you tell anyone about it. Call `await persisted.close()` when the server stops. It finishes pending writes and waits for the store to release its lock. You can then reopen that document.
+
+If releasing a pool lease times out, `persisted.close()` rejects. The lease may remain held until it expires. With a Sync Host, handle document close failures through `onError(error, id)`. Close a pool you own with `await pool.end()` after the host and any other users of the pool have finished.
 
 With a dedicated Postgres connection, close it after the store finishes closing. Use `finally` so a failed unlock also discards the connection.
 
@@ -212,7 +221,7 @@ http.on("upgrade", async (incoming, socket, head) => {
 
 ### When the holder changes
 
-- **A host stops with `host.close()`.** It saves and releases its leases at once, and the next request opens each document on another host.
+- **A host stops with `host.close()`.** It finishes saves and attempts to release its leases. Another host can open a document as soon as its lease is released. A failed release goes to `onError`, and the next host may have to wait for the lease to expire.
 - **A host crashes.** Its leases expire after `leaseTtl`, 30 seconds by default. Until then, requests for its documents get 502 or 503, and clients retry.
 - **Writers carry on.** Writer sessions are saved with the document, so writers keep their sessions and resubmit what was not saved.
 - **Presence and pushes.** These live on the holder. Forwarded event streams and sockets end when it stops, and clients reconnect.

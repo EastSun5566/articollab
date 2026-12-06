@@ -8,8 +8,8 @@ import {
   createClient, createServer, decodeServerLogEntry, decodeSnapshot, defineDocument, list, value, type ClientBatch, type DocumentOperation,
 } from "@articollab/core";
 import {
-  CheckpointLockedError, connectSync, createHttpTransport, createSyncHandler, openServer, persistServer,
-  type ServerStore, type SyncClient,
+  CheckpointLockedError, connectSync, createHttpTransport, createSyncHandler, createSyncHost, openServer, persistServer,
+  type PersistedServer, type ServerStore, type SyncClient,
 } from "@articollab/sync";
 import { openFileServerStore } from "@articollab/sync/node";
 import { openPostgresServerStore, type PostgresClient } from "@articollab/sync/postgres";
@@ -825,6 +825,62 @@ describe("Postgres server store details", () => {
 
   // Tests involving multiple connections use a real server when ARTICOLLAB_POSTGRES_URL is set.
   const url = process.env.ARTICOLLAB_POSTGRES_URL;
+  it("reports a lease release timeout and restores the saved document after expiry",
+    { skip: url === undefined && "ARTICOLLAB_POSTGRES_URL is not set", timeout: 15_000 }, async (t) => {
+      const table = "shutdown_" + crypto.randomUUID().replaceAll("-", "");
+      const document = "board";
+      const pool = new pg.Pool({
+        connectionString: url, max: 1, connectionTimeoutMillis: 3_000, statement_timeout: 1_000, query_timeout: 4_000,
+      });
+      const recovery = new pg.Pool({ connectionString: url, max: 1, connectionTimeoutMillis: 3_000, query_timeout: 4_000 });
+      let original: PersistedServer<Shape> | undefined;
+      let restored: PersistedServer<Shape> | undefined;
+      const onError = t.mock.fn<(error: unknown, id: string) => void>();
+      const host = createSyncHost(Board, {
+        async open(id) {
+          original = await openServer(Board, await openPostgresServerStore({ pool, table, document: id, leaseTtl: 60_000 }));
+          return original;
+        },
+        onError,
+      });
+      t.after(async () => {
+        try {
+          await host.close();
+          await restored?.close();
+          await recovery.query(`DROP TABLE IF EXISTS ${table}_leases, ${table}_entries, ${table}_checkpoints`);
+        } finally { await Promise.all([pool.end(), recovery.end()]); }
+      });
+      const checkpoint = await host.use(document, (server) => {
+        server.receive(set(server.openClient(), 1, 7));
+        return server.checkpoint();
+      });
+      assert.ok(original);
+
+      const blocker = await recovery.connect();
+      try {
+        await blocker.query("BEGIN");
+        // Hold the lease row so the shutdown UPDATE hits PostgreSQL's statement timeout.
+        await blocker.query(`SELECT 1 FROM ${table}_leases WHERE document = $1 FOR UPDATE`, [document]);
+        await host.close();
+        assert.equal(onError.mock.callCount(), 1);
+        const [cause, id] = onError.mock.calls[0]!.arguments;
+        assert.equal(id, document);
+        assert.ok(cause instanceof Error && "code" in cause);
+        assert.equal(cause.code, "57014");
+        assert.match(cause.message, /statement timeout/);
+        await assert.rejects(original.close(), (error: unknown) => error === cause);
+      } finally {
+        try { await blocker.query("ROLLBACK"); }
+        finally { blocker.release(); }
+      }
+
+      const reopen = () => openPostgresServerStore({ pool: recovery, table, document });
+      await assert.rejects(reopen, CheckpointLockedError);
+      await recovery.query(`UPDATE ${table}_leases SET expires_at = now() - interval '1 second' WHERE document = $1`, [document]);
+      restored = await openServer(Board, await reopen());
+      assert.deepEqual(restored.server.checkpoint(), checkpoint);
+    });
+
   it("loads a consistent checkpoint and log across a pool lease takeover",
     { skip: url === undefined && "ARTICOLLAB_POSTGRES_URL is not set", timeout: 15_000 }, async (t) => {
       const table = `read_${process.pid}_${Date.now()}`;
