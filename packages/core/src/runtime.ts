@@ -284,11 +284,12 @@ export interface ServerCheckpoint<
 
 /**
  * One change to a server, for a store that records them instead of saving whole checkpoints: a
- * writer session opened or closed, or a new batch processed with its commit.
+ * writer session opened or closed, a new batch processed with its commit, or a server write.
  */
 export type ServerLogEntry<S extends SchemaShape = SchemaShape> =
   | { readonly type: "open"; readonly clientId: string }
   | { readonly type: "close"; readonly clientId: string }
+  | { readonly type: "write"; readonly clientId: string; readonly commit: ServerCommit<DocumentOperation<S>> | null }
   | {
     readonly type: "batch";
     readonly batch: ClientBatch<DocumentOperation<S>>;
@@ -1578,28 +1579,35 @@ export class ServerDocument<S extends SchemaShape> {
       } else if (entry.type === "close") {
         if (!this.clients.delete(entry.clientId)) throw new Error(`${at} closes ${entry.clientId}, which is not open`);
       } else {
-        const { batch, commit } = entry;
-        const previous = this.clients.get(batch.clientId);
-        if (previous === undefined) throw new Error(`${at} names ${batch.clientId}, which is not open`);
-        if (batch.seq !== (previous?.batch.seq ?? 0) + 1) throw new Error(`${at} skips a batch of ${batch.clientId}`);
+        const { commit } = entry;
+        if (entry.type === "write") {
+          const { clientId } = entry;
+          if (clientId !== `client-${this.lastClientNumber + 1}`) throw new Error(`${at} names ${clientId} out of order`);
+          this.lastClientNumber++;
+        } else {
+          const { batch } = entry;
+          const previous = this.clients.get(batch.clientId);
+          if (previous === undefined) throw new Error(`${at} names ${batch.clientId}, which is not open`);
+          if (batch.seq !== (previous?.batch.seq ?? 0) + 1) throw new Error(`${at} skips a batch of ${batch.clientId}`);
+        }
+        if (commit === null) continue;
         if (commit.serverSeq !== this.nextServerSeq) throw new Error(`${at} has server sequence ${commit.serverSeq}, not ${this.nextServerSeq}`);
         const next = new Map(this.authoritativeStates);
         applyOperations(next, commit.operations);
         this.authoritativeStates = next;
-        this.clients.set(batch.clientId, Object.freeze({ batch, commit }));
+        if (entry.type === "batch") this.clients.set(entry.batch.clientId, Object.freeze({ batch: entry.batch, commit }));
         this.retain(commit);
         this.nextServerSeq++;
       }
     }
-    // Like a checkpoint, the log must leave no more sessions open than allowed. Sessions that
-    // server.write() opens and closes are outside maxClients, so the count is checked at the end.
+    // Older logs could record a server write as a session that briefly exceeded maxClients.
     if (this.maxClients !== undefined && this.clients.size > this.maxClients) throw new Error("Server log exceeds maxClients");
   }
 
   /**
-   * Subscribes to each change this server makes: a session opened or closed, or a new batch
-   * processed. Retries, failures and closing a closed session record nothing. Listeners run
-   * synchronously once the change is made; a throw propagates and does not undo it.
+   * Subscribes to each change this server makes: a session opened or closed, a new batch processed,
+   * or a writer ID allocated by `write()`, with its commit if any. Listeners run synchronously once
+   * the change is made; a throw propagates and does not undo it.
    */
   on(event: "entry", listener: (entry: ServerLogEntry<S>) => void): () => void {
     if (event !== "entry") throw new TypeError(`Unknown server event: ${String(event)}`);
@@ -1624,26 +1632,24 @@ export class ServerDocument<S extends SchemaShape> {
     if (this.maxClients !== undefined && this.clients.size >= this.maxClients) {
       throw new Error("Server client capacity exhausted");
     }
-    const clientId = this.openSession();
+    const clientId = this.nextClientId();
+    this.clients.set(clientId, null);
+    this.lastClientNumber++;
     this.record(Object.freeze({ type: "open", clientId }));
     return clientId;
   }
 
-  /** Adds the next session without recording it, so a caller that must close it knows its ID first. */
-  private openSession(): string {
+  private nextClientId(): string {
     if (this.lastClientNumber === Number.MAX_SAFE_INTEGER) {
       throw new Error("Client ID allocation exhausted");
     }
-    const clientId = `client-${this.lastClientNumber + 1}`;
-    this.clients.set(clientId, null);
-    this.lastClientNumber++;
-    return clientId;
+    return `client-${this.lastClientNumber + 1}`;
   }
 
   /**
    * Makes `edit` to the current state as one trusted batch, which the resolver does not see, and
    * commits it. `edit` runs synchronously, so no other batch lands between what it reads and what it
-   * writes. The batch comes from a session opened for it and closed after, outside `maxClients`.
+   * writes. The commit has its own writer ID and does not use a session slot.
    */
   write<T>(
     edit: (state: DocumentState<S>) => T,
@@ -1655,26 +1661,30 @@ export class ServerDocument<S extends SchemaShape> {
   ): { readonly value: T; readonly commit: ServerCommit<DocumentOperation<S>> | undefined };
   write<T>(edit: (state: DocumentState<S>) => T): { readonly value: T; readonly commit: ServerCommit<DocumentOperation<S>> | undefined } {
     if (this.receiving) throw new Error("Cannot call server.write() reentrantly");
+    const clientId = this.nextClientId();
+    this.lastClientNumber++;
     this.receiving = true;
-    let clientId: string | undefined;
+    let batch: ClientBatch<DocumentOperation<S>> | undefined;
+    let commit: ServerCommit<DocumentOperation<S>> | undefined;
     try {
-      clientId = this.openSession();
-      this.record(Object.freeze({ type: "open", clientId }));
-      const batches: ClientBatch<DocumentOperation<S>>[] = [];
-      const writer = serverClient(this.schema, clientId, this.authoritativeStates, this.nextServerSeq - 1, false, (batch) => { batches.push(batch); });
-      const value = runTransaction(writer, () => edit(writer.state));
-      // Edits after an await would be lost, so commit none of them.
-      if (typeof value === "object" && value !== null && "then" in value && typeof value.then === "function") {
-        throw new TypeError("server.write() needs a synchronous edit; nothing was committed");
-      }
-      const batch = batches[0];
-      if (batch === undefined) return Object.freeze({ value, commit: undefined });
+      const writer = serverClient(this.schema, clientId, this.authoritativeStates, this.nextServerSeq - 1, false,
+        (change) => { batch = change; });
+      const value = runTransaction(writer, () => {
+        const result = edit(writer.state);
+        if (((typeof result === "object" && result !== null) || typeof result === "function") &&
+            "then" in result && typeof result.then === "function") {
+          void Promise.resolve(result).catch(() => {});
+          throw new TypeError("server.write() needs a synchronous edit; nothing was committed");
+        }
+        return result;
+      });
       this.receiving = false;
-      const { commit } = this.processBatch(batch, false, true);
+      if (batch !== undefined) commit = this.processNewBatch(batch, false, true).commit;
       return Object.freeze({ value, commit });
     } finally {
       this.receiving = false;
-      if (clientId !== undefined) this.closeClient(clientId);
+      // Save the allocation and commit together, including allocations whose edit did not commit.
+      this.record(Object.freeze({ type: "write", clientId, commit: commit ?? null }));
     }
   }
 
@@ -1743,22 +1753,21 @@ export class ServerDocument<S extends SchemaShape> {
   receive(
     batch: ClientBatch<DocumentOperation<S>>
   ): ServerReceipt<DocumentOperation<S>> {
-    return this.processBatch(batch, false, false);
+    return this.processBatch(batch, false);
   }
 
   /** Rejects a new batch, or replays its original result if already processed. */
   reject(
     batch: ClientBatch<DocumentOperation<S>>
   ): ServerReceipt<DocumentOperation<S>> {
-    return this.processBatch(batch, true, false);
+    return this.processBatch(batch, true);
   }
 
   private processBatch(
     batch: ClientBatch<DocumentOperation<S>>,
-    reject: boolean,
-    trusted: boolean
+    reject: boolean
   ): ServerReceipt<DocumentOperation<S>> {
-    const receipt = this.processNewBatch(batch, reject, trusted);
+    const receipt = this.processNewBatch(batch, reject, false);
     if (!receipt.replayed) {
       const replay = this.clients.get(receipt.commit.source.clientId)!;
       this.record(Object.freeze({ type: "batch", batch: replay.batch, commit: receipt.commit }));
@@ -1777,7 +1786,7 @@ export class ServerDocument<S extends SchemaShape> {
 
     this.receiving = true;
     try {
-      const previous = this.clients.get(batch.clientId);
+      const previous = trusted ? null : this.clients.get(batch.clientId);
       if (previous === undefined) throw new Error("Client session is not open");
       const expectedClientSeq = (previous?.batch.seq ?? 0) + 1;
       if (previous !== null && batch.seq === previous.batch.seq) {
@@ -1850,10 +1859,7 @@ export class ServerDocument<S extends SchemaShape> {
         operations,
       });
       this.authoritativeStates = nextAuthoritativeStates;
-      this.clients.set(
-        ownedBatch.clientId,
-        Object.freeze({ batch: ownedBatch, commit })
-      );
+      if (!trusted) this.clients.set(ownedBatch.clientId, Object.freeze({ batch: ownedBatch, commit }));
       this.retain(commit);
       this.nextServerSeq++;
       return Object.freeze({ commit, replayed: false });

@@ -150,7 +150,7 @@ const sync = await connectSync(Board, { transport: createHttpTransport({ url: "h
 - **Unloading.** A document with no request, event stream or socket for `idleTimeout` (60 seconds by default) is unloaded: the host closes its handler, then calls `close()`, which saves the rest and releases its lock. The next request opens it again.
 - **Capacity.** At most `maxDocuments` documents are loaded at once (1,000 by default), counting those still closing. At the limit, opening another waits for a closing one, or first unloads the least recently used idle one. When every document is in use, the host answers 503 with `Retry-After`.
 - **Failures.** When a document's storage fails, the host unloads it at once. The next request opens it again from its store, and writers resubmit what was not saved. Errors from `open`, from closing and from storage go to `onError(error, id)`.
-- **Server-side changes.** `await host.use(id, (server) => …)` runs a change in the document's write queue, then saves it and pushes it to writers. `host.restore(id, snapshot)` restores a [version](#versions-and-restore).
+- **Server-side changes.** `await host.use(id, (server) => …)` runs a change in the document's write queue. It saves and pushes any commits even if the callback later throws. If saving fails, the call rejects with a storage error and the host unloads the document. `host.restore(id, snapshot)` restores a [version](#versions-and-restore).
 
 `host.documents` lists the open documents. `host.close()` unloads them all.
 

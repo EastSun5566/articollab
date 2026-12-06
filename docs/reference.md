@@ -78,7 +78,7 @@ The entrypoint also exports these types, grouped by role rather than implementat
 | `ServerClientSession` | One open writer session from `server.listClients()`. |
 | `ValueSetOperation`, `ListInsertOperation`, `ListDeleteOperation`, `ListSetOperation`, `ListMoveOperation`, `ListOperation`, `TextInsertOperation`, `TextDeleteOperation`, `TextMarkOperation`, `TextBlockOperation`, `TextEmbedOperation`, `TextSetOperation`, `TextOperation`, `TextIdRange`, `MapSetOperation`, `MapDeleteOperation`, `MapOperation`, `CounterAddOperation`, `CounterMapAddOperation`, `CounterMapDeleteOperation`, `CounterMapOperation`, `Operation`, `DocumentOperation` | Collection wire operations; `DocumentOperation<S>` restricts path and payload to a schema. |
 | `ClientBatchRef`, `ClientBatch`, `ServerCommit`, `ServerReceipt`, `ServerReplayEntry` | Batch identity, authoritative result, local routing metadata and retry entries. |
-| `ServerLogEntry` | One recorded server change: a session opened or closed, or a batch processed with its commit. |
+| `ServerLogEntry` | One recorded server change: a session opened or closed, a batch processed with its commit, or a server write. |
 | `LocalChangeEvent`, `ServerChangeEvent`, `ChangeEvent`, `PendingReplayConflict` | Local/server notifications and the first blocked pending operation. |
 | `DiscardEvent` | This writer's List sets and moves that had no effect because their element was already deleted. |
 | `TransformEvent` | This writer's original batch, the acknowledged commit and the operations the server dropped. |
@@ -608,9 +608,9 @@ An operation that is well formed but cannot apply to the current state is a coll
 
 #### Server writes
 
-- `server.write(edit)` opens a writer session, runs `edit(state)` in a transaction over the current authoritative state, and processes the resulting batch without the resolver. It closes the session afterwards, even when `edit` throws.
-- The session is outside `maxClients`. Its `open`, `batch` and `close` [log entries](#server-log) are recorded like any writer's, so a log or checkpoint restores the change.
-- It returns a frozen `{ value, commit }`, where `value` is what `edit` returned. If `edit` makes no change, `commit` is `undefined` and only the session's `open` and `close` are recorded. If it throws, the error propagates and nothing is committed.
+- `server.write(edit)` allocates a writer ID, runs `edit(state)` in a transaction over the current authoritative state, and processes the resulting batch without the resolver. It uses no session slot and works even at `maxClients`.
+- The writer ID and any commit are saved together in one [log entry](#server-log).
+- It returns a frozen `{ value, commit }`, where `value` is what `edit` returned. If `edit` makes no change, `commit` is `undefined`. If it throws, the error propagates and nothing is committed.
 - `edit` must be synchronous: a callback typed as returning a promise does not compile, and one that returns a promise at run time throws `TypeError` and commits nothing. Calling `write()`, `receive()` or `reject()` from inside `edit` or a resolver throws.
 - Batch payloads are still validated against payload schemas.
 
@@ -710,17 +710,19 @@ An operation that is well formed but cannot apply to the current state is a coll
 
 | Entry | When |
 | --- | --- |
-| `{ type: "open", clientId }` | `openClient()`, or `write()` opening its session |
-| `{ type: "close", clientId }` | `closeClient()` closes an open session, or `write()` closes its session |
-| `{ type: "batch", batch, commit }` | `receive()` or `reject()` processes a new batch, accepted, transformed or rejected, or `write()` commits one |
+| `{ type: "open", clientId }` | `openClient()` opens a session |
+| `{ type: "close", clientId }` | `closeClient()` closes an open session |
+| `{ type: "batch", batch, commit }` | `receive()` or `reject()` processes a new batch, accepted, transformed or rejected |
+| `{ type: "write", clientId, commit }` | `write()` allocates a writer ID. `commit` is `null` when no batch was committed |
 
-- Retries, failed calls and closing a closed session record nothing.
+- Retrying or failing to process a client batch and closing a closed session record nothing.
 - A listener throw propagates from that call after the change is made, skips later listeners and undoes nothing.
 - `createServer(schema, { checkpoint, log })` applies `log` after the checkpoint, or after a new server without one, in order, as the server made them:
   - `open` must name the next client ID;
   - `close` must name an open session;
   - `batch` must name an open session, with the next batch sequence and the next server sequence. Its commit's operations are applied without the resolver, namespace or payload checks, like a checkpoint's state, and update the retry entry and history.
-- Once every entry is applied, the sessions still open must fit `maxClients`, as for a checkpoint. A session open only while the log runs, such as one `write()` opened and closed, does not count.
+  - `write` must name the next client ID. If it has a commit, the commit must name that client ID, batch sequence 1 and the next server sequence. Its operations are applied and its commit is added to history, just as for `batch`, without opening a session.
+- Once every entry is applied, the sessions still open must fit `maxClients`, as for a checkpoint. Older logs that recorded server writes as `open`, `batch` and `close` can still be replayed.
 - Every entry is decoded with `decodeServerLogEntry` first. An entry that does not follow from the state before it throws, as does a collection conflict; no server is created.
 - The result equals the server that recorded the entries: its checkpoint, catch-up and retries.
 

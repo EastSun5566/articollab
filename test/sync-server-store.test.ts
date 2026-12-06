@@ -435,6 +435,29 @@ describe("File server store recovery", () => {
     assert.equal(await readFile(join(path, "log-1.jsonl"), "utf8"), '{"entry":1}\n{"entry":2}\n');
   });
 
+  it("recovers a full server when a server write's log line is cut short", async (t) => {
+    const path = await directory(t);
+    const options = { maxClients: 1 };
+    const opened = await openServer(Board, await openFileServerStore(path), options);
+    const writer = opened.server.openClient();
+    opened.server.write((state) => { state.items.push("saved"); });
+    await opened.flush();
+    const saved = opened.server.checkpoint();
+    opened.server.write((state) => { state.items.push("interrupted"); });
+    await opened.close();
+
+    const log = join(path, "log-1.jsonl");
+    const text = await readFile(log, "utf8");
+    await writeFile(log, text.slice(0, -2));
+    const store = await openFileServerStore(path);
+    t.after(() => store.close());
+    const recovered = await openServer(Board, store, options);
+    assert.deepEqual(recovered.server.checkpoint(), saved);
+    assert.equal(recovered.server.listClients()[0]?.clientId, writer);
+    recovered.server.write((state) => { state.items.push("after recovery"); });
+    await recovered.close();
+  });
+
   it("drops a line cut short even when appending without a load first", async (t) => {
     const path = await directory(t);
     let store = await openFileServerStore(path);

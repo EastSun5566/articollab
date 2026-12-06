@@ -104,7 +104,7 @@ const { value, commit } = server.write((state) => {
 - The resolver does not see the batch: the server's own code is trusted. Check your rules in `edit`, which can read everything it needs from `state`.
 - `edit` runs synchronously, so no other batch lands between what it reads and what it writes. It cannot be async, and it cannot call `write()`, `receive()` or `reject()`.
 - If `edit` changes nothing, or throws, nothing is committed and `commit` is `undefined`.
-- The batch comes from a session that `write()` opens and closes, so the server's log and checkpoints record it like a writer's. That session does not count toward `maxClients`.
+- The commit has its own writer ID, recorded with it in a single log entry. It uses no `maxClients` slot.
 - With the [sync adapter](sync.md), call it inside `host.use(id, (server) => …)`, which saves the change and sends it to connected writers.
 
 ## Check formatting

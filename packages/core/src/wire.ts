@@ -1008,13 +1008,20 @@ export function decodeServerLogEntry<S extends SchemaShape>(
 ): ServerLogEntry<S> {
   const record = decodeRecord(input, [], "Server log entry");
   const { type } = record;
-  if (type === "open" || type === "close") {
-    requireExactFields(record, [], ["type", "clientId"]);
+  if (type === "open" || type === "close" || type === "write") {
+    requireExactFields(record, [], type === "write" ? ["type", "clientId", "commit"] : ["type", "clientId"]);
     const clientId = decodeString(record.clientId, ["clientId"], "Client ID", true);
     if (clientNumber(clientId) === undefined) fail(["clientId"], "client ID must be an issued ID");
+    if (type === "write") {
+      const commit = record.commit === null ? null : decodeServerCommitAt(schema, record.commit, ["commit"]);
+      if (commit !== null && (commit.source.clientId !== clientId || commit.source.seq !== 1)) {
+        fail(["commit", "source"], "source must match the writer ID and have sequence 1");
+      }
+      return Object.freeze({ type, clientId, commit });
+    }
     return Object.freeze({ type, clientId });
   }
-  if (type !== "batch") fail(["type"], 'type must be "open", "close" or "batch"');
+  if (type !== "batch") fail(["type"], 'type must be "open", "close", "batch" or "write"');
   requireExactFields(record, [], ["type", "batch", "commit"]);
   const batch = decodeClientBatchAt(schema, record.batch, ["batch"]);
   const commit = decodeServerCommitAt(schema, record.commit, ["commit"]);

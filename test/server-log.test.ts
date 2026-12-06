@@ -77,6 +77,10 @@ describe("Server log entries", () => {
     fails({ type: "batch", batch, commit: { serverSeq: 1, source: { clientId: "client-1", seq: 2 }, operations: [] } }, "/commit/source");
     fails({ type: "batch", batch, commit: { serverSeq: 1, source: { clientId: "client-1", seq: 1 }, operations: [{ type: "value/set", path: "nope", value: 1 }] } },
       "/commit/operations/0/path");
+    const commit = { serverSeq: 1, source: { clientId: "client-1", seq: 1 }, operations: batch.operations };
+    fails({ type: "write", clientId: "client-1" }, "/commit");
+    fails({ type: "write", clientId: "client-2", commit }, "/commit/source");
+    fails({ type: "write", clientId: "client-1", commit: { ...commit, source: { clientId: "client-1", seq: 2 } } }, "/commit/source");
     assert.deepEqual(decodeServerLogEntry(Board, { type: "close", clientId: "client-2" }), { type: "close", clientId: "client-2" });
   });
 
@@ -94,6 +98,7 @@ describe("Server log entries", () => {
     refuses([batch(1, 1)], /not open/);
     refuses([open("client-1"), batch(2, 1)], /skips a batch/);
     refuses([open("client-1"), batch(1, 2)], /server sequence 2, not 1/);
+    refuses([{ type: "write", clientId: "client-2", commit: null }], /out of order/);
     assert.throws(() => createServer(Board, { maxClients: 1, log: [open("client-1"), open("client-2")] }), /exceeds maxClients/);
     const unknownTarget: Entry = {
       type: "batch",
@@ -108,6 +113,12 @@ describe("Server log entries", () => {
     const server = createServer(Board, { log: [open("client-1"), batch(1, 1, 5)] });
     assert.equal(server.snapshot().data.count, 5);
     assert.deepEqual(server.listClients(), [{ clientId: "client-1", lastSeq: 1, lastServerSeq: 1 }]);
+
+    const legacy = createServer(Board, { maxClients: 0, log: [
+      open("client-1"), batch(1, 1, 5), { type: "close", clientId: "client-1" },
+    ] });
+    assert.equal(legacy.snapshot().data.count, 5);
+    assert.deepEqual(legacy.listClients(), []);
   });
 });
 
