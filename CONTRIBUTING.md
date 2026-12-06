@@ -4,30 +4,25 @@ This guide is for working on the repository: checking changes, writing docs and 
 
 ## Set up
 
-Use Node.js 26 (see `.nvmrc`) and pnpm 12.15.0 (see `packageManager`). The published packages support Node.js 24 and later, and CI also runs the main checks on Node.js 24.
+Use Node.js 26 (see `.nvmrc`) and pnpm 12.15.0 (see `packageManager`). The published packages support Node.js 24 and later.
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm build
 ```
 
-Run the install once at the root. The packages and all six examples share the root lockfile. Build before running examples, browser tests or the docs check. The build writes a `dist/` directory in each package. Each package has its own README and inherits the root LICENSE when pnpm packs it.
+Run the install once at the root. The packages and examples share the root lockfile. Build before running examples, browser tests or the docs check. The build writes a `dist/` directory in each package. Each package has its own README and inherits the root LICENSE when pnpm packs it.
 
 ## Check your changes
 
 ```sh
-pnpm build
-pnpm lint
-pnpm knip
 pnpm check
-pnpm test
 pnpm test:package
-pnpm docs:check
 git diff --check
 ```
 
-- `pnpm test` builds once, then runs the suites. When you run one file with `node --test`, build first yourself: it does not rebuild `dist`.
-- `pnpm test:package` packs all six packages and checks their dependency graphs, runtime and types in temporary projects. It publishes nothing.
+- `pnpm check` builds once, then runs lint, Knip, type checking, the main test suites and the docs check.
+- Use `pnpm typecheck` for TypeScript alone. `pnpm test` builds before running the suites. Run `pnpm build` first when testing one file with `node --test`.
+- `pnpm test:package` packs all six packages, runs publint on the tarballs and checks installed dependencies, runtime and types in temporary projects.
 - Lint warnings, unused lint exceptions and Knip findings all fail. Keep any lint exception next to the line it covers, with a reason.
 - Knip also checks exports. Public entrypoint exports are API even if nothing in the repository calls them.
 
@@ -73,7 +68,7 @@ pnpm docs:check
 pnpm docs:serve
 ```
 
-Open `http://127.0.0.1:5566/articollab/`, or run `pnpm docs:serve 0` for any free port. Restart the preview after editing. `docs:check` checks links and anchors, and it type-checks and runs the quick start example against the built packages.
+Open `http://127.0.0.1:5566/articollab/`, or run `pnpm docs:serve 0` for any free port. Restart the preview after editing. `docs:check` checks Markdown structure, links and anchors, then type-checks and runs the quick start example against the built packages.
 
 GitHub Pages serves the static files in `docs/` after CI checks them. When writing user pages:
 
@@ -128,9 +123,11 @@ Adding undelete, other same-ID Text replacement or intent-based replay breaks th
 | Workflow | Runs on |
 | --- | --- |
 | [CI](.github/workflows/verify.yml) | Pushes to `main`, pull requests and manual runs |
-| [Validation](.github/workflows/checks.yml) | Called by CI and Release: all checks above, plus Node.js 24 |
+| [Validation](.github/workflows/checks.yml) | Called by CI and Release. Runs full checks on Node.js 26, with tests, type checking and package consumer tests also on Node.js 24. |
 | [Deploy documentation](.github/workflows/docs.yml) | Called by CI on `main` when `PAGES_ENABLED=true` |
 | [Release](.github/workflows/release.yml) | Pushed `v*` tags |
+
+The full validation job checks GitHub Actions workflow files with actionlint. Run `actionlint` from the repository root to check workflow changes locally.
 
 Approve workflow runs from forks only after reviewing them. For the docs site, set Pages to deploy from GitHub Actions and set `PAGES_ENABLED=true`.
 

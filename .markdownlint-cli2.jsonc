@@ -1,0 +1,22 @@
+{
+  "globs": [
+    "README.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "docs/**/*.md",
+    "examples/README.md",
+    "packages/*/README.md",
+    "templates/*/README.md"
+  ],
+  "config": {
+    "default": false,
+    "MD001": true,
+    "MD022": true,
+    "MD031": true,
+    "MD032": true,
+    "MD040": true,
+    "MD042": true,
+    "MD047": true,
+    "MD053": true
+  }
+}

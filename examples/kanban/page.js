@@ -116,10 +116,18 @@ export async function mountKanban(root, url) {
     for (const stop of stops) stop();
   }
   // Stopping the writers releases their locks; a slot open in another tab keeps its saved edits.
-  clear.addEventListener("click", async () => {
+  async function clearSavedEdits() {
     destroy();
     if (documentId !== undefined) await clearWriterStores({ database: DATABASE, documentId, labels: LABELS, slots: SLOTS });
     location.reload();
+  }
+  clear.addEventListener("click", () => {
+    clear.disabled = true;
+    void clearSavedEdits().catch((error) => {
+      status.textContent = "Could not clear saved edits: " + describeError(error);
+      status.dataset.state = "error";
+      clear.disabled = false;
+    });
   });
   try {
     documentId = await readDocumentId(url);

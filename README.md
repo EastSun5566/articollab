@@ -1,5 +1,7 @@
 # Articollab
 
+[![npm version for @articollab/core](https://img.shields.io/npm/v/@articollab/core/latest?label=npm)](https://www.npmjs.com/package/@articollab/core)
+
 Articollab adds collaboration to TypeScript apps, powered by [articulated](https://github.com/mweidner037/articulated).
 
 People see their edits immediately. The server decides which changes become part of the shared document.

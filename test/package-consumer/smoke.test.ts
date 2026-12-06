@@ -7,6 +7,8 @@ import { basename, dirname, join, relative, sep } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { publint } from "publint";
+import { formatMessage } from "publint/utils";
 
 const execute = promisify(execFile);
 const require = createRequire(import.meta.url);
@@ -1206,9 +1208,13 @@ describe("installed package consumer", { timeout: 180_000 }, () => {
     consumer = await install("all-packages", { ...versions, ...all });
   });
 
-  it("packs the six production packages with matching manifests, ESM and declarations", async () => {
+  it("lints the six production tarballs and verifies their installed manifests and ESM", async () => {
     const core = await json(join(root, "packages/core/package.json"));
-    for (const [name, { files }] of packed) {
+    for (const [name, { filename, files }] of packed) {
+      const { buffer, byteOffset, byteLength } = await readFile(filename);
+      const tarball = buffer.slice(byteOffset, byteOffset + byteLength);
+      const { messages, pkg } = await publint({ pack: { tarball }, strict: true, level: "error" });
+      assert.deepEqual(messages.map((message) => formatMessage(message, pkg)), [], `publint: ${name}`);
       for (const required of ["package.json", "README.md", "LICENSE"]) assert.ok(files.includes(required), `${name}: ${required}`);
       for (const file of files) {
         assert.ok(["package.json", "README.md", "LICENSE"].includes(file) ||
@@ -1230,11 +1236,9 @@ describe("installed package consumer", { timeout: 180_000 }, () => {
       const dependencies = Object.fromEntries(Object.entries(record(original.dependencies)).map(([dependency, spec]) =>
         [dependency, spec === "workspace:*" ? core.version : spec]));
       assert.deepEqual(installed.dependencies, dependencies);
-      for (const entry of Object.values(record(installed.exports))) {
-        for (const file of [record(entry).import, record(entry).types]) {
-          assert.ok(typeof file === "string" && files.includes(file.replace(/^\.\//, "")), String(file));
-          await readFile(join(installedRoot, file));
-        }
+      for (const [subpath, entry] of Object.entries(record(installed.exports))) {
+        const { types, import: esm } = record(entry);
+        assert.ok(typeof types === "string" && typeof esm === "string", `${name} ${subpath} must declare types and import`);
       }
       const result = await run(process.execPath, ["--input-type=module", "-e",
         "await import(process.argv[1]); console.log(import.meta.resolve(process.argv[1]));", name], consumer);

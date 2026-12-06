@@ -5,11 +5,14 @@
   "categories": { "correctness": "error", "suspicious": "error" },
   "rules": {
     "typescript/no-explicit-any": "error",
+    "typescript/no-import-type-side-effects": "error",
+    "typescript/no-misused-promises": "error",
     "typescript/no-unsafe-assignment": "error",
     "typescript/no-unsafe-argument": "error",
     "typescript/no-unsafe-call": "error",
     "typescript/no-unsafe-member-access": "error",
-    "typescript/no-unsafe-return": "error"
+    "typescript/no-unsafe-return": "error",
+    "typescript/return-await": ["error", "error-handling-correctness-only"]
   },
   "ignorePatterns": ["node_modules/**", "dist/**", "coverage/**", "examples/text-editor/**", "examples/rich-editor/**", "examples/kanban/**", "examples/file-tree/**", "examples/react-todo/**", "examples/tiptap-react/**", "templates/**"],
   "overrides": [{
