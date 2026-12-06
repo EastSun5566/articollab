@@ -44,7 +44,11 @@ npm start
 
 Each browser gets an anonymous session in a signed, `HttpOnly` cookie when it loads the page, and every sync request carries it. When a browser opens a writer for a note, the server records that session as the writer's owner (`registered`). Later requests that name the writer must come from the same session (`authorize`). Without this, anyone who can open a note could send edits as another writer, since writer IDs are numbered in order. See [Authenticate writers](https://eastsun5566.github.io/articollab/#/sync?id=authenticate-writers).
 
-The signing key is `SESSION_SECRET`, or a key made on first start and saved in `data/.session-secret`, so sessions survive restarts. To use real accounts, replace `sessionOf` and `issue` in `server/sessions.ts` with your sign-in, keep the checks in `server/server.ts`, and decide in `authorizeDocument` who may open which note.
+By default, the starter creates a signing key on first start and saves it in `data/.session-secret`. To supply your own key, generate a random value with `openssl rand -base64 32` and set it as `SESSION_SECRET`. The value must be at least 32 bytes. Changing the key invalidates existing sessions.
+
+When serving the app over HTTPS, set `SESSION_COOKIE_SECURE=true` on the Node server, including when a reverse proxy handles HTTPS. The starter sets the `Secure` cookie attribute and keeps existing session IDs when browsers reload. Leave the variable unset for local HTTP.
+
+To use real accounts, replace `sessionOf` and `issue` in `server/sessions.ts` with your sign-in, keep the checks in `server/server.ts`, and decide in `authorizeDocument` who may open which note.
 
 ## Next steps
 

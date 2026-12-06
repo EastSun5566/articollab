@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { WebSocket as NodeWebSocket } from "ws";
 import { connectSync, createWebSocketTransport } from "@articollab/sync";
 import { Note } from "../src/schema.ts";
@@ -34,6 +34,69 @@ async function writer(url: string, documentId: string, cookie?: string) {
     transport: createWebSocketTransport({ url: `${url.replace("http", "ws")}/sync/${documentId}/socket`, WebSocket: WithCookie }),
   });
 }
+
+function restoreEnv(t: TestContext, ...names: string[]): void {
+  for (const name of names) {
+    const previous = process.env[name];
+    t.after(() => {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    });
+  }
+}
+
+async function refusesStartup(data: string, expected: RegExp): Promise<void> {
+  await assert.rejects(async () => {
+    const started = await start({ port: 0, data });
+    await started.close();
+  }, expected);
+}
+
+test("refuses weak session signing keys at startup", async (t) => {
+  const data = await mkdtemp(join(tmpdir(), "articollab-starter-"));
+  t.after(() => rm(data, { recursive: true, force: true }));
+  restoreEnv(t, "SESSION_SECRET", "SESSION_COOKIE_SECURE");
+  delete process.env.SESSION_COOKIE_SECURE;
+  for (const weak of ["", "short", "界".repeat(10)]) {
+    process.env.SESSION_SECRET = weak;
+    await refusesStartup(data, /SESSION_SECRET must be at least 32 bytes/);
+  }
+  delete process.env.SESSION_SECRET;
+  await writeFile(join(data, ".session-secret"), "");
+  await refusesStartup(data, /Session key file must contain at least 32 decoded bytes/);
+});
+
+test("adds Secure with HTTPS deployment configured and preserves existing session IDs", async (t) => {
+  const data = await mkdtemp(join(tmpdir(), "articollab-starter-"));
+  t.after(() => rm(data, { recursive: true, force: true }));
+  restoreEnv(t, "SESSION_SECRET", "SESSION_COOKIE_SECURE");
+  delete process.env.SESSION_COOKIE_SECURE;
+  process.env.SESSION_SECRET = "界".repeat(11);
+  let server = await start({ port: 0, data });
+  t.after(() => server.close());
+
+  // The client cannot enable Secure by setting a forwarded header.
+  const local = await fetch(server.url, { headers: { "X-Forwarded-Proto": "https" } });
+  await local.text();
+  const [localCookie] = local.headers.getSetCookie();
+  assert.ok(typeof localCookie === "string" && localCookie.startsWith("session="));
+  assert.doesNotMatch(localCookie, /; Secure(?:;|$)/);
+  const [sessionCookie] = localCookie.split(";");
+  assert.ok(sessionCookie);
+  await server.close();
+
+  process.env.SESSION_COOKIE_SECURE = "yes";
+  await refusesStartup(data, /SESSION_COOKIE_SECURE must be true or false/);
+  process.env.SESSION_COOKIE_SECURE = "true";
+  server = await start({ port: 0, data });
+
+  const secure = await fetch(server.url, { headers: { cookie: sessionCookie } });
+  await secure.text();
+  assert.deepEqual(secure.headers.getSetCookie(), [localCookie + "; Secure"]);
+  const fresh = await fetch(server.url);
+  await fresh.text();
+  assert.match(fresh.headers.getSetCookie().join(""), /^session=.*; Secure$/);
+});
 
 test("two writers converge, the server drops unsafe links, and a restart keeps the note", async (t) => {
   const data = await mkdtemp(join(tmpdir(), "articollab-starter-"));
