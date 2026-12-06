@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { createClient, type ClientDocument, type ServerDocument, type ServerResolver } from "@articollab/core";
+import { createClient, type ClientDocument, type DocumentSnapshot, type ServerDocument, type ServerResolver } from "@articollab/core";
 import type { SyncHost } from "@articollab/sync";
 import { cardsIn, moveCard } from "../src/board.ts";
 import { DOING_LIMIT, MAX_REPLACEMENT, Review, type Proposal, type Shape } from "../src/schema.ts";
@@ -52,12 +52,14 @@ export function createReviewHandler({ host, reviewed, sessionOf, ownerOf }: Revi
       return reply(await host.use(document, (server) => {
         const review = reviewed(document);
         if (review === undefined) throw new Error("The host opened a document without its review policy.");
-        const proposal = server.snapshot().data.proposals[key];
+        const snapshot = server.snapshot();
+        const { proposals } = snapshot.data;
+        const proposal = Object.hasOwn(proposals, key) ? proposals[key] : undefined;
         if (proposal === undefined) return { status: 404, error: "There is no such proposal." };
         if (ownerOf(document, proposal.by) === session) {
           return { status: 403, proposal, error: "Someone else must approve your proposal." };
         }
-        return approve(server, review, key, proposal);
+        return approve(server, snapshot, review, key, proposal);
       }));
     } catch {
       return reply({ status: 500, error: "Could not complete approval. Check the proposal before retrying." });
@@ -66,11 +68,12 @@ export function createReviewHandler({ host, reviewed, sessionOf, ownerOf }: Revi
 }
 
 /** Runs synchronously, in the document's write queue, so no other batch lands between the check and the write. */
-function approve(server: ServerDocument<Shape>, review: ReviewedDocument, key: string, proposal: Proposal): Outcome {
+function approve(
+  server: ServerDocument<Shape>, snapshot: DocumentSnapshot<Shape>, review: ReviewedDocument, key: string, proposal: Proposal,
+): Outcome {
   if (proposal.status === "applied") return { status: 200, proposal };
   if (proposal.status === "conflict") return { status: 409, proposal, error: "Revise this proposal before approving it." };
 
-  const snapshot = server.snapshot();
   const clientId = server.openClient();
   review.trusted.add(clientId);
   try {

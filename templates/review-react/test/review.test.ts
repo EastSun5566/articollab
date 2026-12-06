@@ -87,8 +87,8 @@ function proposeText(doc: Doc, original: string, replacement: string, replaces?:
   const at = doc.state.body.toString().indexOf(original);
   assert.notEqual(at, -1, `the note holds “${original}”`);
   const range = rangeOf(doc, { from: doc.state.body.cursorAt(at, "right"), to: doc.state.body.cursorAt(at + original.length, "left") });
-  assert.equal(typeof range, "object", String(range));
-  return proposeReplacement(doc, range as Exclude<typeof range, string>, replacement, replaces); // oxlint-disable-line typescript/no-unsafe-type-assertion -- Checked above.
+  if (typeof range === "string") return assert.fail(range);
+  return proposeReplacement(doc, range, replacement, replaces);
 }
 
 const text = (doc: Doc) => doc.state.body.toString();
@@ -104,6 +104,10 @@ test("a replacement is proposed, approved by someone else after other edits, and
   await until(() => proposal(b.doc, key)?.status === "pending", "Bob to see the proposal");
   assert.equal(text(b.doc), "The meeting is on Friday.", "proposing changes nothing yet");
 
+  for (const missing of ["nothing", "constructor", "__proto__"]) {
+    const result = await approveAs(url, bob, missing);
+    assert.deepEqual([result.ok, !result.ok && result.error], [false, "There is no such proposal."], missing);
+  }
   const own = await approveAs(url, alice, key);
   assert.deepEqual([own.ok, own.ok ? "" : own.error], [false, "Someone else must approve your proposal."]);
 

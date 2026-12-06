@@ -4,7 +4,7 @@ import type { ClientDocument } from "@articollab/core";
 import { useCollection } from "@articollab/react";
 import { selectionCursors } from "@articollab/tiptap";
 import { approve, describe, proposeMove, proposeReplacement, rangeOf, writerOf } from "./proposals.ts";
-import { COLUMN_NAMES, COLUMNS, type Column, type Proposal, type Shape } from "./schema.ts";
+import { COLUMN_NAMES, COLUMNS, isColumn, type Column, type Proposal, type Shape } from "./schema.ts";
 
 type Props = { readonly doc: ClientDocument<Shape>; readonly editor: Editor; readonly documentId: string };
 
@@ -70,7 +70,7 @@ function Item({ id, proposal, doc, documentId, onMessage, onRevise }: {
       <span>{describe(proposal)}</span>
       <span className="by">{mine ? "by you" : `by ${proposal.by}`}</span>
       <span className="state">{proposal.status === "conflict"
-        ? `Conflict: ${proposal.reason}${proposal.current === null ? "" : ` Now: “${proposal.kind === "move" ? COLUMN_NAMES[proposal.current as Column] : proposal.current}”.`}` // oxlint-disable-line typescript/no-unsafe-type-assertion -- A move's current is a column.
+        ? `Conflict: ${proposal.reason}${proposal.current === null ? "" : ` Now: “${isColumn(proposal.current) ? COLUMN_NAMES[proposal.current] : proposal.current}”.`}`
         : proposal.status === "applied" ? "Applied" : "Waiting for approval"}</span>
       <span className="row">
         {proposal.status === "pending" && !mine && (

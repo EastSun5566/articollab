@@ -77,7 +77,8 @@ export async function approve(documentId: string, key: string, fetcher: typeof f
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key }),
   });
   const body: unknown = await response.json().catch(() => ({}));
-  const proposal = typeof body === "object" && body !== null && "proposal" in body ? body.proposal as Proposal : undefined; // oxlint-disable-line typescript/no-unsafe-type-assertion -- The server's own answer.
+  // The server's own answer: its proposal passed the schema when it was written.
+  const proposal = typeof body === "object" && body !== null && "proposal" in body ? body.proposal as Proposal : undefined;
   if (response.ok && proposal !== undefined) return { ok: true, proposal };
   const error = typeof body === "object" && body !== null && "error" in body && typeof body.error === "string"
     ? body.error : proposal?.status === "conflict" ? proposal.reason : `Approval failed (${response.status}).`;
