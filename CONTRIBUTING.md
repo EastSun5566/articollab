@@ -27,7 +27,7 @@ git diff --check
 ```
 
 - `pnpm test` builds once, then runs the suites. When you run one file with `node --test`, build first yourself: it does not rebuild `dist`.
-- `pnpm test:package` packs all six packages and checks their dependency graphs, runtime and types in temporary projects. It publishes nothing.
+- `pnpm test:package` packs all six packages, runs publint on the tarballs and checks installed dependencies, runtime and types in temporary projects.
 - Lint warnings, unused lint exceptions and Knip findings all fail. Keep any lint exception next to the line it covers, with a reason.
 - Knip also checks exports. Public entrypoint exports are API even if nothing in the repository calls them.
 
