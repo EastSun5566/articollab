@@ -68,7 +68,7 @@ pnpm docs:check
 pnpm docs:serve
 ```
 
-Open `http://127.0.0.1:5566/articollab/`, or run `pnpm docs:serve 0` for any free port. Restart the preview after editing. `docs:check` checks links and anchors, and it type-checks and runs the quick start example against the built packages.
+Open `http://127.0.0.1:5566/articollab/`, or run `pnpm docs:serve 0` for any free port. Restart the preview after editing. `docs:check` checks Markdown structure, links and anchors, then type-checks and runs the quick start example against the built packages.
 
 GitHub Pages serves the static files in `docs/` after CI checks them. When writing user pages:
 

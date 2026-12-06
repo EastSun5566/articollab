@@ -857,10 +857,12 @@ A `ServerStore` holds one server's latest checkpoint and the log entries after i
 - The store waits for queries in flight during shutdown. Configure [connection and query timeouts](sync.md#persist-the-server) on the supplied driver to handle a database that stops responding.
 
 With `client`, one dedicated connection:
+
 - An append is one insert. A compaction upserts the checkpoint and deletes the document's entries in one transaction.
 - It takes a session advisory lock keyed by 64 bits of a SHA-256 of the table prefix and document, so a second store on any connection throws `CheckpointLockedError`. Await `close()` before reopening on another connection. If unlocking fails, close and discard the dedicated connection. The store leaves connection shutdown to its caller.
 
 With `pool`, any connections:
+
 - It also creates `<table>_leases (document, epoch, owner, expires_at)`. Opening takes the document's lease in one statement when it is free or expired, incrementing `epoch`; otherwise it throws `CheckpointLockedError`. Times come from the database's `now()`.
 - `leaseTtl` is a positive integer of milliseconds, default 30000. The store renews the lease every third of it while open, and `close()` releases it.
 - If releasing a pool lease fails, the store's `close()` rejects and renewal stops. The Sync Host reports that error through `onError` during unload. The same pool can reopen the document once the lease is free or expires.
@@ -1094,20 +1096,24 @@ Import from `"@articollab/react"`; it needs React 18 or later as a peer dependen
 | `useUndoState(history)` | A frozen `{ canUndo, canRedo }` | Either changes |
 
 **Subscriptions and snapshots**
+
 - `useCollection`, `useTextDelta` and `useTextBlocks` share one `observe()` subscription and one snapshot per collection among all mounted components. The subscription starts with the first component and stops when the last one unmounts.
 - A snapshot is rebuilt only after a change and keeps its identity until then. A Value's snapshot is its value itself, and a Counter's its number.
 - While nothing is subscribed, as during a render before effects run, a read compares a fresh snapshot with the previous one and keeps the previous one when equal: values by `Object.is`, arrays and objects entry by entry, delta runs and paragraphs by JSON value.
 
 **Paths**
+
 - `path` must be a key of the document's schema, or the hook throws `TypeError`. `useTextDelta` and `useTextBlocks` also throw `TypeError` for a path that is not a Text.
 - A new `doc`, `sync` or `history`, such as the client `restartFromSnapshot()` returns, makes the hook subscribe to it instead.
 
 **`useDocument`**
+
 - `isEqual` defaults to `shallowEqual`, which is also exported: `Object.is` for values, and for two arrays or two plain objects, the same keys with `Object.is`-equal entries.
 - An equal result keeps the previous one's identity.
 - `selector` runs again after each document change, and whenever it is a new function, such as an inline one on each render.
 
 **Undo steps**
+
 - The hooks do not change how the undo manager groups steps. Buttons should call `history.stopCapturing()` around their change, so that quick presses stay separate steps.
 
 ## ProseMirror
@@ -1127,6 +1133,7 @@ Import from `"@articollab/prosemirror"`; it needs `prosemirror-model`, `prosemir
 | `TextPath<S>`, `TextSyncOptions`, `CursorSelection`, `RemoteSelection`, `RemoteSelectionStatus`, `RemoteSelectionsOptions`, `Highlight`, `HighlightStatus`, `HighlightsOptions` | Types. |
 
 **Mapping**
+
 - Each top-level node stands for one or more Text lines, joined by `"\n"`. A line's paragraph attributes come from the nodes around its text, and its marks from the mapping's marks.
 - The standard shape: lines with the same `quote` share one blockquote; consecutive `code` lines share one code block, and its text has no marks; a list item holds one paragraph, then its nested lists, and a line is nested at most one level deeper than the line before. Inside a list there are no headings; `code` wins over `list` and `heading`.
 - A level outside `heading.levels` is read as the nearest one. Nesting deeper than `lists.maxIndent` is read as `maxIndent`.
@@ -1141,6 +1148,7 @@ Import from `"@articollab/prosemirror"`; it needs `prosemirror-model`, `prosemir
 - Creating the editor state also throws `TypeError` when the editor's document or selection is not an instance of the `prosemirror-model` or `prosemirror-state` this package loads: two copies of ProseMirror cannot share an editor.
 
 **Local changes**
+
 - After each transaction that changes the document, the plugin first puts the changed top-level nodes into the standard shape, in an appended transaction that is not added to ProseMirror history.
 - It then writes the change in one `doc.transact()`: the elements that differ as one delete and one insert, split into `insert` for text and `insertEmbed` for each embed; then `setEmbed` for each embed whose node changed in place; then the marks and paragraph attributes that differ.
 - Elements compare as code points, or as an embed's key: an embed of another kind is deleted and inserted, while a new value of the same kind keeps the element. An insertion or deletion within a run of equal elements is placed at the caret.
@@ -1148,10 +1156,12 @@ Import from `"@articollab/prosemirror"`; it needs `prosemirror-model`, `prosemir
 - `filterTransaction` refuses a change to the document while `canEdit()` returns `false`, while `doc.replayConflict` is set, or after an error. Selection changes always apply.
 
 **Changes from elsewhere**
+
 - Each `observe()` event replaces the top-level nodes that hold its changed range, plus one on each side, with the Text's lines there, in one transaction that is not added to ProseMirror history. The selection stays on the same text, through cursors.
 - An error while writing or showing a change calls `onError` once; then the plugin refuses local changes and stops showing others.
 
 **Compositions**
+
 - A composition starts at `compositionstart`, or at the first transaction ProseMirror marks as part of one. Until it ends, transactions change only the editor, and changes from elsewhere wait.
 - It ends after `compositionend`, once ProseMirror has read the final text, or at the next key outside it. <kbd>Esc</kbd> during it cancels it.
 - If nothing changed elsewhere, the editor's change is written as usual. Otherwise the replacement is written into the Text as it is now: elements deleted elsewhere stay deleted, and text inserted elsewhere stays. This requires the replacement to stay in the paragraphs the composition started in, without a line break or an embed, and the rest of their marks and attributes to be unchanged.
@@ -1159,6 +1169,7 @@ Import from `"@articollab/prosemirror"`; it needs `prosemirror-model`, `prosemir
 - The editor then shows the Text again.
 
 **Selections**
+
 - `selectionCursors()` returns `undefined` while composing or without the plugin. A caret is one cursor bound left; a range binds its start right and its end left.
 - `resolveSelection()` returns `undefined` while composing, without the plugin, or while a cursor's anchor is unknown here. A selection whose text was deleted collapses instead of inverting.
 - `remoteSelections()` places selections from their cursors when they are set and after each change from the Text, and maps them through local changes in between. At `compositionstart`, and for as long as a composition is open, it draws none: a caret next to the composed text makes Chrome keep the first candidate. They are drawn again when the editor shows the Text after the composition.
@@ -1198,26 +1209,31 @@ Import from `"@articollab/codemirror"`; it needs `@codemirror/state` and `@codem
 | `TextPath<S>`, `TextSyncOptions`, `TextDecorations`, `TextFormatting`, `MarkRange`, `LineAttributes`, `EmbedAt`, `Attributes`, `Embed`, `CursorSelection`, `RemoteSelection`, `RemoteSelectionStatus`, `RemoteSelectionsOptions`, `Highlight`, `HighlightStatus`, `HighlightsOptions` | Types. |
 
 **Local changes**
+
 - After each editor update, each transaction that changes the document is written in one `doc.transact()`: each changed range, widened to whole elements, as a delete and an insert, in descending order. A range whose text is the same afterwards is left out.
 - A transaction filter refuses a change to the document while `canEdit()` returns `false`, while `doc.replayConflict` is set, after an error, or before the editor has been replaced with the Text. Selection changes always apply.
 - `textSync` throws `TypeError` for a path that is not a Text. Adding one `textSync()` to two editors at once fails to start in the second; CodeMirror reports that through `EditorView.exceptionSink`.
 
 **Changes from elsewhere**
+
 - Each `observe()` event is shown in one transaction annotated `Transaction.remote` and left out of CodeMirror history; ranges whose text did not change are left out.
 - An error while writing or showing a change calls `onError` once; then the extension refuses local changes and stops showing others.
 
 **Formatting**
+
 - `textFormatting` keeps runs with marks, lines with paragraph attributes, and embeds. Edits map them: text inserted at a run's edge is outside it until the Text's change event says otherwise, and an embed or a line whose `"\uFFFC"` or `"\n"` is deleted loses its entry.
 - For each change, the marks of the inserted runs, each inserted embed and each paragraph after an inserted `"\n"` are read from the Text, along with what the event lists, so text a rebase put back keeps its formatting.
 - The formatting of this writer's own edits is applied after the editor's update, before any later change from elsewhere.
 - `decorate` builds decorations from it: `mark(attributes)` over each run, `line(attributes)` at each line's start, `embed(embed)` over the embed's character.
 
 **Compositions**
+
 - A composition starts at `compositionstart`, or at the first change while CodeMirror is composing. Until it ends, its transactions change only the editor, and changes from elsewhere wait.
 - It ends a task after `compositionend`, so the browser's final text, which CodeMirror can read after that event, is part of it; or at the next key or composition. <kbd>Esc</kbd> during it cancels it.
 - The confirmed replacement is written once into the Text as it is now; the changes that arrived meanwhile are shown before it. A composition that is not written calls `onUnsentComposition` with its text. `history.stopCapturing()` runs before and after one that is.
 
 **Selections**
+
 - `selectionCursors()` and `selectionIndices()` return `undefined` while composing or without `textSync`. A caret is one cursor bound left; a range binds its start right and its end left.
 - `resolveSelection()` returns `undefined` while composing, without `textSync`, or while a cursor's anchor is unknown here. A selection whose text was deleted collapses instead of inverting.
 - `remoteSelections()` places selections from their cursors when they are set and after each change, and maps them through edits in between. It draws none while a composition is open. `setRemoteSelections` throws `TypeError` without both extensions.
