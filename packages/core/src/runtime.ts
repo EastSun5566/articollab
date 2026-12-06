@@ -1624,9 +1624,12 @@ export class ServerDocument<S extends SchemaShape> {
     if (this.maxClients !== undefined && this.clients.size >= this.maxClients) {
       throw new Error("Server client capacity exhausted");
     }
-    return this.openSession();
+    const clientId = this.openSession();
+    this.record(Object.freeze({ type: "open", clientId }));
+    return clientId;
   }
 
+  /** Adds the next session without recording it, so a caller that must close it knows its ID first. */
   private openSession(): string {
     if (this.lastClientNumber === Number.MAX_SAFE_INTEGER) {
       throw new Error("Client ID allocation exhausted");
@@ -1634,7 +1637,6 @@ export class ServerDocument<S extends SchemaShape> {
     const clientId = `client-${this.lastClientNumber + 1}`;
     this.clients.set(clientId, null);
     this.lastClientNumber++;
-    this.record(Object.freeze({ type: "open", clientId }));
     return clientId;
   }
 
@@ -1657,6 +1659,7 @@ export class ServerDocument<S extends SchemaShape> {
     let clientId: string | undefined;
     try {
       clientId = this.openSession();
+      this.record(Object.freeze({ type: "open", clientId }));
       const batches: ClientBatch<DocumentOperation<S>>[] = [];
       const writer = serverClient(this.schema, clientId, this.authoritativeStates, this.nextServerSeq - 1, false, (batch) => { batches.push(batch); });
       const value = runTransaction(writer, () => edit(writer.state));

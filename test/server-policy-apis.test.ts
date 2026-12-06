@@ -200,6 +200,23 @@ describe("server.write()", () => {
     }
   });
 
+  it("closes its session when a log listener throws", () => {
+    for (const failing of ["open", "batch"] as const) {
+      const server = createServer(Doc, { maxClients: 1 });
+      const seen: string[] = [];
+      const stop = server.on("entry", (entry) => {
+        seen.push(entry.type);
+        if (entry.type === failing) throw new Error("disk full");
+      });
+      assert.throws(() => server.write((state) => { state.items.push("one"); }), /disk full/);
+      assert.deepEqual(server.listClients(), [], failing);
+      assert.equal(seen.at(-1), "close", failing);
+      stop();
+      // The write's session is closed, so it takes none of the one free session.
+      assert.equal(server.openClient(), "client-2");
+    }
+  });
+
   it("cannot run inside a resolver or inside another write", () => {
     const errors: unknown[] = [];
     const server = createServer(Doc, { resolve({ batch }) {
