@@ -4,6 +4,8 @@ export {
   defineDocument,
   DocumentSchema,
   list,
+  SchemaVersionError,
+  type DocumentOptions,
   map,
   text,
   value,

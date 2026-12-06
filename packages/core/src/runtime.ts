@@ -61,6 +61,7 @@ import type {
   TextSchema,
   ValueSchema,
 } from "./schema.ts";
+import { SchemaVersionError } from "./schema.ts";
 import { decodeClientCheckpoint, decodeServerCheckpoint, decodeServerLogEntry } from "./wire.ts";
 import { clientNumber } from "./client-id.ts";
 import { assertClientBatchNamespace } from "./namespace.ts";
@@ -132,6 +133,8 @@ export interface ClientBatchRef {
 export interface ClientBatch<TOperation extends Operation = Operation>
   extends ClientBatchRef {
   readonly operations: readonly TOperation[];
+  /** The schema version it was made under, when the schema has one. */
+  readonly version?: number;
 }
 
 /** The first batch that cannot currently be replayed on authoritative state. */
@@ -1314,10 +1317,12 @@ export class ClientDocument<S extends SchemaShape> {
     const operations = Object.freeze(
       this.operations.splice(0)
     ) as readonly DocumentOperation<S>[]; // oxlint-disable-line typescript/no-unsafe-type-assertion -- Operations originate from this schema’s collection runtimes; copying preserves their wire types.
+    const version = clientSchemas.get(this)!.version;
     const batch: ClientBatch<DocumentOperation<S>> = Object.freeze({
       clientId: this.clientId,
       seq: this.nextSeq++,
       operations,
+      ...(version === undefined ? {} : { version }),
     });
 
     this.pendingBatches.push(batch);
@@ -1477,6 +1482,7 @@ export class ServerDocument<S extends SchemaShape> {
   private historyStart = 0;
   private readonly resolve: ServerResolver<S> | undefined;
   private readonly definition: Readonly<S>;
+  private readonly version: number | undefined;
   private nextServerSeq = 1;
   private receiving = false;
 
@@ -1495,6 +1501,7 @@ export class ServerDocument<S extends SchemaShape> {
     options: CreateServerOptions<S> = {}
   ) {
     this.definition = schema.definition;
+    this.version = schema.version;
     const allowCustomClientNamespaces = options.allowCustomClientNamespaces;
     if (allowCustomClientNamespaces !== undefined && typeof allowCustomClientNamespaces !== "boolean") {
       throw new TypeError("allowCustomClientNamespaces must be a boolean");
@@ -1705,11 +1712,14 @@ export class ServerDocument<S extends SchemaShape> {
         throw new Error("Server sequence exhausted");
       }
 
+      // A cancelled batch is never applied, so it may come from any version.
+      if (!reject && batch.version !== this.version) throw new SchemaVersionError(this.version, batch.version);
       const incomingOperations = freezeOperations(batch.operations);
       const ownedBatch: ClientBatch<DocumentOperation<S>> = Object.freeze({
         clientId: batch.clientId,
         seq: batch.seq,
         operations: incomingOperations,
+        ...(batch.version === undefined ? {} : { version: batch.version }),
       });
       if (!reject && !this.allowCustomClientNamespaces) {
         assertClientBatchNamespace(ownedBatch, ownedBatch.clientId);
