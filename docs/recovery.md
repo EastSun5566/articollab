@@ -86,7 +86,7 @@ if (commits === null) {
 }
 ```
 
-`doc.rebase(snapshot, processedSeq)` drops batches through `processedSeq` because the snapshot already accounts for them. Their `settled` promises stay pending because the original commits are unavailable. The client replays later batches and [blocks](#blocked-pending) at the first conflict.
+`doc.rebase(snapshot, processedSeq)` drops batches through `processedSeq` because the snapshot already accounts for them. Their `settled` promises resolve with `status: "unknown"` because the original commits are unavailable: the server may have accepted, transformed or rejected them. The client replays later batches and [blocks](#blocked-pending) at the first conflict.
 
 Elements present in both versions keep their IDs. When the view changes, observers get the difference and change listeners receive `{ origin: "rebase", serverSeq }`.
 
@@ -134,6 +134,33 @@ function cancelPending(): boolean {
 Catch-up first confirms accepted results without undoing them. The loop rereads pending after each acknowledgement and only cancels through the sequence captured at entry. Listener-created higher sequences remain pending and may themselves be blocked. A return value of `true` confirms the chosen range, not that pending is empty.
 
 Other clients still need these commits through normal ordered delivery or catch-up. Runtime/listener errors propagate; completed commits are not rolled back. Authenticate the writer and coordinate cancellation in a real transport.
+
+## Deploying a new schema
+
+Raise the schema's [version](reference.md#schema-versions) when edits made by older code are no longer safe, for example when old code would write Map values without a field the new code needs:
+
+```ts
+const Board = defineDocument({ cards: map<Card>() }, { version: 2 });
+```
+
+Deploy the server first: an older server refuses batches that carry a version. Tabs still running the old code keep receiving changes, and their first edit fails the client: `sync.error` is a `SyncRequestError` with `code: "schema_version"`, and the client keeps its pending work. Ask the user to reload.
+
+After the reload, the saved checkpoint can still hold edits the old code made. They keep their old version, so sending them would fail again. Check before connecting, and decide what to do with them:
+
+```ts
+const store = await openIndexedDbStore({ database: "my-app", key: `${documentId}:writer` });
+const saved = await store.load();
+if (saved !== undefined) {
+  const { pendingBatches } = decodeClientCheckpoint(Board, saved);
+  if (pendingBatches.some((batch) => batch.version !== Board.version)) {
+    // Edits from the old code: show or copy them for the user, then start a new writer.
+    await store.clear();
+  }
+}
+const sync = await connectSync(Board, { transport, store });
+```
+
+If the new schema cannot read the checkpoint at all, `decodeClientCheckpoint` throws `WireDecodeError`; handle it the same way. A server with `allowRejections` can instead cancel the old batches with [`rejectPending()`](#cancel-a-range-of-pending-work) from a client that has not sent them yet.
 
 ## Permanently retiring a writer
 

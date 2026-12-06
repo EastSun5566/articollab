@@ -19,6 +19,14 @@ Stop every process using the same files before switching from a release that cou
 
 Saved data and wire formats stay the same. The ProseMirror and Tiptap bindings can map task lists to `list: "task"` lines with a `checked` attribute. Mappings without `lists.task`, including `basicMapping` and `starterKitMapping`, are unchanged. An editor whose mapping has none shows those lines as paragraphs, and removes their `list` once it writes them. Upgrade every editor before using task lists, and add `checked` to the Text's `blocks`.
 
+## Unknown outcomes after a rebase
+
+After a history gap, the batches the server had already processed now settle with `status: "unknown"` instead of staying pending. `BatchOutcome` is now `KnownBatchOutcome | UnknownBatchOutcome`; an unknown outcome has `commit: undefined`. Add an `"unknown"` case where you switch on `status`, and check `status` before reading `commit`.
+
+## Using schema versions
+
+Saved data and wire formats stay the same until a schema has a version. Then every batch carries it, and older servers refuse those batches as invalid. Upgrade the server first, then give the schema a version. A writer whose pending batches have no version is refused too once the server's schema has one: see [Deploying a new schema](recovery.md#deploying-a-new-schema).
+
 ## Upgrading from 0.14.0 to 0.14.1
 
 Saved data and wire formats stay the same. Check the new [WebSocket capacity](reference.md#websocket) and [SSE input limits](reference.md#client-receive-limit) if you serve many sockets per document or use a custom SSE server.

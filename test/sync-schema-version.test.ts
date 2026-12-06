@@ -5,9 +5,10 @@ import type { AddressInfo } from "node:net";
 import { describe, it, type TestContext } from "node:test";
 import { WebSocketServer, type RawData } from "ws";
 
-import { createClient, createServer, defineDocument, list, type ServerDocument } from "@articollab/core";
+import { createClient, createServer, decodeClientCheckpoint, defineDocument, list, type ServerDocument } from "@articollab/core";
 import {
-  connectSync, createHttpTransport, createSyncHandler, createWebSocketTransport, SyncRequestError, type SyncTransport,
+  connectSync, createHttpTransport, createSyncHandler, createWebSocketTransport, SyncRequestError,
+  type CheckpointStore, type SyncTransport,
 } from "@articollab/sync";
 import { toFetchRequest } from "@articollab/sync/node";
 
@@ -18,6 +19,17 @@ const V2 = defineDocument(shape, { version: 2 });
 /** The server's items, read through a client of its snapshot. */
 const items = (server: ServerDocument<typeof shape>) =>
   createClient(V2, { clientId: "check", snapshot: server.snapshot(), onBatch() {} }).state.items.toArray();
+
+/** A checkpoint store kept in memory across "reloads"; closing it keeps what it saved. */
+function memoryStore() {
+  let saved: unknown;
+  return (): CheckpointStore => ({
+    async load() { return saved === undefined ? undefined : structuredClone(saved); },
+    async save(checkpoint) { saved = structuredClone(checkpoint); },
+    async clear() { saved = undefined; },
+    close() {},
+  });
+}
 
 const bytes = (data: RawData) => Array.isArray(data) ? Buffer.concat(data) : data;
 
@@ -72,4 +84,26 @@ describe("schema versions over sync", () => {
       assert.deepEqual(items(server), ["from new code"]);
     });
   }
+
+  it("drops edits saved by old code before connecting, as recovery.md shows", { timeout: 10_000 }, async (t) => {
+    const { server, transports } = await host(t);
+    const open = memoryStore();
+    const old = await connectSync(V1, { transport: transports.http!(), store: open(), pollInterval: 0, push: false });
+    old.doc.state.items.push("from old code");
+    await assert.rejects(old.sync(), SyncRequestError);
+    old.close();
+
+    // The reload, with the new code: the store still holds the old edit.
+    const store = open();
+    const saved = await store.load();
+    assert.notEqual(saved, undefined);
+    const { pendingBatches } = decodeClientCheckpoint(V2, saved);
+    assert.ok(pendingBatches.some((batch) => batch.version !== V2.version));
+    await store.clear();
+    const current = await connectSync(V2, { transport: transports.http!(), store, pollInterval: 0, push: false });
+    t.after(() => { current.close(); });
+    current.doc.state.items.push("from new code");
+    assert.equal(await current.sync(), true);
+    assert.deepEqual(items(server), ["from new code"]);
+  });
 });
