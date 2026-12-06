@@ -58,6 +58,25 @@ describe("comment rules", () => {
     assert.equal(data().comments.c1?.body, "Monday, then.");
   });
 
+  it("checks a field update by the value it leaves", () => {
+    const { server, a, b, thread, data } = setup();
+    a.doc.transact(() => {
+      a.doc.state.threads.set("t1", thread(a.clientId));
+      a.doc.state.comments.set("c1", { thread: "t1", author: a.clientId, body: "Monday?", createdAt: 1 });
+    });
+    a.send();
+    for (const commit of server.commitsSince(b.doc.checkpoint().snapshot.serverSeq) ?? []) b.doc.receive(commit);
+    // Anyone resolves a thread; only the author changes a comment's text, and never its author.
+    b.doc.state.threads.update("t1", { resolved: true });
+    b.doc.state.comments.update("c1", { body: "Taken over" });
+    b.doc.state.comments.update("c1", { author: b.clientId });
+    assert.equal(b.send().length, 1);
+    a.doc.state.comments.update("c1", { body: "Monday, then." });
+    assert.equal(a.send().length, 1);
+    assert.equal(data().threads.t1?.resolved, true);
+    assert.deepEqual(data().comments.c1, { thread: "t1", author: a.clientId, body: "Monday, then.", createdAt: 1 });
+  });
+
   it("lets anyone resolve a thread, but only its author move it or delete it, once every comment in it is theirs", () => {
     const { a, b, thread, data } = setup();
     a.doc.transact(() => {

@@ -161,7 +161,7 @@ export class MapState<T extends JsonValue> {
   /** The state after an update, or undefined if the value is absent, not an object or not as expected. */
   update(operation: MapUpdateOperation): MapState<T> | undefined {
     const current = this.get(operation.key);
-    const merged = updatedValue(current, operation);
+    const merged = applyMapUpdate(current, operation);
     if (merged === undefined) return undefined;
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- An update keeps an object value an object; its payload is checked where it is written.
     return merged === current ? this : new MapState(this.entriesByKey.set(operation.key, merged as T));
@@ -217,10 +217,11 @@ export class MapState<T extends JsonValue> {
 }
 
 /**
- * The value after an update, or undefined if it does not apply. Fields keep their order, and new
- * fields follow, so every replica builds the same object.
+ * The value an update leaves, as the server computes it, or undefined if the update does not apply
+ * to `current`: absent, not an object, or not as expected. Fields keep their order and new fields
+ * follow. For a resolver that checks the value an update would leave.
  */
-function updatedValue(current: JsonValue | undefined, operation: MapUpdateOperation): JsonValue | undefined {
+export function applyMapUpdate(current: JsonValue | undefined, operation: MapUpdateOperation): JsonValue | undefined {
   if (!isJsonObject(current)) return undefined;
   for (const field of Object.keys(operation.expect ?? {})) {
     if (!Object.hasOwn(current, field) || !jsonEquals(current[field], operation.expect![field])) return undefined;
@@ -377,7 +378,7 @@ export class RuntimeMap<T extends JsonValue> implements MapCollection<T> {
     const current = this.current.get(key);
     if (current === undefined) return false;
     if (!isJsonObject(current)) throw new TypeError(`Only an object value can be updated: ${JSON.stringify(key)}`);
-    const merged = updatedValue(current, operation);
+    const merged = applyMapUpdate(current, operation);
     if (merged === undefined) return false;
     checkPayload(this.payload, merged, [this.path, key]);
     this.current = this.current.update(operation)!;
@@ -387,7 +388,7 @@ export class RuntimeMap<T extends JsonValue> implements MapCollection<T> {
 
   /** Internal, for undo: whether `update(key, fields)` would apply here and pass the payload schema. */
   accepts(key: string, fields: Readonly<Record<string, JsonValue | undefined>>): boolean {
-    const merged = updatedValue(this.current.get(key), updateOperation(this.path, key, fields, undefined));
+    const merged = applyMapUpdate(this.current.get(key), updateOperation(this.path, key, fields, undefined));
     if (merged === undefined) return false;
     try {
       checkPayload(this.payload, merged, [this.path, key]);

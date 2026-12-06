@@ -47,6 +47,7 @@ export {
 } from "./list.ts";
 
 export {
+  applyMapUpdate,
   type MapChange,
   type MapChangeEvent,
   type MapCollection,

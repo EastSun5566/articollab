@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  createClient, createServer, createUndoManager, decodeClientBatch, decodeClientCheckpoint, defineDocument, list, map,
+  applyMapUpdate, createClient, createServer, createUndoManager, decodeClientBatch, decodeClientCheckpoint, defineDocument, list, map,
   PayloadValidationError,
   WireDecodeError,
   type ClientBatch, type DocumentOperation, type JsonValue, type PayloadSchema, type ServerLogEntry,
@@ -158,6 +158,18 @@ describe("map.update()", () => {
     const restored = createServer(Board, { log: entries });
     assert.deepEqual(restored.snapshot(), server.snapshot());
     assert.deepEqual(restored.snapshot().data.cards, { c1: card("Plan it", { column: "doing" }) });
+  });
+});
+
+describe("applyMapUpdate()", () => {
+  it("computes the value an update leaves, as the server does, or undefined if it does not apply", () => {
+    const update = { type: "map/update", path: "cards", key: "c1", fields: { title: "New", owner: "ana" }, remove: ["note"],
+      expect: { column: "todo" } } as const;
+    assert.deepEqual(applyMapUpdate({ title: "Old", column: "todo", note: "x" }, update), { title: "New", column: "todo", owner: "ana" });
+    assert.deepEqual(Object.keys(applyMapUpdate({ title: "Old", column: "todo" }, update)!), ["title", "column", "owner"]);
+    assert.equal(applyMapUpdate({ title: "Old", column: "done" }, update), undefined);
+    assert.equal(applyMapUpdate(undefined, update), undefined);
+    assert.equal(applyMapUpdate("text", update), undefined);
   });
 });
 

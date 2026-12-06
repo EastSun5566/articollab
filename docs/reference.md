@@ -578,6 +578,8 @@ An operation that is well formed but cannot apply to the current state is a coll
 - An optional `resolve({ batch, snapshot, state })` sees owned frozen batch containers and the authoritative document before the batch, as a snapshot and as `state`.
 - `state` reads like a client's `doc.state` and shares the server's immutable state, so building it costs O(number of paths), not O(document). Its collections throw `TypeError` on any edit. `snapshot` is built on first read.
 - Return the original operations to accept, any valid operation array to transform, or `[]` to reject the effect.
+- A `map/update` names only some fields. To check the value it leaves, `applyMapUpdate(value, operation)` computes it as the server does, or returns `undefined` if the update does not apply to `value`. A policy that checks `map/set` and lets every other operation through also lets `map/update` through unchecked.
+- After the resolver, the server rejects the batch if a `map/update` in its result does not apply or leaves a value its payload schema refuses; see [Map](#map).
 - It must be a pure synchronous decision. Returning a promise or a non-array, throwing, or producing invalid authoritative operations leaves state, sequences, retry entries and history unchanged.
 - To transform a Text insertion while reusing its start ID, keep its code-point length. Insertions of another length, or created by the server, need application-supplied globally unique ID ranges that cannot collide with client pending work; the package has no server ID generator.
 
