@@ -252,12 +252,17 @@ export function createSyncHandler<S extends SchemaShape>(
           if (!replayed) unsaved.push(replies.length);
           // Acceptance is not an acknowledgement: the writer confirms it through catch-up.
           replies.push({ status: 204 });
-        } catch { replies.push(failure(409, "Batch could not be applied")); }
+        } catch (cause) {
+          replies.push(failure(409, "Batch could not be applied"));
+          hooks.error?.(cause);
+        }
       }
       if (unsaved.length > 0) {
         if (await saved()) broadcast(); // Still inside the queue: only saved commits are pushed.
         else for (const index of unsaved) replies[index] = failure(500, "Checkpoint could not be saved");
       }
+    } catch (cause) {
+      hooks.error?.(cause);
     } finally {
       group.forEach(({ resolve }, index) => { resolve(replies[index] ?? failure(500, "Internal server error")); });
     }
@@ -351,7 +356,11 @@ export function createSyncHandler<S extends SchemaShape>(
       const reply = await admit(async () => {
         if (failed) return failure(503, STORAGE_FAILED);
         let clientId: string;
-        try { clientId = server.openClient(); } catch { return failure(409, "Client session could not be opened"); }
+        try { clientId = server.openClient(); }
+        catch (cause) {
+          hooks.error?.(cause);
+          return failure(409, "Client session could not be opened");
+        }
         if (!(await saved())) return failure(500, "Checkpoint could not be saved");
         opened = clientId;
         return { status: 201, body: { clientId, snapshot: server.snapshot() } };
