@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { Agent, request, type IncomingMessage } from "node:http";
 import { describe, it, type TestContext } from "node:test";
 import { connectSync, createHttpTransport } from "@articollab/sync";
 import { Notes } from "../schema.js";
@@ -24,6 +26,34 @@ async function setup(t: TestContext) {
 }
 
 void describe("several servers", () => {
+  void it("closes the upload connection when an upstream answers early", { timeout: 10_000 }, async (t) => {
+    const servers = await startSeveralServers();
+    t.after(() => servers.close());
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    t.after(() => agent.destroy());
+    const reply = Promise.withResolvers<IncomingMessage>();
+    const upload = request(new URL("/sync/notes/batches", servers.url), {
+      agent, method: "POST", headers: { "Content-Type": "text/plain", "Content-Length": "4" },
+    }, reply.resolve);
+    upload.on("error", reply.reject);
+    t.after(() => { upload.destroy(); });
+    // The upstream can refuse the content type before the rest of the upload arrives.
+    upload.write("a");
+    const refused = await reply.promise;
+    refused.resume();
+    await once(refused, "end");
+    assert.equal(refused.statusCode, 415);
+    assert.equal(refused.headers.connection, "close");
+
+    const next = await new Promise<IncomingMessage>((resolve, reject) => {
+      request(new URL("/status", servers.url), { agent }, resolve).once("error", reject).end();
+    });
+    next.resume();
+    await once(next, "end");
+    assert.equal(next.statusCode, 200);
+    assert.equal(next.headers.connection, "keep-alive");
+  });
+
   void it("serves one document from two hosts behind a front that knows nothing about documents", async (t) => {
     const { servers, a, b } = await setup(t);
     for (const note of ["one", "two", "three"]) { a.doc.state.notes.push(note); b.doc.state.notes.push(note.toUpperCase()); }

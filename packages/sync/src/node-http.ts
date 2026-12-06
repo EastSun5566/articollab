@@ -62,7 +62,8 @@ function requestUrl(incoming: IncomingMessage): URL {
 /**
  * Serves a Fetch API handler, such as a sync handler or host, as a `node:http` request listener. The
  * response streams as the handler produces it, waiting while the connection is backed up, and the
- * request's signal aborts when the client disconnects. A handler that throws answers 500, or ends the
+ * request's signal aborts when the client disconnects. A response to an unfinished request closes
+ * the connection after the response. A handler that throws answers 500, or ends the
  * connection once the response has started.
  */
 export function toNodeListener(
@@ -75,6 +76,8 @@ export function toNodeListener(
       const response = await handle(toFetchRequest(incoming, { signal: disconnected.signal }));
       const headers: Record<string, string | string[]> = {};
       for (const [name, value] of response.headers) if (name !== "set-cookie") headers[name] = value;
+      // A handler or upstream may answer before the rest of the request reaches this socket.
+      if (!incoming.complete) headers.connection = "close";
       const cookies = response.headers.getSetCookie();
       if (cookies.length > 0) headers["set-cookie"] = cookies;
       outgoing.writeHead(response.status, headers);
@@ -88,6 +91,7 @@ export function toNodeListener(
     })().catch(() => {
       if (outgoing.destroyed) return;
       if (outgoing.headersSent) { outgoing.destroy(); return; }
+      if (!incoming.complete) outgoing.setHeader("Connection", "close");
       outgoing.writeHead(500, { "content-type": "text/plain; charset=utf-8" }).end("Internal Server Error");
     });
   };

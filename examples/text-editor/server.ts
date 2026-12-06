@@ -60,6 +60,7 @@ export async function startTextEditorServer(
       // The upgrade request is what authorize() would see for every message.
       const connection = handle.accept(ws, toFetchRequest(incoming));
       ws.on("message", (data) => { connection.message(Array.isArray(data) ? Buffer.concat(data) : data); });
+      ws.on("error", () => { connection.close(); });
       ws.on("close", () => { connection.close(); });
     });
   });

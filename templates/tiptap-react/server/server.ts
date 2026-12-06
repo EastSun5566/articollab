@@ -71,6 +71,7 @@ export async function start({ port = 5173, data = join(root, "data"), dev = fals
       // With the upgrade request's headers, so authorize sees the session cookie for every message.
       const connection = host.accept(ws, toFetchRequest(incoming));
       ws.on("message", (message) => { connection.message(Array.isArray(message) ? Buffer.concat(message) : message); });
+      ws.on("error", () => { connection.close(); });
       ws.on("close", () => { connection.close(); });
     });
   });

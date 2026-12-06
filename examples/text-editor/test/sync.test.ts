@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { describe, it, type TestContext } from "node:test";
 import { promisify } from "node:util";
@@ -7,6 +8,7 @@ import { Window } from "happy-dom";
 import { EditorSelection, type TransactionSpec } from "@codemirror/state";
 import { createServer, createUndoManager } from "@articollab/core";
 import { connectSync, createHttpTransport, createWebSocketTransport } from "@articollab/sync";
+import { WebSocket, WebSocketServer } from "ws";
 import { Note } from "../schema.js";
 import { createOfflineSwitch, describeSync } from "../../shared/sync-ui.js";
 import { selectionOf, selectionSchema } from "../../shared/presence.js";
@@ -93,6 +95,33 @@ async function fixture(t: TestContext, server = createServer(Note), presenceTtl?
 }
 
 describe("Text editor on the sync adapter", { timeout: 30_000 }, () => {
+  it("handles a socket error and still serves another writer", async (t) => {
+    const accepted = Promise.withResolvers<WebSocket>();
+    // oxlint-disable-next-line typescript/unbound-method -- The mock calls the original with the server as its receiver.
+    const upgrade = WebSocketServer.prototype.handleUpgrade;
+    t.mock.method(WebSocketServer.prototype, "handleUpgrade", function (
+      this: WebSocketServer, ...[incoming, socket, head, done]: Parameters<typeof upgrade>
+    ) {
+      upgrade.call(this, incoming, socket, head, (ws: WebSocket, request: typeof incoming) => {
+        done(ws, request);
+        accepted.resolve(ws);
+      });
+    }, { times: 1 });
+    const f = await fixture(t);
+    const client = new WebSocket(f.host.url.replace("http:", "ws:") + "/sync/socket");
+    t.after(() => { client.terminate(); });
+    await once(client, "open");
+    const ws = await accepted.promise;
+    ws.emit("error", new Error("Receive failed"));
+    const closed = once(client, "close");
+    ws.close();
+    await closed;
+
+    const writer = await f.connect();
+    writer.edit({ changes: { from: 0, insert: "Still connected" } });
+    await until(() => f.server.snapshot().data.body.value === "Still connected" && writer.pending() === 0, "the next writer to sync");
+  });
+
   it("sends one confirmed composition over WebSocket and undoes it without removing the peer edit", async (t) => {
     const f = await fixture(t), a = await f.connect({ undo: true }), b = await f.connect();
     assert.ok(a.history);

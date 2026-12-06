@@ -80,6 +80,7 @@ export async function startRichEditorServer(
     sockets.handleUpgrade(incoming, socket, head, (ws) => {
       const connection = handle.accept(ws, toFetchRequest(incoming));
       ws.on("message", (data) => { connection.message(Array.isArray(data) ? Buffer.concat(data) : data); });
+      ws.on("error", () => { connection.close(); });
       ws.on("close", () => { connection.close(); });
     });
   });
