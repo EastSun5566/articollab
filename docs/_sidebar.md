@@ -1,6 +1,7 @@
 - [Overview](README.md)
 - [Quick start](quick-start.md)
 - [Concepts](concepts.md)
+- [Concurrent edits](concurrency.md)
 - [Value, List, Text, Map and Counter](collections.md)
 - [Transactions and events](transactions.md)
 - [Server policy and wire data](server-wire.md)
