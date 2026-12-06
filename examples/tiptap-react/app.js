@@ -2,10 +2,12 @@
 import { createElement as h, useEffect, useState } from "react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { Image } from "@tiptap/extension-image";
+import { TaskItem, TaskList } from "@tiptap/extension-list";
 import { StarterKit } from "@tiptap/starter-kit";
 import { useCollection, usePeers, useSyncStatus, useUndoState } from "@articollab/react";
 import {
   ArticollabText, highlightsAt, isComposing, resolveSelection, selectionCursors, setHighlights, setRemoteSelections, starterKitMapping,
+  taskListMapping,
 } from "@articollab/tiptap";
 import { MAX_COMMENT, MAX_QUOTE } from "./schema.js";
 import { selectionOf } from "../shared/presence.js";
@@ -25,9 +27,12 @@ import { describeSync } from "../shared/sync-ui.js";
  *   readonly network: { readonly offline: boolean, set(offline: boolean): void } }} Writer
  */
 
-/** The Text takes headings 1 to 3 and indents up to 8: others come back within them. Inline images and horizontal rules are its embeds. */
+/**
+ * The Text takes headings 1 to 3 and indents up to 8: others come back within them. Task lists are its list "task" lines,
+ * checked or not. Inline images and horizontal rules are its embeds.
+ */
 const mapping = { ...starterKitMapping, heading: { node: "heading", levels: [1, 2, 3] },
-  ...(starterKitMapping.lists === undefined ? {} : { lists: { ...starterKitMapping.lists, maxIndent: 8 } }),
+  ...(starterKitMapping.lists === undefined ? {} : { lists: { ...starterKitMapping.lists, maxIndent: 8, task: taskListMapping } }),
   embeds: { image: { node: "image" }, rule: { node: "horizontalRule" } } };
 const LANGUAGES = ["js", "ts", "py", "sh"];
 
@@ -44,6 +49,7 @@ const TOOLS = [
   ["heading3", "H3", "Heading 3 (Ctrl+Alt+3)", (chain) => chain.toggleHeading({ level: 3 }), (editor) => editor.isActive("heading", { level: 3 })],
   ["bullets", "• List", "Bullet list (Ctrl+Shift+8)", (chain) => chain.toggleBulletList(), (editor) => editor.isActive("bulletList")],
   ["numbers", "1. List", "Numbered list (Ctrl+Shift+7)", (chain) => chain.toggleOrderedList(), (editor) => editor.isActive("orderedList")],
+  ["tasks", "☐ Tasks", "Task list (Ctrl+Shift+9)", (chain) => chain.toggleTaskList(), (editor) => editor.isActive("taskList")],
   ["quote", "Quote", "Quote (Ctrl+Shift+B)", (chain) => chain.toggleBlockquote(), (editor) => editor.isActive("blockquote")],
   ["codeBlock", "{ }", "Code block (Ctrl+Alt+C)", (chain) => chain.toggleCodeBlock(), (editor) => editor.isActive("codeBlock")],
   ["rule", "Rule", "Horizontal rule (type ---)", (chain) => chain.setHorizontalRule(), (editor) => editor.isActive("horizontalRule")],
@@ -81,6 +87,8 @@ function WriterPane({ writer, names }) {
       StarterKit.configure({ undoRedo: false, trailingNode: false, heading: { levels: [1, 2, 3] }, link: { openOnClick: false } }),
       // An embed is one element of a line, so images are inline.
       Image.configure({ inline: true }),
+      // A task item holds a paragraph, then nested lists, like a list item.
+      TaskList, TaskItem.configure({ nested: true }),
       ArticollabText.configure({
         document: sync.doc, path: "body", history, mapping, canEdit: () => canEdit(sync),
         onError(error) { report("Stopped: " + (error instanceof Error ? error.message : String(error)) + ". Reload to continue."); },

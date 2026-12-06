@@ -34,7 +34,7 @@ const href = { "~standard": { version: 1, vendor: "example", validate: (value) =
 /**
  * One shared rich text. Marks match ProseMirror's: bold, italic and code continue when you type at
  * their end, links do not. Each paragraph, a run of text between "\n"s, can be a heading, a list item
- * (nested by `indent`), part of a quote or a line of a code block. An image is one element of the text,
+ * (nested by `indent`, and `checked` in a task list), part of a quote or a line of a code block. An image is one element of the text,
  * and a horizontal rule one element on a line of its own.
  */
 export const Note = defineDocument({
@@ -42,8 +42,9 @@ export const Note = defineDocument({
     marks: { bold: { expand: "after" }, italic: { expand: "after" }, code: { expand: "after" }, link: { expand: "none", payload: href } },
     blocks: {
       heading: { payload: oneOf([1, 2, 3]) },
-      list: { payload: oneOf(["bullet", "ordered"]) },
+      list: { payload: oneOf(["bullet", "ordered", "task"]) },
       indent: { payload: oneOf([1, 2, 3, 4, 5, 6, 7, 8]) },
+      checked: { payload: oneOf([true]) },
       quote: { payload: oneOf([true]) },
       code: { payload: oneOf([true]) },
     },
@@ -56,9 +57,22 @@ export const Note = defineDocument({
 /** @typedef {NonNullable<(typeof Note.definition.body)["blocks"]>} NoteBlocks */
 /** @typedef {import("@articollab/core").DocumentOperation<typeof Note.definition>} NoteOperation */
 
-/** The editor's schema: ProseMirror's basic nodes and marks, with inline images and horizontal rules, plus lists. */
+/**
+ * The editor's schema: ProseMirror's basic nodes and marks, with inline images and horizontal rules,
+ * plus lists and task lists. A task item holds a paragraph, then nested lists, like a list item.
+ */
 export const editorSchema = new Schema({
-  nodes: addListNodes(basic.spec.nodes, "paragraph block*", "block"),
+  nodes: addListNodes(basic.spec.nodes, "paragraph block*", "block").append({
+    task_list: {
+      content: "task_item+", group: "block",
+      parseDOM: [{ tag: "ul[data-type=tasks]" }], toDOM: () => ["ul", { "data-type": "tasks" }, 0],
+    },
+    task_item: {
+      attrs: { checked: { default: false, validate: "boolean" } }, content: "paragraph block*", defining: true,
+      parseDOM: [{ tag: "li[data-checked]", getAttrs: (dom) => ({ checked: dom.getAttribute("data-checked") === "true" }) }],
+      toDOM: (node) => ["li", { "data-checked": String(node.attrs.checked) }, 0],
+    },
+  }),
   marks: basic.spec.marks,
 });
 

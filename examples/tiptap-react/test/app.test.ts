@@ -159,6 +159,30 @@ describe("Tiptap React example", { timeout: 30_000 }, () => {
     assert.deepEqual(body.embedAt(6), { rule: {} });
   });
 
+  it("shares a task list, and checks a task with its box in either writer", async (t) => {
+    const { mounted, editor, button, pane } = await page(t);
+    const a = () => editor("Writer A");
+    await until(() => pane("Writer A").querySelector(".badge")?.textContent === "Live" &&
+      pane("Writer B").querySelector(".badge")?.textContent === "Live", "both writers to connect");
+    act(() => { a().commands.insertContent("buy milk"); });
+    act(() => { button("Writer A", "☐ Tasks").click(); });
+    act(() => { a().commands.splitListItem("taskItem"); });
+    act(() => { a().commands.insertContent("post letter"); });
+    act(() => { a().commands.sinkListItem("taskItem"); });
+    const boxes = (label: string) => [...pane(label).querySelectorAll<HTMLInputElement>('.rich-text input[type="checkbox"]')];
+    const body = (index: number) => mounted.writers[index]!.sync.doc.state.body;
+    const lines = (index: number) => body(index).blocks().map(({ attributes }) => attributes);
+    await until(() => boxes("Writer B").length === 2, "B to see two tasks");
+    act(() => { boxes("Writer B")[1]!.click(); });
+    await until(() => boxes("Writer A")[1]?.checked === true, "A to see the check");
+    assert.equal(boxes("Writer A")[0]!.checked, false);
+    assert.deepEqual(lines(0), [{ list: "task" }, { checked: true, indent: 1, list: "task" }]);
+    act(() => { boxes("Writer A")[1]!.click(); });
+    await until(() => boxes("Writer B")[1]?.checked === false, "B to see the uncheck");
+    assert.deepEqual(lines(1), [{ list: "task" }, { indent: 1, list: "task" }]);
+    assert.equal(body(1).toString(), "buy milk\npost letter");
+  });
+
   it("shares inline images, describes one with a new value of its element, and empties an unsafe one", async (t) => {
     const { mounted, editor, button, html, pane } = await page(t);
     const a = () => editor("Writer A"), b = () => editor("Writer B");

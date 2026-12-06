@@ -58,7 +58,8 @@ function isComment(value) {
 
 /**
  * One shared rich text with the marks and paragraph attributes of Tiptap's StarterKit: a code
- * block's language is the value of `code`, and lists nest with `indent`. An inline image is one
+ * block's language is the value of `code`, lists nest with `indent`, and a task list's items are
+ * `checked` while their box is. An inline image is one
  * element of the text, and a horizontal rule one element on a line of its own.
  */
 export const Note = defineDocument({
@@ -70,9 +71,11 @@ export const Note = defineDocument({
     },
     blocks: {
       heading: { payload: check(/** @returns {value is 1 | 2 | 3} */ (value) => value === 1 || value === 2 || value === 3, "Expected a level from 1 to 3") },
-      list: { payload: check(/** @returns {value is "bullet" | "ordered"} */ (value) => value === "bullet" || value === "ordered", "Expected bullet or ordered") },
+      list: { payload: check(/** @returns {value is "bullet" | "ordered" | "task"} */ (value) => value === "bullet" || value === "ordered" || value === "task",
+        "Expected bullet, ordered or task") },
       indent: { payload: check(/** @returns {value is number} */ (value) => Number.isInteger(value) && Number(value) >= 1 && Number(value) <= 8, "Expected 1 to 8") },
       quote: { payload: check(/** @returns {value is true} */ (value) => value === true, "Expected true") },
+      checked: { payload: check(/** @returns {value is true} */ (value) => value === true, "Expected true") },
       code: { payload: check(/** @returns {value is true | string} */ (value) => value === true || (typeof value === "string" && /^[a-z]{1,20}$/.test(value)),
         "Expected true or a language name") },
     },

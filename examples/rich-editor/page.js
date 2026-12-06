@@ -60,6 +60,7 @@ const TOOLS = /** @type {const} */ ([
   ["image", "Image", "Insert an image, or describe the selected one"], ["rule", "Rule", "Horizontal rule"],
   ["heading1", "H1", "Heading 1 (Ctrl+Alt+1)"], ["heading2", "H2", "Heading 2 (Ctrl+Alt+2)"], ["heading3", "H3", "Heading 3 (Ctrl+Alt+3)"],
   ["bullets", "• List", "Bullet list (Ctrl+Shift+8)"], ["numbers", "1. List", "Numbered list (Ctrl+Shift+7)"],
+  ["tasks", "☐ Tasks", "Task list (Ctrl+Shift+9)"],
   ["quote", "Quote", "Quote"], ["codeBlock", "{ }", "Code block"], ["undo", "Undo", "Undo (Ctrl+Z)"], ["redo", "Redo", "Redo (Ctrl+Shift+Z)"],
 ]);
 
