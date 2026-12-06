@@ -1,7 +1,4 @@
-import {
-  type ServerCommit,
-  type JsonValue,
-} from "@articollab/core";
+import type { ServerCommit, JsonValue } from "@articollab/core";
 import { isJsonObject } from "@articollab/core/adapter";
 import type { SyncAction } from "./http-handler.ts";
 
