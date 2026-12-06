@@ -83,4 +83,6 @@ npm install
 npm run dev
 ```
 
+For changes that wait for someone else's approval, such as replacing text or moving a card, see the [review app](https://github.com/EastSun5566/articollab/tree/main/templates/review-react#readme). It builds on the starter.
+
 [Previous: Overview](README.md) · [Next: Concepts](concepts.md)

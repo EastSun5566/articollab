@@ -99,6 +99,14 @@ jobs:
           npm test
           npm run build
 
+      - name: Check, test and build the review app
+        working-directory: templates/review-react
+        run: |
+          npm ci
+          npm run check
+          npm test
+          npm run build
+
       - name: Check documentation
         run: pnpm docs:check
 

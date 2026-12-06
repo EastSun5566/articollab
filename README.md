@@ -6,6 +6,7 @@ People see their edits immediately. The server decides which changes become part
 
 - [Documentation](https://eastsun5566.github.io/articollab/)
 - [Tiptap and React starter](templates/tiptap-react/README.md)
+- [Review app](templates/review-react/README.md): changes that wait for approval
 - [Examples](examples/README.md)
 - [Contributing](CONTRIBUTING.md)
 
