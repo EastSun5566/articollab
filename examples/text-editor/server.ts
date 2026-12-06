@@ -44,7 +44,7 @@ export async function startTextEditorServer(
     allowRejections: true, presence: { schema: selectionSchema, ttl: presenceTtl },
   });
   const sync = toNodeListener(handle);
-  const sockets = new WebSocketServer({ noServer: true });
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
 
   const http = createHttpServer((request, response) => {
     const path = (request.url ?? "/").split("?", 1)[0]!;
@@ -60,6 +60,7 @@ export async function startTextEditorServer(
       // The upgrade request is what authorize() would see for every message.
       const connection = handle.accept(ws, toFetchRequest(incoming));
       ws.on("message", (data) => { connection.message(Array.isArray(data) ? Buffer.concat(data) : data); });
+      ws.on("error", () => { connection.close(); });
       ws.on("close", () => { connection.close(); });
     });
   });

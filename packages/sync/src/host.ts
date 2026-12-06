@@ -4,10 +4,11 @@ import {
 import { integerOption } from "@articollab/core/adapter";
 
 import { FORWARDED_HEADER } from "./forward.ts";
+import { DEFAULT_MAX_BODY_SIZE } from "./http-body.ts";
 import { restoreServer } from "./restore.ts";
 import { CheckpointLockedError } from "./store.ts";
 import { createSyncHandler, handlerInternals, type SyncAction, type SyncHandler, type SyncHandlerOptions } from "./http-handler.ts";
-import type { SyncConnection, SyncSocket } from "./socket-handler.ts";
+import { DEFAULT_MAX_SOCKETS, type SyncConnection, type SyncSocket } from "./socket-handler.ts";
 
 /** A document a host serves: its server and the persistence that saves it, as `openServer()` returns. */
 export interface HostedDocument<S extends SchemaShape> {
@@ -58,9 +59,10 @@ export interface SyncHostOptions<S extends SchemaShape>
   /**
    * Answers a request for a document another host holds, at `holder`, its store's address: pass
    * `forwardRequest` to send the request on to it. Without it, such a request is answered with 421
-   * and `{ error, holder }`. A request another host already forwarded is never forwarded again.
+   * and `{ error, holder }`. The host passes its `maxBodySize` as the third argument.
+   * A request another host already forwarded is never forwarded again.
    */
-  readonly forward?: (request: Request, holder: string) => Promise<Response>;
+  readonly forward?: (request: Request, holder: string, maxBodySize?: number) => Promise<Response>;
 }
 
 /** A Fetch API handler and WebSocket acceptor for many documents, each opened when first used. */
@@ -68,8 +70,9 @@ export interface SyncHost<S extends SchemaShape> {
   (request: Request): Promise<Response>;
   /**
    * Serves one WebSocket for the document its upgrade request names. Messages that arrive while the
-   * document opens wait for it. Pass each message to the connection's `message()`, and call `close()`
-   * when the socket closes.
+   * document opens share a host-wide 4 MiB buffer. `maxSockets` also limits how many sockets can
+   * wait across the host. Pass each message to the connection's `message()`, and call `close()` when
+   * the socket closes.
    */
   accept(socket: SyncSocket, request: Request): SyncConnection;
   /**
@@ -100,7 +103,9 @@ export interface SyncHost<S extends SchemaShape> {
 
 const DOCUMENT_ID = /^[A-Za-z0-9._~-]{1,200}$/;
 const MAX_WAITING_MESSAGES = 64;
+const MAX_WAITING_BYTES = 4 * 1024 * 1024;
 const HOST_CLOSING = "The host is closing";
+const encoder = new TextEncoder();
 
 /** The path segment before the route: `<id>` in `/sync/<id>/batches`. */
 function defaultDocumentId(request: Request): string | undefined {
@@ -161,10 +166,14 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
   if (typeof open !== "function") throw new TypeError("open must be a function");
   const idleTimeout = integerOption(idleOption, "idleTimeout", 0);
   const maxDocuments = integerOption(maxOption, "maxDocuments", 1);
+  const maxBodySize = handlerOptions.maxBodySize ?? DEFAULT_MAX_BODY_SIZE;
+  const maxSockets = handlerOptions.maxSockets ?? DEFAULT_MAX_SOCKETS;
   // Check the handler's own options now rather than at the first request.
   void createSyncHandler(schema, createServer(schema), handlerOptions).close();
 
   const entries = new Map<string, Entry<S>>();
+  const openingSockets = new Set<(code: number, reason: string) => void>();
+  let openingBytes = 0;
   let closing: Promise<void> | undefined;
   const report = (error: unknown, id: string) => { try { onError?.(error, id); } catch { /* Reporting must not break serving. */ } };
 
@@ -323,7 +332,7 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
         status: 421, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Retry-After": "1" },
       });
     }
-    try { return await forward(request, holder); }
+    try { return await forward(request, holder, maxBodySize); }
     catch { return reply(502, "The host that holds the document could not be reached", { "Retry-After": "1" }); }
   }
 
@@ -336,18 +345,25 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
     accept(socket: SyncSocket, request: Request): SyncConnection {
       let target: SyncConnection | undefined;
       let ended = false;
-      const waiting: (string | ArrayBuffer | ArrayBufferView)[] = [];
-      const shut = (code: number, reason: string) => {
-        ended = true;
+      const waiting: (string | Uint8Array)[] = [];
+      let waitingBytes = 0;
+      const releaseWaiting = (): void => {
+        openingBytes -= waitingBytes;
+        waitingBytes = 0;
         waiting.length = 0;
+      };
+      const shut = (code: number, reason: string) => {
+        if (ended) return;
+        ended = true;
+        releaseWaiting();
         try { socket.close(code, reason); } catch { /* Already closing. */ }
       };
-      void (async () => {
-        if (closing !== undefined) { shut(1001, HOST_CLOSING); return; }
-        const id = documentId(request);
-        if (id === undefined) { shut(1008, "Unknown document"); return; }
+      const admit = async () => {
         try {
+          const id = documentId(request);
+          if (id === undefined) { shut(1008, "Unknown document"); return; }
           if (authorizeDocument !== undefined && !(await authorizeDocument(request, id))) { shut(1008, "Forbidden"); return; }
+          if (ended) return;
           const held = await hold(id);
           if (held === "closing") { shut(1001, HOST_CLOSING); return; }
           if (held === "unknown") { shut(1008, "Unknown document"); return; }
@@ -355,9 +371,15 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
           try {
             if (ended) return;
             if (closing !== undefined) { shut(1001, HOST_CLOSING); return; }
+            const messages = waiting.splice(0);
+            releaseWaiting();
+            openingSockets.delete(shut);
             // The handler counts the socket from here, so the document stays open while it is.
             target = held.loaded.handler.accept(socket, request);
-            for (const message of waiting.splice(0)) target.message(message);
+            for (const message of messages) {
+              if (ended) break;
+              target.message(message);
+            }
           } finally { held.release(); }
         } catch (error) {
           if (closing !== undefined) { shut(1001, HOST_CLOSING); return; }
@@ -365,18 +387,36 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
           // A close reason is at most 123 bytes.
           if (holder !== undefined) shut(1013, `Held by ${holder}`.slice(0, 120));
           else shut(1011, "The document could not be opened");
+        } finally {
+          // A disconnect drops the messages, but an unfinished authorization or open still counts.
+          openingSockets.delete(shut);
         }
-      })();
+      };
+      if (closing !== undefined) shut(1001, HOST_CLOSING);
+      else if (openingSockets.size >= maxSockets) shut(1013, "Too many sockets waiting to open");
+      else { openingSockets.add(shut); void admit(); }
       return {
         message(data) {
           if (target !== undefined) { target.message(data); return; }
           if (ended) return;
           if (waiting.length >= MAX_WAITING_MESSAGES) { shut(1013, "Too many messages while opening"); return; }
-          waiting.push(data);
+          const remaining = MAX_WAITING_BYTES - openingBytes;
+          let size = typeof data === "string" ? data.length : data.byteLength;
+          // UTF-16 length is a lower bound. Avoid allocating an encoded copy when it cannot fit.
+          if (typeof data === "string" && size <= Math.min(maxBodySize, remaining)) size = encoder.encode(data).byteLength;
+          if (size > maxBodySize) { shut(1009, "Message too large"); return; }
+          if (size > remaining) { shut(1013, "Too much data waiting to open"); return; }
+          // Retain only the message bytes, never the larger backing buffer of a view.
+          const message = typeof data === "string" ? data : ArrayBuffer.isView(data)
+            ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice()
+            : new Uint8Array(data).slice();
+          waiting.push(message);
+          openingBytes += size;
+          waitingBytes += size;
         },
         close() {
           ended = true;
-          waiting.length = 0;
+          releaseWaiting();
           target?.close();
         },
       };
@@ -413,6 +453,7 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
       const shutdown = Promise.withResolvers<void>();
       // A socket's close callback can call back into the host during unload.
       closing = shutdown.promise;
+      for (const shut of [...openingSockets]) shut(1001, HOST_CLOSING);
       void Promise.all([...entries.values()].map(unload)).then(() => shutdown.resolve(), shutdown.reject);
       return closing;
     },

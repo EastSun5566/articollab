@@ -959,8 +959,8 @@ const typedHost: SyncHost<Shape> = createSyncHost(Board, {
 type HostDocument = Expect<Equal<Parameters<SyncHostOptions<Shape>["open"]> extends [string] ? Awaited<ReturnType<SyncHostOptions<Shape>["open"]>> : never, HostedDocument<Shape> | undefined>>;
 const hostedItems: Promise<readonly string[]> = typedHost.use("known", (hosted) => hosted.snapshot().data.items.values);
 type HolderOf = Expect<Equal<ReturnType<SyncHost<Shape>["holderOf"]>, Promise<string | undefined>>>;
-type Forward = Expect<Equal<NonNullable<SyncHostOptions<Shape>["forward"]>, (request: Request, holder: string) => Promise<Response>>>;
-type ForwardRequest = Expect<Equal<typeof forwardRequest, (request: Request, holder: string) => Promise<Response>>>;
+type Forward = Expect<Equal<NonNullable<SyncHostOptions<Shape>["forward"]>, (request: Request, holder: string, maxBodySize?: number) => Promise<Response>>>;
+type ForwardRequest = Expect<Equal<typeof forwardRequest, (request: Request, holder: string, maxBodySize?: number) => Promise<Response>>>;
 type Holder = Expect<Equal<CheckpointLockedError["holder"], string | undefined>>;
 type HostRestore = Expect<Equal<Awaited<ReturnType<SyncHost<Shape>["restore"]>>, { readonly commit: ServerCommit<DocumentOperation<Shape>> } | undefined>>;
 // @ts-expect-error A host takes no saveCheckpoint: each document saves through its own store.

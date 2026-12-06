@@ -88,10 +88,10 @@ export async function startSeveralServers(options: { leaseTtl?: number } = {}) {
     const url = new URL(request.url);
     const headers = new Headers(request.headers);
     for (const name of HOP_BY_HOP) headers.delete(name);
-    const body = request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer();
+    const body = request.body;
     try {
       const response = await fetch(new URL(url.pathname + url.search, target.address), {
-        method: request.method, headers, signal: request.signal, ...(body === undefined ? {} : { body }),
+        method: request.method, headers, signal: request.signal, ...(body === null ? {} : { body, duplex: "half" }),
       });
       const passed = new Headers(response.headers);
       for (const name of HOP_BY_HOP) passed.delete(name);

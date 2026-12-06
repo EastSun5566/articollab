@@ -266,6 +266,62 @@ describe("createSyncHost", () => {
     assert.equal(await ask("b"), reply);
   });
 
+  it("bounds waiting sockets across documents until their admissions finish", async (t) => {
+    const authorized = Promise.withResolvers<boolean>();
+    const asked: string[] = [];
+    const { host, stores } = setup(t, {
+      maxSockets: 1,
+      authorizeDocument(_request, id) { asked.push(id); return authorized.promise; },
+    });
+    const reply = Promise.withResolvers<string>();
+    const codes: (number | undefined)[] = [];
+    const socket = { send: reply.resolve, close(code?: number) { codes.push(code); } };
+    const first = host.accept(socket, new Request(base + "a/socket"));
+    host.accept(socket, new Request(base + "b/socket"));
+    assert.deepEqual(codes, [1013]);
+    assert.deepEqual(asked, ["a"]);
+    first.close();
+    host.accept(socket, new Request(base + "b/socket"));
+    assert.deepEqual(codes, [1013, 1013], "a disconnect does not create a second pending authorization");
+    authorized.resolve(true);
+    await authorized.promise;
+    const admitted = host.accept(socket, new Request(base + "b/socket"));
+    admitted.message(JSON.stringify({ id: 1, type: "commits", since: 0 }));
+    assert.equal(await reply.promise, JSON.stringify({ id: 1, status: 200, body: [] }));
+    assert.deepEqual(stores.opened, ["b"], "an already disconnected socket does not open its document");
+  });
+
+  it("enforces message bytes and a shared 4 MiB budget before the handler takes a socket", async (t) => {
+    const authorized = Promise.withResolvers<boolean>();
+    const mib = 1024 * 1024;
+    const { host } = setup(t, { maxBodySize: mib, authorizeDocument: () => authorized.promise });
+    const codes: (number | undefined)[] = [];
+    const socket = { send() {}, close(code?: number) { codes.push(code); } };
+    const accept = (id: string) => host.accept(socket, new Request(base + id + "/socket"));
+    const open = accept("a");
+    const emoji = "😀".repeat(mib / 4);
+    open.message(emoji);
+    assert.deepEqual(codes, []);
+    accept("b").message(emoji + "!");
+    assert.deepEqual(codes, [1009], "UTF-8 byte length, not JS string length");
+    accept("b").message(new Uint8Array(mib + 1));
+    assert.deepEqual(codes, [1009, 1009]);
+
+    const other = accept("c");
+    for (let index = 0; index < 3; index++) other.message(new Uint8Array(mib));
+    assert.deepEqual(codes, [1009, 1009]);
+    other.message(new Uint8Array([0]));
+    assert.deepEqual(codes, [1009, 1009, 1013]);
+
+    const replacement = accept("d");
+    for (let index = 0; index < 3; index++) replacement.message(new Uint8Array(mib));
+    assert.deepEqual(codes, [1009, 1009, 1013], "refusal released the buffered bytes");
+    open.close();
+    await host.close();
+    assert.deepEqual(codes, [1009, 1009, 1013, 1001], "shutdown closes still-waiting sockets");
+    authorized.resolve(true);
+  });
+
   it("runs use() in the document's queue, then saves and pushes; and close() unloads everything", async (t) => {
     const { host, stores, get } = setup(t, { known: ["doc"] });
     const stream = await get("doc/events?since=0");

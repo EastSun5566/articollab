@@ -61,7 +61,7 @@ export async function start({ port = 5173, data = join(root, "data"), dev = fals
     app.listener(request, response);
   });
 
-  const sockets = new WebSocketServer({ noServer: true });
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   http.on("upgrade", (incoming, socket, head) => {
     if (!/^\/sync\/[^/]+\/socket(\?|$)/.test(incoming.url ?? "")) {
       if (!dev) socket.destroy(); // In development, Vite's hot reload takes its own upgrades.
@@ -71,6 +71,7 @@ export async function start({ port = 5173, data = join(root, "data"), dev = fals
       // With the upgrade request's headers, so authorize sees the session cookie for every message.
       const connection = host.accept(ws, toFetchRequest(incoming));
       ws.on("message", (message) => { connection.message(Array.isArray(message) ? Buffer.concat(message) : message); });
+      ws.on("error", () => { connection.close(); });
       ws.on("close", () => { connection.close(); });
     });
   });

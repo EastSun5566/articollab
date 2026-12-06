@@ -204,6 +204,7 @@ http.on("upgrade", async (incoming, socket, head) => {
 ```
 
 - **What is forwarded.** When `open` fails because another host holds the document, the store's `CheckpointLockedError` names that host as `holder`. The host forwards the request there with every header, event streams included, and the holder authorizes it again. Let that error out of your `open`.
+- **Body limit.** `forwardRequest` checks the front host's `maxBodySize` before sending the request. An oversized body gets 413. If you supply a custom forwarding function, it receives the limit as its third argument.
 - **Without `forward`.** The host answers 421 with `{ error, holder }`, for your own proxy to act on.
 - **Use an internal address.** Make `address` one that other hosts can reach, not a public one. Clients can read it too, in a 421 answer or the close reason of a socket the host refuses, so forward requests and upgrades when it should stay private.
 - **No forwarding loops.** A request another host forwarded is never forwarded again: it gets 503.
