@@ -1,6 +1,6 @@
 import { equalsId, type ElementId } from "articulated";
 import { historyWriter } from "./history-access.ts";
-import { canonicalJson, jsonEquals } from "./json.ts";
+import { canonicalJson, isJsonObject, jsonEquals } from "./json.ts";
 import { RuntimeList, type ListState } from "./list.ts";
 import { RuntimeMap, type MapState } from "./map.ts";
 import { RuntimeCounter, RuntimeCounterMap, type CounterMapState } from "./counter.ts";
@@ -58,6 +58,8 @@ interface PathStep {
   after: CollectionState;
   /** Map keys, List element IDs or Text ID ranges, as the operations named them. */
   readonly keys: Set<string>;
+  /** Map keys only updated, not set or deleted, and the fields the updates named. */
+  readonly fields: Map<string, Set<string>>;
   readonly ids: Readonly<ElementId>[];
   readonly ranges: TextIdRange[];
   /** Text marks the step set, by their gaps and key. */
@@ -87,6 +89,25 @@ function* idsIn(ranges: readonly TextIdRange[]): IterableIterator<Readonly<Eleme
       yield { bunchId: range.start.bunchId, counter: range.start.counter + offset };
     }
   }
+}
+
+/**
+ * The fields to write to revert an update: each field the step changed, back to its old value or
+ * `undefined` for absent, where nothing has changed it since. Undefined when there are none.
+ */
+function fieldReverts(
+  was: JsonValue | undefined, is: JsonValue | undefined, now: JsonValue | undefined, names: ReadonlySet<string>
+): Record<string, JsonValue | undefined> | undefined {
+  if (!isJsonObject(was) || !isJsonObject(is) || !isJsonObject(now)) return undefined;
+  const field = (value: Record<string, unknown>, name: string) =>
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A JSON object's fields are JSON values.
+    (Object.hasOwn(value, name) ? value[name] : undefined) as JsonValue | undefined;
+  const revert: [string, JsonValue | undefined][] = [];
+  for (const name of names) {
+    const before = field(was, name), after = field(is, name);
+    if (!sameEntry(before, after) && sameEntry(field(now, name), after)) revert.push([name, before]);
+  }
+  return revert.length === 0 ? undefined : Object.fromEntries(revert);
 }
 
 /** Absent and present-but-equal compare as JSON; `undefined` stands for an absent Map key. */
@@ -215,11 +236,17 @@ export function createUndoManager<S extends SchemaShape>(
       let entry = entries.get(operation.path);
       if (entry === undefined) {
         entry = { before: step.before.get(operation.path)!, after: step.after.get(operation.path)!,
-          keys: new Set(), ids: [], ranges: [], marks: [], blocks: [], embeds: [], deltas: new Map() };
+          keys: new Set(), fields: new Map(), ids: [], ranges: [], marks: [], blocks: [], embeds: [], deltas: new Map() };
         entries.set(operation.path, entry);
       }
       switch (operation.type) {
         case "map/set": case "map/delete": entry.keys.add(operation.key); break;
+        case "map/update": {
+          const fields = entry.fields.get(operation.key) ?? new Set<string>();
+          for (const field of [...Object.keys(operation.fields), ...operation.remove ?? []]) fields.add(field);
+          entry.fields.set(operation.key, fields);
+          break;
+        }
         case "list/insert": case "list/delete": case "list/set": case "list/move": entry.ids.push(operation.id); break;
         // oxlint-disable-next-line typescript/no-misused-spread -- Text elements are Unicode code points.
         case "text/insert": entry.ranges.push({ start: operation.id, count: [...operation.value].length }); break;
@@ -254,6 +281,11 @@ export function createUndoManager<S extends SchemaShape>(
       if (existing === undefined) { into.paths.set(path, entry); continue; }
       existing.after = entry.after;
       for (const key of entry.keys) existing.keys.add(key);
+      for (const [key, fields] of entry.fields) {
+        const all = existing.fields.get(key) ?? new Set<string>();
+        for (const field of fields) all.add(field);
+        existing.fields.set(key, all);
+      }
       existing.ids.push(...entry.ids);
       existing.ranges.push(...entry.ranges);
       existing.marks.push(...entry.marks);
@@ -307,6 +339,15 @@ export function createUndoManager<S extends SchemaShape>(
           const was = before.get(key), is = after.get(key);
           if (sameEntry(was, is) || !sameEntry(collection.get(key), is)) continue;
           writes.push(was === undefined ? () => { collection.delete(key); } : () => { collection.set(key, was); });
+        }
+        for (const [key, names] of entry.fields) {
+          // A key the step also set or deleted is reverted whole, above.
+          if (entry.keys.has(key)) continue;
+          const revert = fieldReverts(before.get(key), after.get(key), collection.get(key), names);
+          if (revert === undefined) continue;
+          // Reverting some fields can leave a value its schema refuses, given other writers' changes.
+          if (!collection.accepts(key, revert)) continue;
+          writes.push(() => { collection.update(key, revert); });
         }
       } else {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Value paths keep their JSON value as state.

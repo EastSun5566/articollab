@@ -1,7 +1,7 @@
 import type { JsonValue } from "./schema.ts";
 import { HamtMap } from "./vendor/hamt.ts";
 import { isJsonObject, jsonEquals, validateJsonValue } from "./json.ts";
-import { checkPayload, type PayloadSchema } from "./payload.ts";
+import { checkPayload, PayloadValidationError, type PayloadSchema } from "./payload.ts";
 import { CollectionObservers, type ObserverTargets } from "./observe.ts";
 
 export interface MapSetOperation<
@@ -384,6 +384,19 @@ export class RuntimeMap<T extends JsonValue> implements MapCollection<T> {
     this.current = this.current.update(operation)!;
     this.mutate(operation);
     return true;
+  }
+
+  /** Internal, for undo: whether `update(key, fields)` would apply here and pass the payload schema. */
+  accepts(key: string, fields: Readonly<Record<string, JsonValue | undefined>>): boolean {
+    const merged = updatedValue(this.current.get(key), updateOperation(this.path, key, fields, undefined));
+    if (merged === undefined) return false;
+    try {
+      checkPayload(this.payload, merged, [this.path, key]);
+      return true;
+    } catch (error) {
+      if (error instanceof PayloadValidationError) return false;
+      throw error;
+    }
   }
 
   delete(key: string): boolean {

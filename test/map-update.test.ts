@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  createClient, createServer, decodeClientBatch, decodeClientCheckpoint, defineDocument, list, map, PayloadValidationError,
+  createClient, createServer, createUndoManager, decodeClientBatch, decodeClientCheckpoint, defineDocument, list, map,
+  PayloadValidationError,
   WireDecodeError,
   type ClientBatch, type DocumentOperation, type JsonValue, type PayloadSchema, type ServerLogEntry,
 } from "@articollab/core";
@@ -224,5 +225,59 @@ describe("expect", () => {
     b.send();
     assert.deepEqual(a.send().commit.operations, []);
     assert.deepEqual(read().order.toArray(), []);
+  });
+});
+
+describe("undoing an update", () => {
+  /** A and B start from the seeded card; every commit reaches both. */
+  function pair() {
+    const { writer, read } = setup();
+    const a = writer(), b = writer();
+    const history = createUndoManager(a.doc, { captureTimeout: 0 });
+    const sync = (from: { send: () => { commit: Parameters<typeof a.doc.receive>[0] }; outbox: Batch[] }) => {
+      while (from.outbox.length > 0) {
+        const { commit } = from.send();
+        a.doc.receive(commit);
+        b.doc.receive(commit);
+      }
+    };
+    return { a, b, history, sync, read };
+  }
+
+  it("reverts only the fields it changed, keeping another writer's change to another field", () => {
+    const { a, b, history, sync, read } = pair();
+    a.doc.state.cards.update("c1", { title: "Renamed", note: "new" });
+    sync(a);
+    b.doc.state.cards.update("c1", { column: "doing" });
+    sync(b);
+    assert.equal(history.undo(), true);
+    sync(a);
+    assert.deepEqual(read().cards.get("c1"), card("Write docs", { column: "doing" }));
+    assert.deepEqual(a.doc.state.cards.get("c1"), read().cards.get("c1"));
+    assert.equal(history.redo(), true);
+    sync(a);
+    assert.deepEqual(read().cards.get("c1"), card("Renamed", { column: "doing", note: "new" }));
+  });
+
+  it("leaves a field that someone else changed since", () => {
+    const { a, b, history, sync, read } = pair();
+    a.doc.state.cards.update("c1", { title: "Renamed", note: "new" });
+    sync(a);
+    b.doc.state.cards.update("c1", { title: "Theirs" });
+    sync(b);
+    assert.equal(history.undo(), true);
+    sync(a);
+    assert.deepEqual(read().cards.get("c1"), card("Theirs"));
+  });
+
+  it("skips a revert the payload schema would refuse", () => {
+    const { a, b, history, sync, read } = pair();
+    a.doc.state.cards.update("c1", { assignee: "ana" });
+    sync(a);
+    b.doc.state.cards.update("c1", { column: "done" });
+    sync(b);
+    // Removing the assignee now would leave a done card without one.
+    assert.equal(history.undo(), false);
+    assert.deepEqual(read().cards.get("c1"), card("Write docs", { column: "done", assignee: "ana" }));
   });
 });
