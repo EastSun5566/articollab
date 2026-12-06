@@ -41,7 +41,7 @@ The paper proposes two edits for words and sentences:
 Neither is a built-in operation. Build them with a [server policy](server-wire.md#accept-transform-or-reject): the writer marks its batch with an intent, a Map entry written in the same transaction, and the server's `resolve` reads the intent, rewrites or rejects the batch, and drops the intent so it is never stored.
 
 ```ts
-import { createClient, createServer, defineDocument, map, text, type ClientDocument, type CursorRange } from "@articollab/core";
+import { createServer, defineDocument, map, text, type ClientDocument, type CursorRange } from "@articollab/core";
 
 type Intent =
   | { kind: "deleteRange"; range: CursorRange }
@@ -82,7 +82,7 @@ editWord(doc, 4, 5, () => { doc.state.body.insert(8, "u"); });
 
 ```ts
 const server = createServer(Note, {
-  resolve({ batch, snapshot }) {
+  resolve({ batch, state }) {
     const tags = batch.operations.filter((operation) => operation.path === "intents");
     const rest = batch.operations.filter((operation) => operation.path !== "intents");
     if (tags.length === 0) return rest;
@@ -90,7 +90,7 @@ const server = createServer(Note, {
     if (tags.length > 1 || tag.type !== "map/set") return [];
 
     // The range as the server has it now.
-    const body = createClient(Note, { clientId: "resolver", snapshot, onBatch() {} }).state.body;
+    const body = state.body;
     const range = body.rangeIndex(tag.value.range);
     if (range === undefined) return [];
     const now = Array.from(body.toString()).slice(range.index, range.index + range.count);
@@ -112,6 +112,5 @@ A real policy also checks that a conditional edit only changes text inside its r
 - The resolver replaces every deletion in a tagged batch with the range deletion, so put each range deletion in a batch of its own, as `deleteRange` does: another deletion in the same batch would be dropped without a rejection.
 - A plain edit is never checked. Arriving after a conditional replacement, it lands next to the replacement.
 - Text added right after a word, such as "-ish" after "Friday", is outside the word's range, so a conditional edit of the word does not see it.
-- Reading the range builds a document from the snapshot for each batch, which costs time in proportion to the document's size.
 
 [Previous: Concepts](concepts.md) · [Next: Collections](collections.md)

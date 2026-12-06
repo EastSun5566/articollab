@@ -87,7 +87,9 @@ describe("comment rules", () => {
     assert.throws(() => { a.doc.state.threads.set("t9", { quote: "x" } as unknown as Thread); }, /Expected a thread/);
     // Another program could send it anyway: the policy checks the value too.
     const batch = { clientId: a.clientId, seq: 99, operations: [{ type: "map/set", path: "threads", key: "t9", value: { quote: "x" } }] };
+    const snapshot = server.snapshot();
+    const state = createClient(Note, { clientId: "reader", snapshot, onBatch() {} }).state;
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A forged batch, on purpose.
-    assert.deepEqual(notePolicy({ batch: batch as unknown as ClientBatch<NoteOperation>, snapshot: server.snapshot() }), []);
+    assert.deepEqual(notePolicy({ batch: batch as unknown as ClientBatch<NoteOperation>, snapshot, state }), []);
   });
 });

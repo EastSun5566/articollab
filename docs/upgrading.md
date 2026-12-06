@@ -11,6 +11,19 @@ New operation types are different: a runtime that does not know an operation rej
 
 Keep the original checkpoints until you no longer need to roll back. Once saved data contains a new operation, rolling back means restoring those backups, not just installing the old package.
 
+## Upgrading from 0.15 to 0.16
+
+### Calling a resolver yourself
+
+A resolver's context now has [`state`](server-wire.md#read-the-document-in-a-resolver) as well as `batch` and `snapshot`. The server passes it for you. If your own code or tests call a resolver directly, also pass the document before the batch as `state`, or TypeScript reports it missing:
+
+```ts
+const state = createClient(Schema, { clientId: "reader", snapshot, onBatch() {} }).state;
+resolve({ batch, snapshot, state });
+```
+
+Nothing else changes: the wire, snapshots, checkpoints and logs are the same.
+
 ## Upgrading from 0.14 to 0.15
 
 ### Upgrading file store locks

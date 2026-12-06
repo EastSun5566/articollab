@@ -4,7 +4,7 @@
 // entry written in the same batch, and the server's resolver reads the tag, rewrites or rejects the
 // batch, and drops the tag, so intents are never stored.
 import {
-  createClient, decodeCursorRange, defineDocument, map, text,
+  decodeCursorRange, defineDocument, map, text,
   type ClientDocument, type CursorRange, type DocumentOperation, type ServerResolver, type StandardSchemaV1,
 } from "@articollab/core";
 
@@ -58,7 +58,7 @@ export function editWord(doc: Doc, index: number, count: number, edit: (body: Do
 const slice = (value: string, index: number, count: number) => Array.from(value).slice(index, index + count).join("");
 
 /** The resolver: accepts untagged batches as they are, and rewrites or rejects tagged ones. */
-export const resolveIntents: ServerResolver<Shape> = ({ batch, snapshot }) => {
+export const resolveIntents: ServerResolver<Shape> = ({ batch, state }) => {
   const tags = batch.operations.filter((operation) => operation.path === "intents");
   const rest = batch.operations.filter((operation) => operation.path !== "intents");
   if (tags.length === 0) return rest;
@@ -67,7 +67,7 @@ export const resolveIntents: ServerResolver<Shape> = ({ batch, snapshot }) => {
   const intent = tag.value;
 
   // The range as the server has it now, with whatever was inserted into it meanwhile.
-  const body = createClient(Note, { clientId: "resolver", snapshot, onBatch() { throw new Error("The resolver does not edit"); } }).state.body;
+  const body = state.body;
   const range = body.rangeIndex(intent.range);
   if (range === undefined) return [];
 

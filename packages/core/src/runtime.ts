@@ -317,6 +317,11 @@ export interface CreateClientOptions<S extends SchemaShape> {
 export interface ServerResolveContext<S extends SchemaShape> {
   readonly batch: ClientBatch<DocumentOperation<S>>;
   readonly snapshot: DocumentSnapshot<S>;
+  /**
+   * The document before the batch, read like a client's `doc.state`, without copying it. Its
+   * collections throw if edited.
+   */
+  readonly state: DocumentState<S>;
 }
 
 export type ServerResolver<S extends SchemaShape> = (
@@ -698,6 +703,8 @@ export let attachHistory: <S extends SchemaShape>(
 
 /** Internal: whether a transaction is open on the document. Initialized by ClientDocument. */
 export let isTransacting: <S extends SchemaShape>(document: ClientDocument<S>) => boolean;
+/** `transact` without its compile-time check that the callback is synchronous, for callers that check it themselves. */
+let runTransaction: <S extends SchemaShape, T>(document: ClientDocument<S>, callback: () => T) => T;
 
 /** Internal access for the sync adapter. Initialized by ClientDocument. */
 export let readClientProgress: <S extends SchemaShape>(document: ClientDocument<S>) => ClientProgress<S>;
@@ -705,11 +712,30 @@ export let readClientProgress: <S extends SchemaShape>(document: ClientDocument<
 /** Each client's schema, for `restoreSnapshot`. Internal. */
 export const clientSchemas = new WeakMap<object, DocumentSchema<SchemaShape>>();
 
+/** States for the next client constructed, set only by the server for its own clients. */
+let presetStates: { readonly states: ReadonlyMap<string, CollectionState>; readonly serverSeq: number; readonly readOnly: boolean } | undefined;
+
+/** A client over the server's current states, without saving and loading a snapshot. */
+function serverClient<S extends SchemaShape>(
+  schema: DocumentSchema<S>, clientId: string, states: ReadonlyMap<string, CollectionState>, serverSeq: number,
+  readOnly: boolean, onBatch: CreateClientOptions<S>["onBatch"],
+): ClientDocument<S> {
+  presetStates = { states, serverSeq, readOnly };
+  try {
+    return new ClientDocument(schema, { clientId, onBatch });
+  } finally {
+    presetStates = undefined;
+  }
+}
+
 /** A client-side optimistic document with server reconciliation. */
 export class ClientDocument<S extends SchemaShape> {
   readonly state: DocumentState<S>;
+  /** The writer ID this client was created with: the `clientId` of its batches. */
+  readonly clientId: string;
 
-  private readonly clientId: string;
+  /** Whether this client only reads the server's state, as a resolver's `state` does. */
+  private readonly readOnly: boolean;
   private readonly onBatch: CreateClientOptions<S>["onBatch"];
   private readonly listeners = new Set<ChangeListener<S>>();
   private readonly discardListeners = new Set<DiscardListener<S>>();
@@ -745,6 +771,7 @@ export class ClientDocument<S extends SchemaShape> {
       document.batchBefore = undefined;
     };
     isTransacting = <Shape extends SchemaShape>(document: ClientDocument<Shape>): boolean => document.transactionDepth !== 0;
+    runTransaction = <Shape extends SchemaShape, T>(document: ClientDocument<Shape>, callback: () => T): T => document.runTransaction(callback);
     readClientProgress = <Shape extends SchemaShape>(document: ClientDocument<Shape>): ClientProgress<Shape> => {
       document.assertOutsideTransactionForCheckpoint();
       return {
@@ -775,8 +802,12 @@ export class ClientDocument<S extends SchemaShape> {
     this.onBatch = options.onBatch;
     clientSchemas.set(this, schema);
     const snapshot = checkpoint?.snapshot ?? options.snapshot;
-    this.authoritativeStates = initialStates(schema, snapshot);
-    this.lastServerSeq = snapshot?.serverSeq ?? 0;
+    // The server's own clients start from its states, which are immutable, instead of a saved snapshot.
+    const preset = presetStates;
+    presetStates = undefined;
+    this.readOnly = preset?.readOnly ?? false;
+    this.authoritativeStates = preset === undefined ? initialStates(schema, snapshot) : new Map(preset.states);
+    this.lastServerSeq = preset?.serverSeq ?? snapshot?.serverSeq ?? 0;
     this.nextSeq = checkpoint === undefined ? 1 : checkpoint.lastLocalSeq + 1;
     if (checkpoint !== undefined) {
       for (const batch of checkpoint.pendingBatches) {
@@ -920,6 +951,7 @@ export class ClientDocument<S extends SchemaShape> {
   }
 
   private assertCanMutate(): void {
+    if (this.readOnly) throw new TypeError("The resolver's state is read-only");
     this.assertReplayable();
     if (!Number.isSafeInteger(this.nextSeq)) {
       throw new Error("Client sequence exhausted");
@@ -1484,6 +1516,7 @@ export class ServerDocument<S extends SchemaShape> {
   private history: ServerCommit<DocumentOperation<S>>[];
   private historyStart = 0;
   private readonly resolve: ServerResolver<S> | undefined;
+  private readonly schema: DocumentSchema<S>;
   private readonly definition: Readonly<S>;
   private readonly version: number | undefined;
   private nextServerSeq = 1;
@@ -1503,6 +1536,7 @@ export class ServerDocument<S extends SchemaShape> {
     schema: DocumentSchema<S>,
     options: CreateServerOptions<S> = {}
   ) {
+    this.schema = schema;
     this.definition = schema.definition;
     this.version = schema.version;
     const allowCustomClientNamespaces = options.allowCustomClientNamespaces;
@@ -1539,7 +1573,6 @@ export class ServerDocument<S extends SchemaShape> {
       const at = `Server log entry ${index}`;
       if (entry.type === "open") {
         if (entry.clientId !== `client-${this.lastClientNumber + 1}`) throw new Error(`${at} opens ${entry.clientId} out of order`);
-        if (this.maxClients !== undefined && this.clients.size >= this.maxClients) throw new Error(`${at} exceeds maxClients`);
         this.clients.set(entry.clientId, null);
         this.lastClientNumber++;
       } else if (entry.type === "close") {
@@ -1558,6 +1591,9 @@ export class ServerDocument<S extends SchemaShape> {
         this.nextServerSeq++;
       }
     }
+    // Like a checkpoint, the log must leave no more sessions open than allowed. Sessions that
+    // server.write() opens and closes are outside maxClients, so the count is checked at the end.
+    if (this.maxClients !== undefined && this.clients.size > this.maxClients) throw new Error("Server log exceeds maxClients");
   }
 
   /**
@@ -1588,14 +1624,58 @@ export class ServerDocument<S extends SchemaShape> {
     if (this.maxClients !== undefined && this.clients.size >= this.maxClients) {
       throw new Error("Server client capacity exhausted");
     }
+    const clientId = this.openSession();
+    this.record(Object.freeze({ type: "open", clientId }));
+    return clientId;
+  }
+
+  /** Adds the next session without recording it, so a caller that must close it knows its ID first. */
+  private openSession(): string {
     if (this.lastClientNumber === Number.MAX_SAFE_INTEGER) {
       throw new Error("Client ID allocation exhausted");
     }
     const clientId = `client-${this.lastClientNumber + 1}`;
     this.clients.set(clientId, null);
     this.lastClientNumber++;
-    this.record(Object.freeze({ type: "open", clientId }));
     return clientId;
+  }
+
+  /**
+   * Makes `edit` to the current state as one trusted batch, which the resolver does not see, and
+   * commits it. `edit` runs synchronously, so no other batch lands between what it reads and what it
+   * writes. The batch comes from a session opened for it and closed after, outside `maxClients`.
+   */
+  write<T>(
+    edit: (state: DocumentState<S>) => T,
+    ...mustBeSynchronous: [T] extends [never]
+      ? []
+      : T extends PromiseLike<unknown>
+        ? [never]
+        : []
+  ): { readonly value: T; readonly commit: ServerCommit<DocumentOperation<S>> | undefined };
+  write<T>(edit: (state: DocumentState<S>) => T): { readonly value: T; readonly commit: ServerCommit<DocumentOperation<S>> | undefined } {
+    if (this.receiving) throw new Error("Cannot call server.write() reentrantly");
+    this.receiving = true;
+    let clientId: string | undefined;
+    try {
+      clientId = this.openSession();
+      this.record(Object.freeze({ type: "open", clientId }));
+      const batches: ClientBatch<DocumentOperation<S>>[] = [];
+      const writer = serverClient(this.schema, clientId, this.authoritativeStates, this.nextServerSeq - 1, false, (batch) => { batches.push(batch); });
+      const value = runTransaction(writer, () => edit(writer.state));
+      // Edits after an await would be lost, so commit none of them.
+      if (typeof value === "object" && value !== null && "then" in value && typeof value.then === "function") {
+        throw new TypeError("server.write() needs a synchronous edit; nothing was committed");
+      }
+      const batch = batches[0];
+      if (batch === undefined) return Object.freeze({ value, commit: undefined });
+      this.receiving = false;
+      const { commit } = this.processBatch(batch, false, true);
+      return Object.freeze({ value, commit });
+    } finally {
+      this.receiving = false;
+      if (clientId !== undefined) this.closeClient(clientId);
+    }
   }
 
   /** Permanently closes this writer session; pending work is caller-owned. */
@@ -1663,21 +1743,22 @@ export class ServerDocument<S extends SchemaShape> {
   receive(
     batch: ClientBatch<DocumentOperation<S>>
   ): ServerReceipt<DocumentOperation<S>> {
-    return this.processBatch(batch, false);
+    return this.processBatch(batch, false, false);
   }
 
   /** Rejects a new batch, or replays its original result if already processed. */
   reject(
     batch: ClientBatch<DocumentOperation<S>>
   ): ServerReceipt<DocumentOperation<S>> {
-    return this.processBatch(batch, true);
+    return this.processBatch(batch, true, false);
   }
 
   private processBatch(
     batch: ClientBatch<DocumentOperation<S>>,
-    reject: boolean
+    reject: boolean,
+    trusted: boolean
   ): ServerReceipt<DocumentOperation<S>> {
-    const receipt = this.processNewBatch(batch, reject);
+    const receipt = this.processNewBatch(batch, reject, trusted);
     if (!receipt.replayed) {
       const replay = this.clients.get(receipt.commit.source.clientId)!;
       this.record(Object.freeze({ type: "batch", batch: replay.batch, commit: receipt.commit }));
@@ -1687,7 +1768,8 @@ export class ServerDocument<S extends SchemaShape> {
 
   private processNewBatch(
     batch: ClientBatch<DocumentOperation<S>>,
-    reject: boolean
+    reject: boolean,
+    trusted: boolean
   ): ServerReceipt<DocumentOperation<S>> {
     if (this.receiving) {
       throw new Error(`Cannot call server.${reject ? "reject" : "receive"}() reentrantly`);
@@ -1732,17 +1814,24 @@ export class ServerDocument<S extends SchemaShape> {
       const states = this.authoritativeStates;
       const watermark = this.nextServerSeq - 1;
       let snapshot: DocumentSnapshot<S> | undefined;
+      let state: DocumentState<S> | undefined;
+      const schema = this.schema;
       const resolvedOperations =
         reject
           ? []
-          : this.resolve === undefined
+          : this.resolve === undefined || trusted
             ? incomingOperations
             : this.resolve(
                 Object.freeze({
                   batch: ownedBatch,
+                  // Both capture pre-batch state even if the context is read after later commits.
                   get snapshot(): DocumentSnapshot<S> {
-                    // Capture pre-batch state even if the context is read after later commits.
                     return snapshot ??= saveSnapshot<S>(states, watermark);
+                  },
+                  get state(): DocumentState<S> {
+                    return state ??= serverClient(schema, "resolver", states, watermark, true, () => {
+                      throw new TypeError("The resolver's state is read-only");
+                    }).state;
                   },
                 })
               );
