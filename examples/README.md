@@ -7,7 +7,7 @@ pnpm install --frozen-lockfile
 pnpm build
 ```
 
-For your own app, copy the [Tiptap and React starter](../templates/tiptap-react/README.md). It installs Articollab from npm and runs outside this repository.
+For your own app, copy the [Tiptap and React starter](../templates/tiptap-react/README.md). It installs Articollab from npm and runs outside this repository. The [review app](../templates/review-react/README.md) builds on it: a text replacement or a card move waits for someone else to approve it.
 
 | Example | Shows |
 | --- | --- |
@@ -76,7 +76,7 @@ The server policy is in [`policy.ts`](kanban/policy.ts) and the board helpers in
 2. Reload and click **Approve**. If **Doing** has fewer than two cards, both boards show the card at the end of that column.
 3. Try again with a different card while **Doing** has two cards. Approval keeps the proposal with the reason. Select that card in Writer B, choose **Done**, click **Revise**, then approve the revision.
 
-The two-card limit applies to proposal approval. Direct moves, additions and undo work as usual. Reloading the page keeps the proposal while the host is running.
+The two-card limit applies to proposal approval. Direct moves, additions and undo work as usual. Reloading the page keeps the proposal while the host is running. The [review app](../templates/review-react/README.md) keeps proposals in the document instead, so they are saved and can be made offline.
 
 ## Text editor
 
@@ -116,7 +116,7 @@ Two ProseMirror editors share one Text. Bold, italic, code and links are [marks]
 2. In writer B, insert text before “Friday”, then click **Approve**. The replacement follows the selection and both editors show “Monday”.
 3. Try another proposal and change a character within the selected word before approving. The proposal shows what changed and keeps the original suggestion. In writer B, select the current text, click **Revise**, then approve the revised proposal.
 
-The host keeps one proposal in memory, so reloading the tab keeps it and restarting the host starts fresh. Select plain text in one paragraph. Approval checks the current document on the server.
+The host keeps one proposal in memory, so reloading the tab keeps it and restarting the host starts fresh. Select plain text in one paragraph. Approval checks the current document on the server. The [review app](../templates/review-react/README.md) keeps proposals in the document instead, so they are saved and can be made offline.
 
 ### Save and restore versions
 
