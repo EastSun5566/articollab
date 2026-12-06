@@ -32,6 +32,7 @@ import {
   type MapDeleteOperation,
   type MapOperation,
   type MapSetOperation,
+  type MapUpdateOperation,
 } from "./map.ts";
 import {
   freezeCounterMapOperation,
@@ -76,7 +77,7 @@ import {
   type CollectionState,
 } from "./state.ts";
 import { canonicalJson, jsonEquals, validateJsonValue } from "./json.ts";
-import { checkPayload, type PayloadSchema } from "./payload.ts";
+import { checkPayload, PayloadValidationError, type PayloadSchema } from "./payload.ts";
 import { integerOption, requireNumber } from "./options.ts";
 
 export interface ValueSetOperation<
@@ -102,6 +103,7 @@ export type Operation =
   | TextSetOperation
   | MapSetOperation
   | MapDeleteOperation
+  | MapUpdateOperation
   | CounterAddOperation
   | CounterMapAddOperation
   | CounterMapDeleteOperation;
@@ -532,6 +534,9 @@ function sameOperations(
           (allowValueChanges || Object.is(operation.value, other.value));
       case "map/delete":
         return other.type === "map/delete" && operation.key === other.key;
+      case "map/update":
+        // The server applies an update to its own value, so the fields, not the result, must match.
+        return other.type === "map/update" && operation.key === other.key && jsonEquals(operation, other);
       case "counter/add":
         return other.type === "counter/add" && (allowValueChanges || operation.delta === other.delta);
       case "counterMap/add":
@@ -632,6 +637,7 @@ function freezeOperation(operation: Operation): Operation {
       return freezeTextOperation(operation);
     case "map/set":
     case "map/delete":
+    case "map/update":
       return freezeMapOperation(operation);
     case "counter/add":
       return freezeCounterOperation(operation);
@@ -1286,7 +1292,7 @@ export class ClientDocument<S extends SchemaShape> {
           const ids = listComparisonIds.get(operation.path) ?? [];
           ids.push(operation.id);
           listComparisonIds.set(operation.path, ids);
-        } else if (operation.type === "map/set" || operation.type === "counterMap/add" ||
+        } else if (operation.type === "map/set" || operation.type === "map/update" || operation.type === "counterMap/add" ||
           (compareRemoteTargets && (operation.type === "map/delete" || operation.type === "counterMap/delete"))) {
           const keys = mapComparisonKeys!.get(operation.path) ?? [];
           keys.push(operation.key);
@@ -1398,7 +1404,7 @@ export class ClientDocument<S extends SchemaShape> {
         case "list/insert": case "list/delete": case "list/set": case "list/move":
           if (runtime instanceof RuntimeList) runtime.track(operation);
           break;
-        case "map/set": case "map/delete":
+        case "map/set": case "map/delete": case "map/update":
           if (runtime instanceof RuntimeMap) runtime.track(operation);
           break;
         case "counterMap/add": case "counterMap/delete":
@@ -1449,6 +1455,29 @@ export class ClientDocument<S extends SchemaShape> {
       if (runtime !== undefined) restoreRuntime(runtime, state, path);
     }
   }
+}
+
+/** Whether every value a Map update produced passes its collection's payload schema. */
+function updatedValuesValid(
+  definition: Readonly<SchemaShape>, states: ReadonlyMap<string, CollectionState>, operations: readonly Operation[]
+): boolean {
+  for (const operation of operations) {
+    if (operation.type !== "map/update") continue;
+    const descriptor = Object.hasOwn(definition, operation.path) ? definition[operation.path] : undefined;
+    const payload = descriptor === undefined || !("payload" in descriptor) ? undefined : descriptor.payload;
+    if (payload === undefined) continue;
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- An update applied, so its path holds a MapState.
+    const value = (states.get(operation.path) as MapState<JsonValue>).get(operation.key);
+    // A later operation in the batch may have deleted it.
+    if (value === undefined) continue;
+    try {
+      checkPayload(payload, value, [operation.path, operation.key]);
+    } catch (error) {
+      if (error instanceof PayloadValidationError) return false;
+      throw error;
+    }
+  }
+  return true;
 }
 
 /** Throws a PayloadValidationError for the first written value its collection's schema rejects. */
@@ -1839,10 +1868,16 @@ export class ServerDocument<S extends SchemaShape> {
         throw new Error("Server resolver must return an array of operations");
       }
 
-      const operations = freezeOperations<DocumentOperation<S>>(resolvedOperations);
+      let operations = freezeOperations<DocumentOperation<S>>(resolvedOperations);
       checkOperationPayloads(this.definition, operations);
-      const nextAuthoritativeStates = new Map(this.authoritativeStates);
-      applyOperations(nextAuthoritativeStates, operations);
+      let nextAuthoritativeStates = new Map(this.authoritativeStates);
+      // A Map update applies to the value the server has. If it no longer applies, or leaves a value
+      // its schema rejects, the batch is rejected: a thrown error would stop the writer instead.
+      if (!applyOperations(nextAuthoritativeStates, operations) ||
+        !updatedValuesValid(this.definition, nextAuthoritativeStates, operations)) {
+        operations = Object.freeze([]);
+        nextAuthoritativeStates = new Map(this.authoritativeStates);
+      }
 
       const commit: ServerCommit<DocumentOperation<S>> = Object.freeze({
         serverSeq: this.nextServerSeq,

@@ -1,6 +1,6 @@
 import type { JsonValue } from "./schema.ts";
 import { HamtMap } from "./vendor/hamt.ts";
-import { validateJsonValue } from "./json.ts";
+import { isJsonObject, jsonEquals, validateJsonValue } from "./json.ts";
 import { checkPayload, type PayloadSchema } from "./payload.ts";
 import { CollectionObservers, type ObserverTargets } from "./observe.ts";
 
@@ -20,10 +20,45 @@ export interface MapDeleteOperation<Path extends string = string> {
   readonly key: string;
 }
 
+/** Field values for a Map value of type `T`: every field optional, `undefined` meaning absent. */
+export type MapFields<T extends JsonValue> = T extends readonly unknown[]
+  ? never
+  : T extends { readonly [key: string]: JsonValue }
+    ? { readonly [K in keyof T]?: T[K] | undefined }
+    : never;
+
+export interface MapUpdateOptions<T extends JsonValue> {
+  /**
+   * Fields that must still hold these values, or be absent where the value is `undefined`. The
+   * server checks them against its own state when the batch arrives and rejects the batch if one
+   * does not hold.
+   */
+  readonly expect?: MapFields<T>;
+}
+
+/**
+ * Changes some top-level fields of an object value and keeps the rest. It applies only if the value
+ * is present and is an object, and, with `expect` and `expectMissing`, only if those fields still
+ * hold those values (by JSON equality) or are absent.
+ */
+export interface MapUpdateOperation<Path extends string = string> {
+  readonly type: "map/update";
+  readonly path: Path;
+  readonly key: string;
+  /** Fields to set. */
+  readonly fields: Readonly<Record<string, JsonValue>>;
+  /** Fields to remove. */
+  readonly remove?: readonly string[];
+  /** Fields that must equal these values. */
+  readonly expect?: Readonly<Record<string, JsonValue>>;
+  /** Fields that must be absent. */
+  readonly expectMissing?: readonly string[];
+}
+
 export type MapOperation<
   Path extends string = string,
   T extends JsonValue = JsonValue,
-> = MapSetOperation<Path, T> | MapDeleteOperation<Path>;
+> = MapSetOperation<Path, T> | MapDeleteOperation<Path> | MapUpdateOperation<Path>;
 
 /** A Map snapshot: an own-property JSON object from key to value. */
 export type MapSnapshotData<T extends JsonValue = JsonValue> = Readonly<Record<string, T>>;
@@ -44,6 +79,13 @@ export interface MapCollection<T extends JsonValue> extends Iterable<[string, T]
   get(key: string): T | undefined;
   has(key: string): boolean;
   set(key: string, value: T): void;
+  /**
+   * Sets some top-level fields of an object value, keeping the others; `undefined` removes a field.
+   * Returns false, recording nothing, if the key is absent here or `expect` does not hold here. The
+   * server applies the fields to the value it has, and rejects the batch if the key is gone by then,
+   * `expect` no longer holds or the result fails the payload schema.
+   */
+  update(key: string, fields: MapFields<T>, options?: MapUpdateOptions<T>): boolean;
   /** Records a delete even when the key is absent here; returns whether it was present here. */
   delete(key: string): boolean;
   /** Deletes every key visible here, in one batch. */
@@ -116,6 +158,15 @@ export class MapState<T extends JsonValue> {
     return new MapState(this.entriesByKey.set(operation.key, operation.value));
   }
 
+  /** The state after an update, or undefined if the value is absent, not an object or not as expected. */
+  update(operation: MapUpdateOperation): MapState<T> | undefined {
+    const current = this.get(operation.key);
+    const merged = updatedValue(current, operation);
+    if (merged === undefined) return undefined;
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- An update keeps an object value an object; its payload is checked where it is written.
+    return merged === current ? this : new MapState(this.entriesByKey.set(operation.key, merged as T));
+  }
+
   /** Deleting an absent key is a legal no-op. */
   delete(operation: MapDeleteOperation): MapState<T> {
     if (!this.has(operation.key)) return this;
@@ -165,21 +216,99 @@ export class MapState<T extends JsonValue> {
   }
 }
 
+/**
+ * The value after an update, or undefined if it does not apply. Fields keep their order, and new
+ * fields follow, so every replica builds the same object.
+ */
+export function updatedValue(current: JsonValue | undefined, operation: MapUpdateOperation): JsonValue | undefined {
+  if (!isJsonObject(current)) return undefined;
+  for (const field of Object.keys(operation.expect ?? {})) {
+    if (!Object.hasOwn(current, field) || !jsonEquals(current[field], operation.expect![field])) return undefined;
+  }
+  for (const field of operation.expectMissing ?? []) {
+    if (Object.hasOwn(current, field)) return undefined;
+  }
+  const removed = new Set(operation.remove);
+  const changes = Object.keys(operation.fields).some((field) => !Object.hasOwn(current, field) || !Object.is(current[field], operation.fields[field])) ||
+    [...removed].some((field) => Object.hasOwn(current, field));
+  if (!changes) return current;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A JSON object's fields are JSON values.
+  const fields = current as Readonly<Record<string, JsonValue>>;
+  const entries: [string, JsonValue][] = [];
+  for (const field of Object.keys(fields)) {
+    if (removed.has(field)) continue;
+    entries.push([field, Object.hasOwn(operation.fields, field) ? operation.fields[field]! : fields[field]!]);
+  }
+  for (const field of Object.keys(operation.fields)) {
+    if (!Object.hasOwn(current, field)) entries.push([field, operation.fields[field]!]);
+  }
+  // fromEntries defines own properties, so "__proto__" stays an ordinary field.
+  return Object.freeze(Object.fromEntries(entries));
+}
+
 export function freezeMapOperation<Path extends string, T extends JsonValue>(
   operation: MapSetOperation<Path, T>
 ): MapSetOperation<Path, T>;
 export function freezeMapOperation<Path extends string>(
   operation: MapDeleteOperation<Path>
 ): MapDeleteOperation<Path>;
+export function freezeMapOperation<Path extends string>(
+  operation: MapUpdateOperation<Path>
+): MapUpdateOperation<Path>;
 export function freezeMapOperation<Path extends string, T extends JsonValue>(
   operation: MapOperation<Path, T>
 ): MapOperation<Path, T>;
 export function freezeMapOperation<Path extends string, T extends JsonValue>(
   operation: MapOperation<Path, T>
 ): MapOperation<Path, T> {
-  return operation.type === "map/set"
-    ? Object.freeze({ type: operation.type, path: operation.path, key: operation.key, value: operation.value })
-    : Object.freeze({ type: operation.type, path: operation.path, key: operation.key });
+  if (operation.type === "map/set") {
+    return Object.freeze({ type: operation.type, path: operation.path, key: operation.key, value: operation.value });
+  }
+  if (operation.type === "map/delete") return Object.freeze({ type: operation.type, path: operation.path, key: operation.key });
+  const fields = (record: Readonly<Record<string, JsonValue>>) => Object.freeze(Object.fromEntries(Object.entries(record)));
+  return Object.freeze({
+    type: operation.type, path: operation.path, key: operation.key, fields: fields(operation.fields),
+    ...(operation.remove === undefined ? {} : { remove: Object.freeze([...operation.remove]) }),
+    ...(operation.expect === undefined ? {} : { expect: fields(operation.expect) }),
+    ...(operation.expectMissing === undefined ? {} : { expectMissing: Object.freeze([...operation.expectMissing]) }),
+  });
+}
+
+/** Splits `undefined` fields out as removals, and checks that every other field is JSON. */
+function splitFields(
+  input: unknown, name: string, path: readonly string[]
+): { readonly values: Readonly<Record<string, JsonValue>>; readonly absent: readonly string[] } {
+  if (!isJsonObject(input)) throw new TypeError(`${name} must be a plain object`);
+  const values: [string, JsonValue][] = [], absent: string[] = [];
+  for (const field of Object.keys(input)) {
+    const value = input[field];
+    if (value === undefined) absent.push(field);
+    else {
+      validateJsonValue(value, [...path, field]);
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Checked as JSON just above.
+      values.push([field, value as JsonValue]);
+    }
+  }
+  return { values: Object.fromEntries(values), absent };
+}
+
+function updateOperation(path: string, key: string, fields: unknown, expect: unknown): MapUpdateOperation {
+  const changes = splitFields(fields, "Update fields", [path, key]);
+  const checks = expect === undefined ? undefined : splitFields(expect, "expect", [path, key]);
+  const operation: MapUpdateOperation = {
+    type: "map/update", path, key, fields: changes.values,
+    ...(changes.absent.length === 0 ? {} : { remove: changes.absent }),
+    ...(checks === undefined || Object.keys(checks.values).length === 0 ? {} : { expect: checks.values }),
+    ...(checks === undefined || checks.absent.length === 0 ? {} : { expectMissing: checks.absent }),
+  };
+  if (!updateChecksOrChanges(operation)) throw new TypeError("An update needs a field to change or to expect");
+  return freezeMapOperation(operation);
+}
+
+/** Whether an update names any field. One that only expects is a check on the batch. */
+export function updateChecksOrChanges(operation: MapUpdateOperation): boolean {
+  return Object.keys(operation.fields).length > 0 || (operation.remove?.length ?? 0) > 0 ||
+    Object.keys(operation.expect ?? {}).length > 0 || (operation.expectMissing?.length ?? 0) > 0;
 }
 
 export function requireKey(key: unknown, kind = "Map"): asserts key is string {
@@ -240,6 +369,21 @@ export class RuntimeMap<T extends JsonValue> implements MapCollection<T> {
     const operation = freezeMapOperation({ type: "map/set", path: this.path, key, value });
     this.current = this.current.set(operation);
     this.mutate(operation);
+  }
+
+  update(key: string, fields: MapFields<T>, options: MapUpdateOptions<T> = {}): boolean {
+    requireKey(key);
+    this.beforeMutation();
+    const operation = updateOperation(this.path, key, fields, options.expect);
+    const current = this.current.get(key);
+    if (current === undefined) return false;
+    if (!isJsonObject(current)) throw new TypeError(`Only an object value can be updated: ${JSON.stringify(key)}`);
+    const merged = updatedValue(current, operation);
+    if (merged === undefined) return false;
+    checkPayload(this.payload, merged, [this.path, key]);
+    this.current = this.current.update(operation)!;
+    this.mutate(operation);
+    return true;
   }
 
   delete(key: string): boolean {
