@@ -588,8 +588,8 @@ import { openPostgresServerStore, type PostgresClient } from "@articollab/sync/p
 import { CheckpointLockedError, forwardRequest, openServer, persistServer, type PersistedServer, type ServerPersistence } from "@articollab/sync";
 import { createSyncHost, type HostedDocument, type SyncHost, type SyncHostOptions } from "@articollab/sync";
 import { useCollection, useTextDelta, useUndoState, type UndoState } from "@articollab/react";
-import { textSync, type CursorSelection, type TextMapping, type TextPath as EditorTextPath } from "@articollab/prosemirror";
-import { ArticollabText, starterKitMapping, type ArticollabTextOptions } from "@articollab/tiptap";
+import { textSync, type CursorSelection, type TaskListMapping, type TextMapping, type TextPath as EditorTextPath } from "@articollab/prosemirror";
+import { ArticollabText, starterKitMapping, taskListMapping, type ArticollabTextOptions } from "@articollab/tiptap";
 import { textSync as codeMirrorSync, textFormatting, type TextFormatting, type TextSyncOptions as CodeMirrorSyncOptions } from "@articollab/codemirror";
 import type { Extension } from "@codemirror/state";
 import type { Editor } from "@tiptap/core";
@@ -942,6 +942,10 @@ checkpoint.lastBunchSeqs.count;
 type BoardTextPaths = Expect<Equal<EditorTextPath<Shape>, "body">>;
 type Selection = Expect<Equal<CursorSelection["from"], Cursor>>;
 const ownMapping: TextMapping = { paragraph: "p", marks: { bold: { mark: "strong" } } };
+const ownTasks: TaskListMapping = { list: "todo", item: "todo_item", checked: "done" };
+const withTasks: TextMapping = { ...starterKitMapping, lists: { item: "li", bullet: "ul", ordered: "ol", task: ownTasks } };
+type TiptapTasks = Expect<Equal<typeof taskListMapping, TaskListMapping>>;
+void withTasks;
 void textSync(createClient(Board, { clientId: "p", onBatch() {} }), "body", { mapping: ownMapping });
 // @ts-expect-error Only a Text can back an editor.
 void textSync(createClient(Board, { clientId: "p", onBatch() {} }), "items");
