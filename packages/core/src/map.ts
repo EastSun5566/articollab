@@ -220,7 +220,7 @@ export class MapState<T extends JsonValue> {
  * The value after an update, or undefined if it does not apply. Fields keep their order, and new
  * fields follow, so every replica builds the same object.
  */
-export function updatedValue(current: JsonValue | undefined, operation: MapUpdateOperation): JsonValue | undefined {
+function updatedValue(current: JsonValue | undefined, operation: MapUpdateOperation): JsonValue | undefined {
   if (!isJsonObject(current)) return undefined;
   for (const field of Object.keys(operation.expect ?? {})) {
     if (!Object.hasOwn(current, field) || !jsonEquals(current[field], operation.expect![field])) return undefined;
@@ -232,7 +232,6 @@ export function updatedValue(current: JsonValue | undefined, operation: MapUpdat
   const changes = Object.keys(operation.fields).some((field) => !Object.hasOwn(current, field) || !Object.is(current[field], operation.fields[field])) ||
     [...removed].some((field) => Object.hasOwn(current, field));
   if (!changes) return current;
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A JSON object's fields are JSON values.
   const fields = current as Readonly<Record<string, JsonValue>>;
   const entries: [string, JsonValue][] = [];
   for (const field of Object.keys(fields)) {
