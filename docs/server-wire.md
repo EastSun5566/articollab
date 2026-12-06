@@ -55,11 +55,57 @@ The promise resolves once the acknowledgement is received, with `status` `"accep
 
 For the `set(12)` above it logs `Saved as 10 instead.` A JSON-equal acknowledgement does not emit a `transform` event. A decoded object can still change reference and cause a server `change` event. See the [reference](reference.md#mutations-transactions-and-events) for exact matching and ordering.
 
-The resolver receives the pre-batch snapshot and returns operations synchronously. With [payload schemas](collections.md#validate-payloads), it only ever sees valid payloads, and its own output is validated too. Return `batch.operations` to accept unchanged, a valid operation set to transform, or `[]` to acknowledge without an authoritative effect. It need not return one operation per input.
+The resolver receives the pre-batch snapshot, and the same state as [`state`](#read-the-document-in-a-resolver), and returns operations synchronously. With [payload schemas](collections.md#validate-payloads), it only ever sees valid payloads, and its own output is validated too. Return `batch.operations` to accept unchanged, a valid operation set to transform, or `[]` to acknowledge without an authoritative effect. It need not return one operation per input.
 
 For explicit cancellation, trusted application code can call `server.reject(originalBatch)`. It skips the resolver and incoming operation application. A previously accepted batch cannot become rejected: an identical latest retry returns its original result through either entrypoint.
 
 Resolver throws or invalid output leave server state and sequences unchanged. Side effects cannot be rolled back; keep decisions pure. If a Text transform reuses incoming IDs, preserve the code-point length. Different-length insertions need globally unique application-supplied ID ranges.
+
+### Read the document in a resolver
+
+`state` is the document before the batch, read like a client's `doc.state`, so a policy can resolve cursors and ranges or read a List in order without decoding the snapshot. It shares the server's state instead of copying it, so reading it costs the same whatever the document's size. Editing it throws.
+
+```ts
+const server = createServer(Notes, {
+  resolve({ batch, state }) {
+    // Refuse edits to a locked note, using a range stored in the document.
+    const locked = state.locks.get("intro");
+    const range = locked === undefined ? undefined : state.body.rangeIndex(locked);
+    if (range !== undefined && range.count > 0 && batch.operations.some((operation) => operation.path === "body")) return [];
+    return batch.operations;
+  },
+});
+```
+
+`snapshot` is still there for code that reads plain JSON. Both show the state before the batch, even when read after later batches.
+
+### Record who made a change
+
+`doc.clientId` is the writer ID a client was created with, the same `clientId` its batches carry. Store it to say who made a change, and compare it with `batch.clientId` in the resolver:
+
+```ts
+doc.state.proposals.set(crypto.randomUUID(), { by: doc.clientId, text: "Monday" });
+```
+
+## Write from the server
+
+`server.write(edit)` makes a change on the server itself, such as applying an approved proposal or running a scheduled job. `edit` gets the current document as `state`, makes its changes, and returns a value. The changes become one batch, which the server commits and sends to every writer like any other.
+
+```ts
+const { value, commit } = server.write((state) => {
+  const proposal = state.proposals.get(key);
+  if (proposal === undefined) return false;
+  state.body.insert(0, proposal.text);
+  state.proposals.delete(key);
+  return true;
+});
+```
+
+- The resolver does not see the batch: the server's own code is trusted. Check your rules in `edit`, which can read everything it needs from `state`.
+- `edit` runs synchronously, so no other batch lands between what it reads and what it writes. It cannot be async, and it cannot call `write()`, `receive()` or `reject()`.
+- If `edit` changes nothing, or throws, nothing is committed and `commit` is `undefined`.
+- The batch comes from a session that `write()` opens and closes, so the server's log and checkpoints record it like a writer's. That session does not count toward `maxClients`.
+- With the [sync adapter](sync.md), call it inside `host.use(id, (server) => …)`, which saves the change and sends it to connected writers.
 
 ## Check formatting
 

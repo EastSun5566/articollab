@@ -29,6 +29,7 @@ Import from `"@articollab/core"`; internal modules and example helpers are not p
 | `SchemaVersionError` | Thrown by `server.receive()` for a batch made under another [schema version](#schema-versions). |
 | `value(initialValue, schema)`, `list(schema)`, `map(schema)`, `PayloadValidationError` | Validate every written payload with a Standard Schema, locally and on the server; the payload type comes from the schema. |
 | `createClient(schema, options)` | Requires nonempty `clientId` and `onBatch`; optional `snapshot` or `checkpoint`, never both. |
+| `doc.clientId` | The writer ID the client was created with, the `clientId` of its batches. Readable inside a transaction. |
 | `doc.state` | Readonly collection bindings; mutate through Value/List/Text/Map/Counter methods. |
 | `doc.transact(callback)` | Groups synchronous mutations and returns the callback result. |
 | `doc.on("change", listener)` | Subscribes to document-level events; returns an unsubscribe function. |
@@ -54,6 +55,7 @@ Import from `"@articollab/core"`; internal modules and example helpers are not p
 | `server.openClient()`, `server.closeClient(clientId)` | Issue a writer ID or permanently retire it; neither creates a commit. |
 | `server.listClients()` | Open sessions with the last batch the server processed from each, for finding idle writers. |
 | `server.receive(batch)`, `server.reject(batch)` | Process a batch or replay its original result; return `{ commit, replayed }`. |
+| `server.write(edit)` | Make a trusted change on the server, in one batch the resolver does not see; returns `{ value, commit }`. See [Server writes](#server-writes). |
 | `server.snapshot()`, `server.checkpoint()`, `server.commitsSince(watermark)` | Late join, server restore, and complete ordered catch-up or `null`. |
 | `server.on("entry", listener)` | Subscribes to each session opened or closed and each new batch processed, as [log entries](#server-log); returns an unsubscribe function. |
 | `decodeClientBatch`, `decodeServerCommit`, `decodeSnapshot`, `decodeClientCheckpoint`, `decodeServerCheckpoint`, `decodeServerLogEntry` | Each takes `(schema, unknown)`, validates parsed wire data and returns an owned frozen object. |
@@ -569,7 +571,8 @@ An operation that is well formed but cannot apply to the current state is a coll
 
 #### Resolvers
 
-- An optional `resolve({ batch, snapshot })` sees owned frozen batch containers and the authoritative snapshot before the batch.
+- An optional `resolve({ batch, snapshot, state })` sees owned frozen batch containers and the authoritative document before the batch, as a snapshot and as `state`.
+- `state` reads like a client's `doc.state` and shares the server's immutable state, so building it costs O(number of paths), not O(document). Its collections throw `TypeError` on any edit. `snapshot` is built on first read.
 - Return the original operations to accept, any valid operation array to transform, or `[]` to reject the effect.
 - It must be a pure synchronous decision. Returning a promise or a non-array, throwing, or producing invalid authoritative operations leaves state, sequences, retry entries and history unchanged.
 - To transform a Text insertion while reusing its start ID, keep its code-point length. Insertions of another length, or created by the server, need application-supplied globally unique ID ranges that cannot collide with client pending work; the package has no server ID generator.
@@ -602,6 +605,14 @@ An operation that is well formed but cannot apply to the current state is a coll
   - It reads the retry entries a checkpoint saves, so the results survive restore.
   - It copies no state or history, changes nothing and may be called from a resolver, where it shows the sessions before the current batch.
   - There are no timestamps; see [idle sessions](server-wire.md#close-idle-writer-sessions).
+
+#### Server writes
+
+- `server.write(edit)` opens a writer session, runs `edit(state)` in a transaction over the current authoritative state, and processes the resulting batch without the resolver. It closes the session afterwards, even when `edit` throws.
+- The session is outside `maxClients`. Its `open`, `batch` and `close` [log entries](#server-log) are recorded like any writer's, so a log or checkpoint restores the change.
+- It returns a frozen `{ value, commit }`, where `value` is what `edit` returned. If `edit` makes no change, `commit` is `undefined` and only the session's `open` and `close` are recorded. If it throws, the error propagates and nothing is committed.
+- `edit` must be synchronous: a callback typed as returning a promise does not compile, and one that returns a promise at run time throws `TypeError` and commits nothing. Calling `write()`, `receive()` or `reject()` from inside `edit` or a resolver throws.
+- Batch payloads are still validated against payload schemas.
 
 #### `maxClients`
 
