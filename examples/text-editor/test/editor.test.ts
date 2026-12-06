@@ -112,7 +112,9 @@ describe("Text editor commands", () => {
     e.sync();
     assert.equal(e.view.state.doc.toString(), "peer ab");
     assert.equal(e.calls.local, local, "a change from elsewhere is not a local edit");
-    e.view.contentDOM.dispatchEvent(new window.KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true, cancelable: true }) as unknown as Event); // oxlint-disable-line typescript/no-unsafe-type-assertion -- happy-dom implements the DOM's events.
+    const mac = /Mac/.test(navigator.platform);
+    const shortcut = new window.KeyboardEvent("keydown", { key: "b", ctrlKey: !mac, metaKey: mac, bubbles: true, cancelable: true });
+    e.view.contentDOM.dispatchEvent(shortcut as unknown as Event); // oxlint-disable-line typescript/no-unsafe-type-assertion -- happy-dom implements the DOM's events.
     assert.deepEqual(e.calls.shortcuts, ["bold"]);
     assert.deepEqual(e.calls.errors, []);
   });

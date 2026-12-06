@@ -110,7 +110,7 @@ it("writes a composition that ends when the user moves to the other editor, and 
   assert.equal(p.inserted().join(""), "abc", "nothing is sent while composing");
   // Moving to B ends A's composition in the browser, which keeps the candidate as typed text.
   await p.writerB.click();
-  await p.page.keyboard.press("Home");
+  await p.page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowLeft" : "Home");
   await p.page.keyboard.type("X");
   await waitForText(p.page, "Xabcㄏ", "Xabcㄏ");
   assert.equal(p.inserted().filter((value) => value === "ㄏ").length, 1, "the composition is written once");
