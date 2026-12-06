@@ -27,6 +27,7 @@ Tiptap and the extension must use the same copies of `prosemirror-model`, `prose
 | `blockquote` | `quote: true` on each paragraph inside it |
 | `bulletList`, `orderedList` | `list: "bullet"` or `"ordered"` on each item, and `indent` from 1 for nested items |
 | `hardBreak` | a line break: the text after it is a new paragraph |
+| `taskList`, `taskItem`, once you add [task lists](#task-lists) | `list: "task"` on each item, and `checked: true` while it is checked |
 
 So the Text lists those keys:
 
@@ -133,6 +134,31 @@ sync.presence.on("change", () => {
 
 Share it on every transaction, not only when the selection moves: after a composition, the caret moves to the confirmed text in a transaction that can leave the selection's positions unchanged. See [ProseMirror](prosemirror.md#show-other-writers-selections) for how selections are drawn.
 
+## Task lists
+
+StarterKit has no task lists. Add the TaskList and TaskItem extensions from `@tiptap/extension-list`, a `checked` key to the Text, and `taskListMapping` to the mapping:
+
+```ts
+import { TaskItem, TaskList } from "@tiptap/extension-list";
+import { starterKitMapping, taskListMapping } from "@articollab/tiptap";
+
+export const Note = defineDocument({
+  body: text({ marks: { /* … */ }, blocks: { heading: {}, list: {}, indent: {}, quote: {}, code: {}, checked: {} } }),
+});
+
+const mapping = { ...starterKitMapping, lists: { ...starterKitMapping.lists, task: taskListMapping } };
+const editor = new Editor({
+  extensions: [
+    StarterKit.configure({ undoRedo: false, trailingNode: false }),
+    TaskList,
+    TaskItem.configure({ nested: true }),
+    ArticollabText.configure({ document: doc, path: "body", history, mapping }),
+  ],
+});
+```
+
+Configure TaskItem with `nested: true`, or creating the editor throws `TypeError`: every list item holds a paragraph, then nested lists. Clicking a box writes only that line's `checked`. See [ProseMirror](prosemirror.md#task-lists) for how it merges.
+
 ## Images and mentions
 
 Tiptap's inline nodes can be [Text embeds](collections.md#embed-objects-in-text): one element of a line each. Configure the Image extension as inline, list the kinds among the Text's embeds, and add them to the mapping:
@@ -169,7 +195,7 @@ See [ProseMirror](prosemirror.md#images-rules-and-other-leaf-nodes) for how such
 
 ## Limits
 
-- An ordered list's `start` number, tables, task lists and other block nodes that hold content are not stored. Leaf nodes, inline or block, are stored as [embeds](#images-and-mentions) once you map them.
+- An ordered list's `start` number, tables and other block nodes that hold content are not stored. Leaf nodes, inline or block, are stored as [embeds](#images-and-mentions) once you map them.
 - A link stores only its `href`. Its `target` and `rel` come from the link extension's defaults.
 - Tiptap's link commands refuse addresses such as `javascript:`, but a writer can still send any mark. Check links on the [server](server-wire.md).
 

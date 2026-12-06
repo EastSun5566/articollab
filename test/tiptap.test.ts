@@ -13,7 +13,10 @@ const { Editor } = await import("@tiptap/core");
 const { StarterKit } = await import("@tiptap/starter-kit");
 const { Image } = await import("@tiptap/extension-image");
 const { Mention } = await import("@tiptap/extension-mention");
-const { ArticollabText, highlightsAt, selectionCursors, setHighlights, setRemoteSelections, starterKitMapping, textToDoc } = await import("@articollab/tiptap");
+const { TaskItem, TaskList } = await import("@tiptap/extension-list");
+const {
+  ArticollabText, highlightsAt, selectionCursors, setHighlights, setRemoteSelections, starterKitMapping, taskListMapping, textToDoc,
+} = await import("@articollab/tiptap");
 const { TextShape } = await import("../packages/prosemirror/dist/mapping.js");
 
 /** A note whose Text also has StarterKit's strike and underline marks. */
@@ -22,7 +25,7 @@ const TiptapNote = defineDocument({
   body: text({
     marks: { bold: { expand: "after" }, italic: { expand: "after" }, strike: { expand: "after" }, underline: { expand: "after" },
       code: { expand: "after" }, link: { expand: "none" } },
-    blocks: { heading: {}, list: {}, indent: {}, quote: {}, code: {} },
+    blocks: { heading: {}, list: {}, indent: {}, quote: {}, code: {}, checked: {} },
     embeds: { image: {}, mention: {}, rule: {} },
   }),
 });
@@ -258,6 +261,40 @@ describe("Tiptap", () => {
     sync();
     assert.equal(json(b.editor), json(a.editor));
     assert.equal(json(a.editor), JSON.stringify(textToDoc(body, a.editor.schema, mapping).toJSON()));
+  });
+
+  it("stores TaskList's items as list \"task\" lines, checked while their box is", () => {
+    const { writer, sync } = network();
+    const mapping = { ...starterKitMapping, lists: { ...starterKitMapping.lists!, task: taskListMapping } };
+    const make = () => {
+      const each = writer();
+      each.editor.destroy();
+      const editor = new Editor({ extensions: [kit, TaskList, TaskItem.configure({ nested: true }),
+        ArticollabText.configure({ document: each.doc, path: "body", mapping })] });
+      editors.push(editor);
+      return { ...each, editor };
+    };
+    const a = make(), b = make();
+    a.editor.commands.insertContent("buy milk");
+    a.editor.commands.toggleTaskList();
+    a.editor.commands.splitListItem("taskItem");
+    a.editor.commands.insertContent("post letter");
+    a.editor.commands.sinkListItem("taskItem");
+    assert.deepEqual(blocks(a.doc), [{ list: "task" }, { indent: 1, list: "task" }]);
+    sync();
+    // Check the nested item in the other editor.
+    let nested = -1;
+    b.editor.state.doc.descendants((node, pos) => { if (node.type.name === "taskItem") nested = pos; });
+    b.editor.view.dispatch(b.editor.state.tr.setNodeAttribute(nested, "checked", true));
+    assert.deepEqual(blocks(b.doc), [{ list: "task" }, { checked: true, indent: 1, list: "task" }]);
+    sync();
+    assert.equal(json(a.editor), json(b.editor));
+    assert.equal(json(a.editor), JSON.stringify(textToDoc(a.doc.state.body, a.editor.schema, mapping).toJSON()));
+    // TaskItem without nested: true cannot hold nested lists.
+    const flat = writer();
+    flat.editor.destroy();
+    assert.throws(() => new Editor({ extensions: [kit, TaskList, TaskItem, ArticollabText.configure({ document: flat.doc, path: "body", mapping })] }),
+      /TaskItem\.configure\(\{ nested: true \}\)/);
   });
 
   it("refuses StarterKit's undoRedo and trailingNode, a missing document, and a path that is not a Text", () => {

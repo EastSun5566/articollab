@@ -25,8 +25,9 @@ export interface EmbedMapping {
 /**
  * Which ProseMirror nodes and marks stand for a Text's lines, marks and paragraph attributes. A
  * paragraph's attributes use fixed keys: `heading` (a level), `code` (`true`, or a code block's
- * language), `quote` (`true`), `list` (`"bullet"` or `"ordered"`) and `indent` (a list depth from 1).
- * Nodes and marks that are not listed are left out.
+ * language), `quote` (`true`), `list` (`"bullet"`, `"ordered"` or `"task"`), `indent` (a list depth
+ * from 1) and `checked` (`true` on a task list item that is checked). Nodes and marks that are not
+ * listed are left out.
  */
 export interface TextMapping {
   /** The document node; `"doc"` by default. */
@@ -46,9 +47,16 @@ export interface TextMapping {
   readonly blockquote?: { readonly node: string };
   /**
    * List nodes, for the `list` and `indent` attributes. Each item holds one paragraph and nested
-   * lists. Lists nested deeper than `maxIndent` levels below the first are flattened to it.
+   * lists. Lists nested deeper than `maxIndent` levels below the first are flattened to it. With
+   * `task`, task lists stand for `list: "task"`, and their items' checked attribute for `checked`.
    */
-  readonly lists?: { readonly item: string; readonly bullet: string; readonly ordered: string; readonly maxIndent?: number };
+  readonly lists?: {
+    readonly item: string;
+    readonly bullet: string;
+    readonly ordered: string;
+    readonly maxIndent?: number;
+    readonly task?: TaskListMapping;
+  };
   /** An inline node that breaks a line, such as a hard break: it starts another line with the same attributes. */
   readonly lineBreak?: { readonly node: string };
   /**
@@ -57,6 +65,16 @@ export interface TextMapping {
    * while the text around it is edited.
    */
   readonly embeds?: Readonly<Record<string, EmbedMapping>>;
+}
+
+/**
+ * A task list and its items, whose `checked` attribute, `"checked"` by default, says whether the
+ * item is done. An item, of this list or another, must take a paragraph, then any kind of list.
+ */
+export interface TaskListMapping {
+  readonly list: string;
+  readonly item: string;
+  readonly checked?: string;
 }
 
 /** The nodes and marks of `prosemirror-schema-basic` with `prosemirror-schema-list`'s lists. */
@@ -240,7 +258,23 @@ export class TextShape {
     if (mapping.heading !== undefined) this.node(mapping.heading.node);
     if (mapping.codeBlock !== undefined) this.node(mapping.codeBlock.node);
     if (mapping.blockquote !== undefined) this.node(mapping.blockquote.node);
-    if (mapping.lists !== undefined) for (const name of [mapping.lists.item, mapping.lists.bullet, mapping.lists.ordered]) this.node(name);
+    if (mapping.lists !== undefined) {
+      for (const name of [mapping.lists.item, mapping.lists.bullet, mapping.lists.ordered]) this.node(name);
+      const task = mapping.lists.task;
+      if (task !== undefined) {
+        this.node(task.list);
+        this.node(task.item);
+        // Any kind of list nests in any kind of item.
+        const paragraph = this.node(mapping.paragraph);
+        for (const [item, what] of [[mapping.lists.item, "list items"], [task.item, "task list items"]] as const) {
+          for (const list of [mapping.lists.bullet, mapping.lists.ordered, task.list]) {
+            if (this.node(item).contentMatch.matchType(paragraph)?.matchType(this.node(list)) != null) continue;
+            throw new TypeError(`The ${item} node for ${what} must take a ${mapping.paragraph}, then a ${list} nested in it, ` +
+              "such as Tiptap's TaskItem.configure({ nested: true })");
+          }
+        }
+      }
+    }
     if (mapping.lineBreak !== undefined) this.node(mapping.lineBreak.node);
     for (const [key, { mark }] of Object.entries(mapping.marks)) {
       if (schema.marks[mark] === undefined) throw new TypeError(`The schema has no ${mark} mark for ${key}`);
@@ -281,7 +315,7 @@ export class TextShape {
     return {
       marks: Object.keys(this.mapping.marks),
       blocks: [...(heading ? ["heading"] : []), ...(codeBlock ? ["code"] : []), ...(blockquote ? ["quote"] : []),
-        ...(lists ? ["list", "indent"] : [])],
+        ...(lists ? ["list", "indent"] : []), ...(lists?.task ? ["checked"] : [])],
     };
   }
 
@@ -374,9 +408,11 @@ export class TextShape {
       let position = start;
       while (position < lines.length && depths[position] === depth) {
         const kind = lines[position]!.attributes.list;
-        const type = this.node(kind === "ordered" ? lists.ordered : lists.bullet);
+        const task = kind === "task" ? lists.task! : undefined;
+        const type = this.node(task?.list ?? (kind === "ordered" ? lists.ordered : lists.bullet));
         const items: Node[] = [];
         while (position < lines.length && depths[position] === depth && lines[position]!.attributes.list === kind) {
+          const checked = lines[position]!.attributes.checked === true;
           const children = [this.textblock(lines[position]!, true)];
           position++;
           if (position < lines.length && depths[position]! > depth) {
@@ -384,7 +420,8 @@ export class TextShape {
             children.push(...nested);
             position = next;
           }
-          items.push(this.node(lists.item).create(null, children));
+          items.push(task === undefined ? this.node(lists.item).create(null, children)
+            : this.node(task.item).create({ [task.checked ?? "checked"]: checked }, children));
         }
         result.push(type.create(null, items));
       }
@@ -407,7 +444,8 @@ export class TextShape {
     const language = (line: Line) => (codeBlock?.language === undefined || typeof line.attributes.code !== "string" ? true : line.attributes.code);
     // A line holding just a block embed: its node, outside lists, with no other paragraph attributes than a quote.
     const blockEmbed = (line: Line) => !coded(line) && this.blockEmbedOf(line) !== undefined;
-    const listed = (line: Line) => lists !== undefined && (line.attributes.list === "bullet" || line.attributes.list === "ordered") &&
+    const listed = (line: Line) => lists !== undefined &&
+      (line.attributes.list === "bullet" || line.attributes.list === "ordered" || (line.attributes.list === "task" && lists.task !== undefined)) &&
       !blockEmbed(line);
     for (let index = 0; index < lines.length;) {
       const line = lines[index]!;
@@ -461,7 +499,7 @@ export class TextShape {
   }
 
   /** Collects the lines under `parent`, whose content starts at position `offset`, and where each line's text starts. */
-  private walk(parent: Node, offset: number, context: { quote: boolean; list?: "bullet" | "ordered"; depth: number },
+  private walk(parent: Node, offset: number, context: { quote: boolean; list?: "bullet" | "ordered" | "task"; depth: number; checked?: boolean },
     lines: Line[], starts: number[]): void {
     const { heading, codeBlock, blockquote, lists, lineBreak } = this.mapping;
     parent.forEach((node, childOffset) => {
@@ -471,10 +509,14 @@ export class TextShape {
       if (context.quote) attributes.quote = true;
       if (blockquote !== undefined && name === blockquote.node) {
         this.walk(node, position + 1, { ...context, quote: true }, lines, starts);
-      } else if (lists !== undefined && (name === lists.bullet || name === lists.ordered)) {
+      } else if (lists !== undefined && (name === lists.bullet || name === lists.ordered || name === lists.task?.list)) {
         const depth = context.list === undefined ? 0 : Math.min(context.depth + 1, lists.maxIndent ?? Infinity);
-        const list = name === lists.ordered ? "ordered" : "bullet";
-        node.forEach((item, itemOffset) => { this.walk(item, position + 1 + itemOffset + 1, { quote: context.quote, list, depth }, lines, starts); });
+        const list = name === lists.ordered ? "ordered" : name === lists.bullet ? "bullet" : "task";
+        const checkedKey = lists.task?.checked ?? "checked";
+        node.forEach((item, itemOffset) => {
+          const checked = list === "task" && item.attrs[checkedKey] === true;
+          this.walk(item, position + 1 + itemOffset + 1, { quote: context.quote, list, depth, checked }, lines, starts);
+        });
       } else if (codeBlock !== undefined && name === codeBlock.node) {
         let start = position + 1;
         const language: unknown = codeBlock.language === undefined ? undefined : node.attrs[codeBlock.language];
@@ -492,6 +534,7 @@ export class TextShape {
         if (context.list !== undefined) {
           attributes.list = context.list;
           if (context.depth > 0) attributes.indent = context.depth;
+          if (context.checked === true) attributes.checked = true;
         } else if (heading !== undefined && name === heading.node) {
           const levels = heading.levels, level = Number(node.attrs.level);
           attributes.heading = levels.includes(level) ? level : (level < Math.min(...levels) ? Math.min(...levels) : Math.max(...levels));

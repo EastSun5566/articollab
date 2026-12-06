@@ -253,7 +253,7 @@ A paragraph's attributes belong to the `"\n"` that starts it; the first paragrap
 - Deleting the `"\n"` between two paragraphs joins them, and the second one's attributes go with it.
 - When writers set the same attribute on one paragraph at the same time, the value the server applied last wins. Setting an attribute on a paragraph that another writer joined away meanwhile has no effect.
 
-A `text()` without `blocks` is unchanged, and `toDelta()` lists only marks. Nest lists with an attribute such as `indent`; there are no tables or other nested blocks.
+A `text()` without `blocks` is unchanged, and `toDelta()` lists only marks. Nest lists with an attribute such as `indent`; there are no tables or other nested blocks. The editor bindings store a task list as `list: "task"` with `checked: true` on each checked item: two writers who check an item and change its kind of list at the same time both keep their change.
 
 Pass `index` and `count` to `toDelta()` or `blocks()` to read part of a Text. To edit formatted text, use the [ProseMirror plugin](prosemirror.md).
 

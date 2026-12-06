@@ -15,6 +15,10 @@ Keep the original checkpoints until you no longer need to roll back. Once saved 
 
 Stop every process using the same files before switching from a release that could take over a lock after 30 seconds. Upgrade them together. With the new [file locks](reference.md#lock-files), crash takeover requires evidence that the local owner has exited. If an old lock remains after shutdown, follow the manual recovery steps there. Checkpoint and log formats stay the same.
 
+## Using task lists
+
+Saved data and wire formats stay the same. The ProseMirror and Tiptap bindings can map task lists to `list: "task"` lines with a `checked` attribute. Mappings without `lists.task`, including `basicMapping` and `starterKitMapping`, are unchanged. An editor whose mapping has none shows those lines as paragraphs, and removes their `list` once it writes them. Upgrade every editor before using task lists, and add `checked` to the Text's `blocks`.
+
 ## Upgrading from 0.14.0 to 0.14.1
 
 Saved data and wire formats stay the same. Check the new [WebSocket capacity](reference.md#websocket) and [SSE input limits](reference.md#client-receive-limit) if you serve many sockets per document or use a custom SSE server.

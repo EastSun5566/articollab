@@ -1,11 +1,11 @@
 // @ts-check
-import { baseKeymap, lift, setBlockType, toggleMark, wrapIn } from "prosemirror-commands";
+import { baseKeymap, chainCommands, lift, setBlockType, toggleMark, wrapIn } from "prosemirror-commands";
 import { keymap } from "prosemirror-keymap";
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirror-schema-list";
-import { EditorState, NodeSelection, Plugin } from "prosemirror-state";
+import { EditorState, NodeSelection, Plugin, Selection } from "prosemirror-state";
 import { editorSchema } from "./schema.js";
 
-/** @typedef {"bold" | "italic" | "code" | "link" | "image" | "rule" | "heading1" | "heading2" | "heading3" | "bullets" | "numbers" | "quote" | "codeBlock" | "undo" | "redo"} Command */
+/** @typedef {"bold" | "italic" | "code" | "link" | "image" | "rule" | "heading1" | "heading2" | "heading3" | "bullets" | "numbers" | "tasks" | "quote" | "codeBlock" | "undo" | "redo"} Command */
 /** @typedef {import("@articollab/prosemirror").RemoteSelection} RemoteSelection */
 /** @typedef {import("@articollab/prosemirror").RemoteSelectionStatus} RemoteStatus */
 
@@ -32,15 +32,42 @@ function toggleBlock(type, attrs = {}) {
   };
 }
 
-/** Puts the selection in a list of `type`, takes it out of one, or switches the kind of list.
+/** The list item and task item types: what each kind of list holds. */
+const ITEMS = new Map([[nodeType("bullet_list"), nodeType("list_item")], [nodeType("ordered_list"), nodeType("list_item")],
+  [nodeType("task_list"), nodeType("task_item")]]);
+
+/** The innermost list around the selection, and its depth. @param {EditorState} state */
+function innermostList(state) {
+  const { $from } = state.selection;
+  for (let depth = $from.depth; depth > 0; depth--) if (ITEMS.has($from.node(depth).type)) return { node: $from.node(depth), depth };
+  return undefined;
+}
+
+/** Puts the selection in a list of `type`, takes it out of one, or switches the kind of the innermost list.
  * @param {import("prosemirror-model").NodeType} type @returns {import("prosemirror-state").Command} */
 function toggleList(type) {
   return (state, dispatch) => {
-    const item = nodeType("list_item");
-    if (inside(state, type)) return liftListItem(item)(state, dispatch);
-    return wrapInList(type)(state, dispatch);
+    const item = ITEMS.get(type);
+    if (item === undefined) return false;
+    const list = innermostList(state);
+    if (list?.node.type === type) return liftListItem(item)(state, dispatch);
+    if (list === undefined) return wrapInList(type)(state, dispatch);
+    // Same content, other item nodes: every position stays where it was, and so does the selection.
+    if (dispatch !== undefined) {
+      /** @type {import("prosemirror-model").Node[]} */
+      const items = [];
+      list.node.forEach((each) => { items.push(item.create(item === nodeType("task_item") ? { checked: false } : null, each.content)); });
+      const start = state.selection.$from.before(list.depth);
+      const tr = state.tr.replaceWith(start, start + list.node.nodeSize, type.create(null, items));
+      dispatch(tr.setSelection(Selection.fromJSON(tr.doc, state.selection.toJSON())).scrollIntoView());
+    }
+    return true;
   };
 }
+
+/** Runs a list item command on a list item or a task item, whichever holds the selection.
+ * @param {(type: import("prosemirror-model").NodeType) => import("prosemirror-state").Command} command */
+const eitherItem = (command) => chainCommands(command(nodeType("list_item")), command(nodeType("task_item")));
 
 /** @type {Record<Exclude<Command, "link" | "image" | "undo" | "redo">, import("prosemirror-state").Command>} */
 const commands = {
@@ -52,6 +79,7 @@ const commands = {
   heading3: toggleBlock(nodeType("heading"), { level: 3 }),
   bullets: toggleList(nodeType("bullet_list")),
   numbers: toggleList(nodeType("ordered_list")),
+  tasks: toggleList(nodeType("task_list")),
   quote: (state, dispatch) => (inside(state, nodeType("blockquote")) ? lift(state, dispatch) : wrapIn(nodeType("blockquote"))(state, dispatch)),
   codeBlock: toggleBlock(nodeType("code_block")),
   // A rule splits the paragraph it is put in, as a line of its own.
@@ -71,6 +99,41 @@ function caret(label) {
 }
 
 /**
+ * Shows a task item with a checkbox, which checks it as an edit of the item's `checked` attribute:
+ * one Text change to that line's `checked`, undone like any other.
+ * @param {(view: import("prosemirror-view").EditorView) => boolean} canCheck
+ * @returns {import("prosemirror-view").NodeViewConstructor}
+ */
+function taskItemView(canCheck) {
+  return (node, view, getPos) => {
+    const dom = document.createElement("li");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.contentEditable = "false";
+    box.setAttribute("aria-label", "Done");
+    const contentDOM = document.createElement("div");
+    dom.append(box, contentDOM);
+    let current = node;
+    const show = () => { box.checked = current.attrs.checked === true; dom.dataset.checked = String(box.checked); };
+    show();
+    // Keeps the editor's focus and selection.
+    box.addEventListener("mousedown", (event) => { event.preventDefault(); });
+    // The box has toggled itself by now: write it, or put it back when the writer cannot edit.
+    box.addEventListener("change", () => {
+      const position = getPos();
+      if (position === undefined || !canCheck(view)) { show(); return; }
+      view.dispatch(view.state.tr.setNodeAttribute(position, "checked", box.checked));
+    });
+    return {
+      dom, contentDOM,
+      update(next) { if (next.type !== current.type) return false; current = next; show(); return true; },
+      stopEvent: (event) => event.target === box,
+      ignoreMutation: (mutation) => mutation.target === box || (mutation.type === "attributes" && mutation.target === dom),
+    };
+  };
+}
+
+/**
  * A ProseMirror editor on the Text at `body`, kept in step by `textSync`. Undo, redo and links go to
  * `onCommand`, which owns the undo manager and asks for the address.
  * @param {HTMLElement} parent
@@ -84,11 +147,12 @@ export async function createRichEditor(parent, doc, options) {
   const { EditorView } = await import("prosemirror-view");
   const { basicMapping, isComposing, remoteSelections, selectionCursors, setRemoteSelections, textSync, textToDoc } =
     await import("@articollab/prosemirror");
-  // The Text takes headings 1 to 3 and indents up to 8: deeper ones come back within them. Inline
-  // images and horizontal rules are the Text's image and rule embeds.
+  // The Text takes headings 1 to 3 and indents up to 8: deeper ones come back within them. Task
+  // lists are its list "task" lines, checked or not. Inline images and horizontal rules are the
+  // Text's image and rule embeds.
   /** @type {import("@articollab/prosemirror").TextMapping} */
   const mapping = { ...basicMapping, heading: { node: "heading", levels: [1, 2, 3] },
-    ...(basicMapping.lists === undefined ? {} : { lists: { ...basicMapping.lists, maxIndent: 8 } }),
+    ...(basicMapping.lists === undefined ? {} : { lists: { ...basicMapping.lists, maxIndent: 8, task: { list: "task_list", item: "task_item" } } }),
     embeds: { image: { node: "image" }, rule: { node: "horizontal_rule" } } };
   /** @param {"link" | "undo" | "redo"} command */
   const delegate = (command) => () => { options.onCommand(command); return true; };
@@ -102,8 +166,8 @@ export async function createRichEditor(parent, doc, options) {
     "Mod-z": delegate("undo"), "Mod-Shift-z": delegate("redo"), "Mod-y": delegate("redo"), "Mod-k": delegate("link"),
     "Mod-b": commands.bold, "Mod-i": commands.italic, "Mod-e": commands.code,
     "Mod-Alt-1": commands.heading1, "Mod-Alt-2": commands.heading2, "Mod-Alt-3": commands.heading3,
-    "Mod-Shift-8": commands.bullets, "Mod-Shift-7": commands.numbers,
-    Enter: splitListItem(nodeType("list_item")), Tab: sinkListItem(nodeType("list_item")), "Shift-Tab": liftListItem(nodeType("list_item")),
+    "Mod-Shift-8": commands.bullets, "Mod-Shift-7": commands.numbers, "Mod-Shift-9": commands.tasks,
+    Enter: eitherItem(splitListItem), Tab: eitherItem(sinkListItem), "Shift-Tab": eitherItem(liftListItem),
   });
   let editable = false, destroyed = false, wasComposing = false;
   /** A read-only change that waits for the composition to end. @type {boolean | undefined} */
@@ -136,6 +200,8 @@ export async function createRichEditor(parent, doc, options) {
       ],
     }),
     editable: () => editable,
+    // A box is checked only while the editor takes edits, and not during a composition.
+    nodeViews: { task_item: taskItemView((current) => current.editable && !isComposing(current)) },
     attributes: { "aria-label": options.label, class: "rich-text" },
   });
   /** @param {boolean} value */

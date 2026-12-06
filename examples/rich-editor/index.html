@@ -54,6 +54,10 @@
     .rich-text h1, .rich-text h2, .rich-text h3 { margin: .6rem 0 .4rem; line-height: 1.25; }
     .rich-text ul, .rich-text ol { margin: 0 0 .5rem; padding-left: 1.5rem; }
     .rich-text li p { margin: 0 0 .25rem; }
+    .rich-text ul[data-type="tasks"] { list-style: none; padding-left: .25rem; }
+    .rich-text li[data-checked] { display: flex; gap: .5rem; align-items: baseline; }
+    .rich-text li[data-checked] > div { flex: 1; min-width: 0; }
+    .rich-text li[data-checked="true"] > div > p { text-decoration: line-through; color: #4e6477; }
     .rich-text blockquote { margin: 0 0 .5rem; padding-left: .9rem; border-left: 3px solid #c9d4e0; color: #4e6477; }
     .rich-text pre { margin: 0 0 .5rem; padding: .6rem .8rem; background: #eef2f7; border-radius: .25rem; font: .9rem/1.5 ui-monospace, monospace; }
     .rich-text code { background: #eef2f7; border-radius: .2rem; padding: 0 .2rem; font: .9em ui-monospace, monospace; }
@@ -94,8 +98,9 @@
     <header>
       <h1>Two writers, one rich text.</h1>
       <p>A ProseMirror editor on an Articollab Text: marks for bold, italic, code and links, and paragraph
-        attributes for headings, lists, quotes and code blocks. Edit in either writer, turn one <strong>Offline</strong>
-        to keep editing until it reconnects, and press <kbd>Tab</kbd> in a list to nest it. <strong>Image</strong> puts an
+        attributes for headings, lists, task lists, quotes and code blocks. Edit in either writer, turn one <strong>Offline</strong>
+        to keep editing until it reconnects, and press <kbd>Tab</kbd> in a list to nest it. A task's box checks it in both
+        writers. <strong>Image</strong> puts an
         image in the text, or describes the selected one, and <strong>Rule</strong> a horizontal rule. The server drops links, and empties images, that are not
         <code>http:</code> or <code>https:</code>. Save a version below and restore it later: the restore is a new change
         that both writers receive. This host keeps only the last 20 changes: a writer offline for longer starts again from the

@@ -1102,7 +1102,7 @@ Import from `"@articollab/prosemirror"`; it needs `prosemirror-model`, `prosemir
 | --- | --- |
 | `textSync(doc, path, options?)` | A plugin that keeps the editor and the Text at `path` in step. Options: `mapping` (default `basicMapping`), `history`, `canEdit`, `onError`, `onUnsentComposition`. |
 | `textToDoc(text, schema, mapping?)` | The ProseMirror document showing a Text, in the mapping's standard shape. |
-| `basicMapping`, `TextMapping`, `MarkMapping`, `EmbedMapping` | The mapping for `prosemirror-schema-basic` with `prosemirror-schema-list`, and the types for your own. `basicMapping` maps no embeds. |
+| `basicMapping`, `TextMapping`, `MarkMapping`, `EmbedMapping`, `TaskListMapping` | The mapping for `prosemirror-schema-basic` with `prosemirror-schema-list`, and the types for your own. `basicMapping` maps no embeds and no task lists. |
 | `undo(history)`, `redo(history)` | Commands for an undo manager. |
 | `isComposing(view)` | Whether an input method composition is open. |
 | `selectionCursors(state)`, `resolveSelection(state, cursors)` | The selection as `CursorSelection` cursors, and another writer's cursors as positions in this editor. |
@@ -1114,6 +1114,7 @@ Import from `"@articollab/prosemirror"`; it needs `prosemirror-model`, `prosemir
 - Each top-level node stands for one or more Text lines, joined by `"\n"`. A line's paragraph attributes come from the nodes around its text, and its marks from the mapping's marks.
 - The standard shape: lines with the same `quote` share one blockquote; consecutive `code` lines share one code block, and its text has no marks; a list item holds one paragraph, then its nested lists, and a line is nested at most one level deeper than the line before. Inside a list there are no headings; `code` wins over `list` and `heading`.
 - A level outside `heading.levels` is read as the nearest one. Nesting deeper than `lists.maxIndent` is read as `maxIndent`.
+- With `lists.task`, a task list stands for `list: "task"` lines, and an item whose `checked` attribute (or the one `task.checked` names) is `true` for `checked: true`. Its items hold a paragraph, then nested lists, like other items. Any kind of list nests in any kind of item, so both `lists.item` and the task item must take a paragraph followed by each of the three lists, or the mapping throws `TypeError`. `checked` shows only on a `"task"` line: on another, the editor shows no box and removes it once it writes that line. Without `lists.task`, `"task"` lines are paragraphs, and the mapping neither reads nor writes `checked`.
 - A `lineBreak` node ends a line: the text after it is another line with the same paragraph attributes. The standard shape has no line break nodes.
 - With `codeBlock.language`, a code block's language is the value of `code`, or `true` without one, and consecutive lines share a block only with the same value. Without it, any `code` value is a code block, and a write keeps the Text's value while the line stays code.
 - `embeds` maps each Text embed key to a leaf node, which takes one element and one position. Its value is `value(node)`, by default the node's attributes without those that are `null`; the node's attributes are `attrs(value)`, by default the value. A node that is not a leaf, a block node the document node cannot hold, or the `lineBreak` node throws `TypeError` when the editor state is created.
@@ -1153,7 +1154,8 @@ Import from `"@articollab/tiptap"`; it needs `@tiptap/core` 3 as a peer dependen
 | API | Purpose |
 | --- | --- |
 | `ArticollabText` | A Tiptap extension named `articollabText`. Options: `document` and `path` (required), `history`, `mapping` (default `starterKitMapping`), `canEdit`, `onError`, `onUnsentComposition`, `remoteSelections` (`RemoteSelectionsOptions` or `false`), `highlights` (`HighlightsOptions` or `false`). |
-| `starterKitMapping` | The mapping for StarterKit: its marks, headings, code blocks with `language`, blockquotes, lists and `hardBreak`. It maps no embeds. |
+| `starterKitMapping` | The mapping for StarterKit: its marks, headings, code blocks with `language`, blockquotes, lists and `hardBreak`. It maps no embeds and no task lists. |
+| `taskListMapping` | `{ list: "taskList", item: "taskItem" }`, for `lists.task` with TaskList and TaskItem from `@tiptap/extension-list`. TaskItem needs `nested: true`. |
 | `basicMapping`, `textToDoc`, `isComposing`, `selectionCursors`, `resolveSelection`, `remoteSelections`, `setRemoteSelections`, `highlights`, `setHighlights`, `highlightsAt` | As in [ProseMirror](#prosemirror). |
 | `ArticollabTextOptions`, `CollaborativeDocument`, `TextMapping`, `MarkMapping`, `EmbedMapping`, `TextPath`, `CursorSelection`, `RemoteSelection`, `RemoteSelectionStatus`, `RemoteSelectionsOptions`, `Highlight`, `HighlightStatus`, `HighlightsOptions` | Types. |
 
