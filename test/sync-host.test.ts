@@ -219,6 +219,79 @@ describe("createSyncHost", () => {
     assert.deepEqual(await host.use("doc", (server) => server.checkpoint().clients), []);
   });
 
+  it("reports batch resolver failures without changing HTTP or socket replies", async (t) => {
+    const failure = new Error("resolver backend unavailable");
+    const reports: { error: unknown; id: string }[] = [];
+    let refusedWriter: string | undefined;
+    const stores = storage();
+    const { host, post, items } = setup(t, {
+      open: (id) => openServer(Board, stores.store(id), {
+        resolve({ batch }) {
+          if (batch.clientId === refusedWriter) throw failure;
+          return batch.operations;
+        },
+      }),
+      onError(error, id) { reports.push({ error, id }); throw new Error("logger failed"); },
+    });
+    const [first, second] = await host.use("doc", (server) => [server.openClient(), server.openClient()] as const);
+    refusedWriter = first;
+    const insert = (clientId: string, value: string) => ({
+      clientId, seq: 1, operations: [{ type: "list/insert", path: "items", before: null,
+        id: { bunchId: JSON.stringify([clientId, "items", 1]), counter: 0 }, value }],
+    });
+    const refused = insert(first, "retry");
+    const [bad, good] = await Promise.all([post("doc/batches", refused), post("doc/batches", insert(second, "saved"))]);
+    const body = { error: "Batch could not be applied" };
+    assert.equal(bad.status, 409);
+    assert.deepEqual(await bad.json(), body);
+    assert.equal(good.status, 204);
+    assert.deepEqual(await items("doc"), ["saved"]);
+
+    const reply = Promise.withResolvers<string>();
+    const socket = host.accept({ send(message) { reply.resolve(message); }, close() {} }, new Request(base + "doc/socket"));
+    t.after(() => socket.close());
+    socket.message(JSON.stringify({ id: 1, type: "submit", batch: refused }));
+    assert.deepEqual(JSON.parse(await reply.promise), { id: 1, status: 409, body });
+    assert.deepEqual(reports.map(({ id }) => id), ["doc", "doc"]);
+    for (const { error } of reports) assert.equal(error, failure);
+
+    refusedWriter = undefined;
+    assert.equal((await post("doc/batches", refused)).status, 204);
+    assert.deepEqual(await items("doc"), ["retry", "saved"]);
+  });
+
+  it("reports a refused writer allocation while keeping the generic registration response", async (t) => {
+    const stores = storage();
+    const onError = t.mock.fn<(error: unknown, id: string) => void>();
+    const { post } = setup(t, { open: (id) => openServer(Board, stores.store(id), { maxClients: 0 }), onError });
+    const reply = await post("doc/clients", {});
+    assert.equal(reply.status, 409);
+    assert.deepEqual(await reply.json(), { error: "Client session could not be opened" });
+    assert.equal(onError.mock.callCount(), 1);
+    const [error, id] = onError.mock.calls[0]!.arguments;
+    assert.ok(error instanceof Error);
+    assert.equal(error.message, "Server client capacity exhausted");
+    assert.equal(id, "doc");
+  });
+
+  it("reports an unexpected write-group failure after saving and keeps serving", async (t) => {
+    const failure = new Error("could not read saved commits for broadcast");
+    const onError = t.mock.fn<(error: unknown, id: string) => void>();
+    const { host, get, write, items } = setup(t, { onError });
+    const stream = new AbortController();
+    t.after(() => stream.abort());
+    assert.equal((await get("doc/events?since=0", stream.signal)).status, 200);
+    const server = await host.use("doc", (document) => document);
+    const broadcast = t.mock.method(server, "commitsSince", () => { throw failure; }, { times: 1 });
+    await write("doc", "already saved");
+    assert.equal(broadcast.mock.callCount(), 1);
+    assert.equal(onError.mock.callCount(), 1);
+    assert.deepEqual(onError.mock.calls[0]?.arguments, [failure, "doc"]);
+    const catchUp = await get("doc/commits?since=0");
+    assert.equal(catchUp.status, 200);
+    assert.deepEqual(await items("doc"), ["already saved"]);
+  });
+
   it("reports unexpected HTTP handler errors with the document ID and keeps the generic response", async (t) => {
     const failure = new Error("authorization backend unavailable");
     const onError = t.mock.fn<(error: unknown, id: string) => void>();

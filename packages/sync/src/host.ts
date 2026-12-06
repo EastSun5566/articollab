@@ -51,7 +51,8 @@ export interface SyncHostOptions<S extends SchemaShape>
    */
   readonly maxDocuments?: number;
   /**
-   * Reports document open, close, save and registration failures, plus unexpected HTTP handler errors.
+   * Reports document open, close, save, writer registration and batch failures.
+   * Unexpected HTTP and write-group errors also go here.
    * Save errors carry the original failure in `cause`. A document held at a known address is handled as routing.
    */
   readonly onError?: (error: unknown, id: string) => void;
