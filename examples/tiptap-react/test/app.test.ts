@@ -92,6 +92,15 @@ describe("Tiptap React example", { timeout: 30_000 }, () => {
     for (const [name, target] of Object.entries(map.imports)) {
       if (!target.startsWith("/")) assert.match(target, /^https:\/\/esm\.sh\/(@[a-z]+\/)?[a-z-]+@\d+\.\d+\.\d+/, name);
     }
+    // esm.sh resolves the version ranges inside Tiptap to the latest ProseMirror: every module that loads ProseMirror
+    // leaves it to this map, so the page, Tiptap and @articollab/prosemirror share one copy.
+    const prosemirror = ["prosemirror-model", "prosemirror-state", "prosemirror-transform", "prosemirror-view"];
+    for (const [name, target] of Object.entries(map.imports)) {
+      if (!name.startsWith("@tiptap/") && !name.startsWith("prosemirror-")) continue;
+      const external = new URL(target).searchParams.get("external")?.split(",") ?? [];
+      for (const each of prosemirror) if (each !== name) assert.ok(external.includes(each), name + " leaves " + each + " to the map");
+    }
+    for (const each of prosemirror) assert.match(map.imports[each] ?? "", /^https:\/\/esm\.sh\//, each);
     for (const route of ["/server.ts", "/package.json", "/tiptap-react/server.ts", "/node_modules/@tiptap/core/dist/index.js"]) {
       const asset = await fetch(host.url + route); assert.equal(asset.status, 404, route); await asset.text();
     }

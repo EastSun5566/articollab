@@ -144,7 +144,7 @@ This host keeps only the last 20 changes, as a server keeps a limited history.
 pnpm --dir examples/tiptap-react start
 ```
 
-Two writers share one Text, each a React tree with a [Tiptap](https://tiptap.dev) editor and StarterKit. The page loads React and Tiptap from esm.sh, so it needs internet access; there is no bundler. Try:
+Two writers share one Text, each a React tree with a [Tiptap](https://tiptap.dev) editor and StarterKit. The page loads React and Tiptap from esm.sh, so it needs internet access; there is no bundler. Its import map loads ProseMirror once, and every Tiptap module leaves ProseMirror to it (`?external=`), so Tiptap and Articollab use the same copy. Try:
 
 - Use the toolbar or shortcuts for bold, strikethrough, underline, headings and lists while the other writer types.
 - Click **☐ Tasks** for a task list, nest a task with <kbd>Tab</kbd>, and check it in the other writer.
