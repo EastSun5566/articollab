@@ -29,11 +29,11 @@ function switchable(inner: SyncTransport) {
 function setup(options: SyncHandlerOptions<Shape> = {}, server: ServerDocument<Shape> = createServer(Board, { maxHistory: 2 })) {
   const handle = createSyncHandler(Board, server, options);
   const transport = (): SyncTransport => createHttpTransport({ url: base, fetch: (input, init) => handle(new Request(input, init)) });
-  /** A writer whose `network.offline` takes it away; it retries only when told to sync. */
-  const connect = async (extra: { resume?: boolean; transport?: SyncTransport } = {}) => {
+  /** A writer whose `network.offline` takes it away; polling is opt-in for tests. */
+  const connect = async (extra: { resume?: boolean; transport?: SyncTransport; pollInterval?: number } = {}) => {
     const network = switchable(extra.transport ?? transport());
     const client = await connectSync(Board, {
-      transport: network.transport, pollInterval: 0, push: false, retry: { initialDelay: 3_600_000 },
+      transport: network.transport, pollInterval: extra.pollInterval ?? 0, push: false, retry: { initialDelay: 3_600_000 },
       ...(extra.resume === undefined ? {} : { resume: extra.resume }),
     });
     return Object.assign(client, { network: network.state });
@@ -94,6 +94,60 @@ describe("resuming after a history gap", () => {
     assert.deepEqual(b.doc.state.items.toArray().toSorted(), ["b0", "b1", "b2", "b3", "once"], "once, not twice");
     assert.deepEqual(a.doc.state.items.toArray(), b.doc.state.items.toArray());
     a.close(); b.close();
+  });
+
+  it("keeps polling after resume blocks an edit that depended on an unseen acknowledgement", { timeout: 5000 }, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const h = setup({}, createServer(Board, {
+      maxHistory: 2,
+      resolve: ({ batch }) => batch.operations.filter((op) => op.type !== "list/insert" || op.value !== "no"),
+    }));
+    const inner = h.transport();
+    const submitted: number[] = [];
+    const a = await h.connect({
+      pollInterval: 25,
+      transport: { ...inner, async submit(batch) {
+        submitted.push(batch.seq);
+        await inner.submit(batch);
+        throw new Error("Acknowledgement lost");
+      } },
+    });
+    t.after(() => { a.close(); });
+    const b = await h.connect();
+    t.after(() => { b.close(); });
+
+    a.doc.state.items.push("no");
+    assert.equal(await a.sync(), false);
+    a.network.offline = true;
+    a.doc.state.items.set(0, "depends on the insert");
+    const before = a.doc.checkpoint();
+    assert.deepEqual(before.pendingBatches.map(({ seq }) => seq), [1, 2]);
+    assert.equal(h.server.listClients().find(({ clientId }) => clientId === before.clientId)?.lastSeq, 1);
+    await moveOn(b, 4);
+    assert.equal(h.server.commitsSince(before.snapshot.serverSeq), null);
+
+    const conflicts: (number | undefined)[] = [];
+    a.doc.on("change", (event) => {
+      if (event.origin === "rebase") conflicts.push(a.doc.replayConflict?.batch.seq);
+    });
+    a.network.offline = false;
+    assert.equal(await a.sync(), false);
+    assert.deepEqual(conflicts, [2], "the conflict exists at rebase, before trying another submission");
+    assert.equal(a.status, "blocked");
+    assert.deepEqual(a.doc.checkpoint().pendingBatches, before.pendingBatches.slice(1));
+
+    b.doc.state.body.insert(0, "after resume");
+    assert.equal(await b.sync(), true);
+    const polled = Promise.withResolvers<void>();
+    a.on("status", (status) => { if (status === "blocked") polled.resolve(); });
+    t.mock.timers.tick(25);
+    assert.equal(a.status, "syncing", "the scheduled poll started without an explicit sync");
+    await polled.promise;
+    assert.equal(a.doc.state.body.toString(), "after resume");
+    assert.equal(a.doc.checkpoint().snapshot.serverSeq, h.server.snapshot().serverSeq);
+    assert.deepEqual(a.doc.checkpoint().pendingBatches, before.pendingBatches.slice(1));
+    assert.deepEqual(submitted, [1]);
+    assert.throws(() => a.doc.state.items.push("still blocked"), /blocked/);
   });
 
   it("stops in gap, keeping its edits, with resume: false, once its session is closed, or when authorize refuses", async () => {
