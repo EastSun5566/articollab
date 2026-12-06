@@ -101,6 +101,8 @@ export {
   type DiscardEvent,
   type TransformEvent,
   type BatchOutcome,
+  type KnownBatchOutcome,
+  type UnknownBatchOutcome,
   type TrackedChange,
   type ClientBatch,
   type ClientBatchRef,

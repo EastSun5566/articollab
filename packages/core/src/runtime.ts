@@ -184,7 +184,7 @@ export interface DiscardEvent<TOperation extends Operation = Operation> {
 }
 
 /** What the server did with one of this writer's batches, once its acknowledgement was received. */
-export interface BatchOutcome<TOperation extends Operation = Operation> {
+export interface KnownBatchOutcome<TOperation extends Operation = Operation> {
   /** "rejected": the commit has no operations; "transformed": it is not JSON-equal to the batch. */
   readonly status: "accepted" | "transformed" | "rejected";
   readonly batch: ClientBatch<TOperation>;
@@ -196,6 +196,23 @@ export interface BatchOutcome<TOperation extends Operation = Operation> {
   /** Committed List sets and moves whose element was already deleted, as `discard` reports them. */
   readonly discarded: readonly Extract<TOperation, { readonly type: "list/set" | "list/move" }>[];
 }
+
+/**
+ * A batch the server processed before a `rebase()`: the snapshot holds its effect, but its commit
+ * is gone, so whether it was accepted, transformed or rejected cannot be told.
+ */
+export interface UnknownBatchOutcome<TOperation extends Operation = Operation> {
+  readonly status: "unknown";
+  readonly batch: ClientBatch<TOperation>;
+  readonly commit: undefined;
+  readonly dropped: readonly [];
+  readonly added: readonly [];
+  readonly discarded: readonly [];
+}
+
+/** What the server did with one of this writer's batches, or `"unknown"` after a rebase. */
+export type BatchOutcome<TOperation extends Operation = Operation> =
+  KnownBatchOutcome<TOperation> | UnknownBatchOutcome<TOperation>;
 
 /** The result of `doc.track()`: the callback's value, the batch it recorded, and its outcome. */
 export interface TrackedChange<T, TOperation extends Operation = Operation> {
@@ -1071,8 +1088,9 @@ export class ClientDocument<S extends SchemaShape> {
    * Starts again from a newer snapshot, for when the server's history no longer reaches this
    * writer's watermark. The server processed this writer's batches up to `processedSeq`, as its
    * session's `lastSeq` says: those are already in the snapshot and are dropped; the later ones are
-   * replayed on top, as after any commit. Their `settled` promises stay pending, as for a batch never
-   * acknowledged. Visible changes reach observers and `change` listeners, with `origin: "rebase"`.
+   * replayed on top, as after any commit. The dropped batches' `settled` promises resolve with
+   * `status: "unknown"`: their commits are gone. Visible changes reach observers and `change`
+   * listeners, with `origin: "rebase"`.
    */
   rebase(snapshot: DocumentSnapshot<S>, processedSeq: number): void {
     if (this.transactionDepth !== 0) throw new Error("Cannot rebase during a transaction");
@@ -1103,9 +1121,16 @@ export class ClientDocument<S extends SchemaShape> {
     }
 
     this.batchBefore = undefined;
+    const unknown: [Waiter<DocumentOperation<S>>, BatchOutcome<DocumentOperation<S>>][] = [];
     for (const batch of this.pendingBatches.splice(0, this.pendingBatches.length - remainingBatches.length)) {
       // Its commit is not in the snapshot's history, so its outcome cannot be told.
+      const waiter = this.waiters.get(batch.seq);
+      if (waiter === undefined) continue;
       this.waiters.delete(batch.seq);
+      unknown.push([waiter, Object.freeze({
+        status: "unknown", batch, commit: undefined,
+        dropped: Object.freeze([] as const), added: Object.freeze([] as const), discarded: Object.freeze([] as const),
+      } as const)]);
     }
     this.authoritativeStates = nextAuthoritativeStates;
     this.lastServerSeq = snapshot.serverSeq;
@@ -1115,6 +1140,8 @@ export class ClientDocument<S extends SchemaShape> {
       restoreRuntime(runtime, nextOptimisticStates.get(path)!, path);
       if (isObservable(runtime)) runtime.requireFullComparison();
     }
+    // Before listeners run, so a throwing listener cannot leave an outcome unresolved.
+    for (const [waiter, outcome] of unknown) waiter.resolve(outcome);
     this.notificationDepth++;
     try {
       if (changed) this.emitChange(Object.freeze({ origin: "rebase", serverSeq: snapshot.serverSeq }));

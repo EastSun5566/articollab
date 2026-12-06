@@ -88,6 +88,30 @@ describe("doc.rebase", () => {
     assert.deepEqual(b.doc.state.items.toArray(), ["one", "two", "three"]);
   });
 
+  it("settles the batches it drops as unknown, and the rest when they are acknowledged", { timeout: 5000 }, async () => {
+    const { writer } = network(3);
+    const a = writer(), b = writer();
+    const first = a.doc.track(() => a.doc.state.items.push("one"));
+    a.doc.state.items.push("two");
+    const second = a.doc.settled(a.outbox[1]!);
+    a.send(); // The server processes both, but A never hears back.
+    const unsent = a.doc.track(() => a.doc.state.items.push("three"));
+    typeAway(b, 6);
+    assert.equal(a.receive(), false);
+    a.rebase();
+    for (const outcome of [await first.settled, await second]) {
+      assert.equal(outcome?.status, "unknown");
+      assert.equal(outcome.commit, undefined);
+      assert.deepEqual([outcome.dropped, outcome.added, outcome.discarded], [[], [], []]);
+      assert.ok(Object.isFrozen(outcome));
+    }
+    assert.equal((await first.settled)?.batch, first.batch);
+    a.sync();
+    const last = await unsent.settled;
+    assert.equal(last?.status, "accepted");
+    assert.equal(last.commit?.source.seq, 3);
+  });
+
   it("blocks when an edit depends on one the server dropped, as after any commit", () => {
     // The server refuses items named "no".
     const { writer } = network(2, ({ batch }) => batch.operations.filter((operation) =>

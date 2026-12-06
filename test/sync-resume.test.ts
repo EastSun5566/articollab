@@ -74,14 +74,14 @@ describe("resuming after a history gap", () => {
     a.close(); b.close();
   });
 
-  it("does not send again a batch the server processed while the writer heard nothing back", async () => {
+  it("does not send again a batch the server processed while the writer heard nothing back, and settles it as unknown", { timeout: 5000 }, async () => {
     const h = setup();
     // A transport that loses the connection right after A's submission reaches the server.
     const inner = h.transport();
     let lose = false;
     const losing: SyncTransport = { ...inner, async submit(batch) { await inner.submit(batch); lose = true; throw new Error("Connection lost"); } };
     const a = await h.connect({ transport: losing }), b = await h.connect();
-    a.doc.state.items.push("once");
+    const once = a.doc.track(() => a.doc.state.items.push("once"));
     assert.equal(await a.sync(), false);
     assert.ok(lose);
     assert.equal(a.status, "retrying");
@@ -92,6 +92,7 @@ describe("resuming after a history gap", () => {
     assert.equal(await a.sync(), true);
     await b.sync();
     assert.deepEqual(b.doc.state.items.toArray().toSorted(), ["b0", "b1", "b2", "b3", "once"], "once, not twice");
+    assert.equal((await once.settled)?.status, "unknown", "its commit is gone, so the outcome cannot be told");
     assert.deepEqual(a.doc.state.items.toArray(), b.doc.state.items.toArray());
     a.close(); b.close();
   });
