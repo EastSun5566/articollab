@@ -26,7 +26,7 @@ export { createHttpTransport, type HttpTransportOptions } from "./http-client.ts
 
 export { createWebSocketTransport, type WebSocketLike, type WebSocketTransportOptions } from "./socket-client.ts";
 
-export { SyncRequestError } from "./errors.ts";
+export { SyncRequestError, type SyncErrorCode } from "./errors.ts";
 
 export { forwardRequest } from "./forward.ts";
 
