@@ -86,7 +86,7 @@ The element keeps its identity:
 
 Moves stay within one List. To move an item between Lists, delete and insert it, or keep one List and record each item's group in a [Map](#map-keyed-values), as the [Kanban board example](https://github.com/EastSun5566/articollab/blob/main/examples/README.md#kanban-board) does.
 
-Delete + insert inside a transaction still creates a new element identity. If two writers concurrently do this for the same old element, both new insertions can remain: the second deletion targets an already-deleted ID.
+Delete + insert inside a transaction still creates a new element identity. If two writers concurrently do this for the same old element, both new insertions can remain: the second deletion targets an already-deleted ID. For trees and other moves, see [Concurrent edits](concurrency.md#what-happens).
 
 ## Map: keyed values
 
@@ -110,7 +110,7 @@ console.log(settings.delete("theme")); // true: it was present here
 console.log(settings.toObject()); // { fontSize: 14 }
 ```
 
-Each key is decided on its own, by server order: the last `set` or `delete` the server applies wins. Two writers changing different keys never conflict. A `set` after a delete creates the key again; there are no tombstones, and no Map operation can block pending replay. `set()` replaces the key's whole value, like List `set()`, so give each independently edited field its own key, for example `"card-1/title"` and `"card-1/done"`, rather than one object per record.
+Each key is decided on its own, by server order: the last `set` or `delete` the server applies wins. Two writers changing different keys never conflict. A `set` after a delete creates the key again; there are no tombstones, and no Map operation can block pending replay. `set()` replaces the key's whole value, like List `set()`, so give each independently edited field its own key, for example `"card-1/title"` and `"card-1/done"`, rather than one object per record: when two writers change different fields of one object at once, [one change is lost](concurrency.md#what-happens).
 
 - `delete(key)` returns whether the key was present here, but records the delete even when it was not: the server may hold a value this writer has not received yet.
 - `clear()` deletes every key visible here, in one batch. A key another writer sets concurrently survives it. An empty Map records nothing.
@@ -397,4 +397,4 @@ To follow a range of text rather than one position, such as the text a comment i
 
 See the [canonical collection contracts](reference.md#collections-and-immutable-values) for the full immutable-value and bounds rules.
 
-[Previous: Concepts](concepts.md) · [Next: Transactions and events](transactions.md)
+[Previous: Concurrent edits](concurrency.md) · [Next: Transactions and events](transactions.md)

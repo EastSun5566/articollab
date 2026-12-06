@@ -56,8 +56,10 @@ An index changes when another writer inserts or deletes before it. List/Text con
 
 The document remembers positions of deleted elements as tombstones, so they can still anchor an insertion. If the server rejected an insertion, its ID may be unknown. A pending deletion targeting that ID can [block replay](recovery.md#blocked-pending).
 
+When two writers change the same element or word at once, see [Concurrent edits](concurrency.md) for what each kind of edit produces.
+
 ## Core and application responsibilities
 
 The core applies edits, checks their order and replays pending work. The [sync adapter](sync.md) can deliver edits and save checkpoints. Your app decides who can edit, what edits to accept and which writer session belongs to each caller.
 
-[Previous: Quick start](quick-start.md) · [Next: Collections](collections.md)
+[Previous: Quick start](quick-start.md) · [Next: Concurrent edits](concurrency.md)

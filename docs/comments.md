@@ -122,7 +122,7 @@ Call `setHighlights` again whenever the threads change. It replaces every highli
 
 - Ranges are for Text only.
 - A thread is one Map value. When two writers change the same thread at once, such as one resolving it while its author moves it, the one the server applies last wins. Comments do not have this problem, because each is a key of its own.
-- After all of its text is deleted, text typed where it was is not part of the range.
+- After all of its text is deleted, text typed where it was is not part of the range. Text another writer typed inside the range before the deletion reached them stays part of it, so the range can end up covering only that text; see [Concurrent edits](concurrency.md#what-happens).
 
 See the [reference](reference.md#ranges) for the exact rules.
 
