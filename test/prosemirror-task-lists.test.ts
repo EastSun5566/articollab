@@ -80,8 +80,23 @@ describe("Task lists in the mapping", () => {
       }),
       marks: editorSchema.spec.marks,
     });
-    assert.throws(() => new TextShape(flat, taskMapping), /task_item node for task list items must take a paragraph, then nested lists.*nested: true/);
+    assert.throws(() => new TextShape(flat, taskMapping), /task_item node for task list items must take a paragraph, then a bullet_list nested in it.*nested: true/);
     assert.throws(() => new TextShape(editorSchema, taskMapping), /no task_list node/);
+    // Each kind of list nests in each kind of item, so both items must take all three lists.
+    const narrow = (item: string, task: string) => new Schema({
+      nodes: editorSchema.spec.nodes.update("list_item", { content: item }).append({
+        task_list: { content: "task_item+", group: "block" },
+        task_item: { attrs: { checked: { default: false } }, content: task },
+      }),
+      marks: editorSchema.spec.marks,
+    });
+    assert.throws(() => new TextShape(narrow("paragraph (bullet_list | ordered_list)*", "paragraph block*"), taskMapping),
+      /list_item node for list items must take a paragraph, then a task_list/);
+    assert.throws(() => new TextShape(narrow("paragraph block*", "paragraph (bullet_list | task_list)*"), taskMapping),
+      /task_item node for task list items must take a paragraph, then a ordered_list/);
+    const doc = new TextShape(narrow("paragraph block*", "paragraph block*"), taskMapping)
+      .doc([line("a", { list: "bullet" }), line("b", { indent: 1, list: "task" }), line("c", { indent: 2, list: "ordered" })]);
+    doc.check();
   });
 });
 

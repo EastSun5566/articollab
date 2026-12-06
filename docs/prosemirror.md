@@ -178,7 +178,7 @@ const mapping: TextMapping = { ...basicMapping, lists: { ...basicMapping.lists!,
 ```
 
 - Each item's line has `list: "task"`, and `checked: true` while the item is checked. `task.checked` names another attribute than `checked`.
-- The item must take a paragraph, then nested lists, or the mapping throws `TypeError`. Task lists nest in other lists and the other way round, with `indent` as usual.
+- Task lists nest in other lists and the other way round, with `indent` as usual. So both the task item and the list item must take a paragraph, then any of the three lists, or the mapping throws `TypeError`.
 - Checking an item is a change of its attributes, as `setNodeAttribute(pos, "checked", true)` makes. It writes only `checked`, so a writer who checks an item and another who changes its list to bullets at the same time both keep their change. A line keeps `checked` while it is in another kind of list, and the editor shows no box for it. The editor removes it the next time it writes that line.
 - An editor whose mapping has no `lists.task` shows such lines as paragraphs.
 

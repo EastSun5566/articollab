@@ -69,7 +69,7 @@ export interface TextMapping {
 
 /**
  * A task list and its items, whose `checked` attribute, `"checked"` by default, says whether the
- * item is done. An item must take a paragraph, then nested lists.
+ * item is done. An item, of this list or another, must take a paragraph, then any kind of list.
  */
 export interface TaskListMapping {
   readonly list: string;
@@ -263,10 +263,15 @@ export class TextShape {
       const task = mapping.lists.task;
       if (task !== undefined) {
         this.node(task.list);
-        const item = this.node(task.item), bullet = this.node(mapping.lists.bullet);
-        if (item.contentMatch.matchType(this.node(mapping.paragraph))?.matchType(bullet) == null) {
-          throw new TypeError(`The ${task.item} node for task list items must take a ${mapping.paragraph}, then nested lists, ` +
-            "such as Tiptap's TaskItem.configure({ nested: true })");
+        this.node(task.item);
+        // Any kind of list nests in any kind of item.
+        const paragraph = this.node(mapping.paragraph);
+        for (const [item, what] of [[mapping.lists.item, "list items"], [task.item, "task list items"]] as const) {
+          for (const list of [mapping.lists.bullet, mapping.lists.ordered, task.list]) {
+            if (this.node(item).contentMatch.matchType(paragraph)?.matchType(this.node(list)) != null) continue;
+            throw new TypeError(`The ${item} node for ${what} must take a ${mapping.paragraph}, then a ${list} nested in it, ` +
+              "such as Tiptap's TaskItem.configure({ nested: true })");
+          }
         }
       }
     }
