@@ -94,7 +94,7 @@ Each document has one active server. A second store throws `CheckpointLockedErro
 
 If you pass a dedicated Postgres `client`, the store takes an advisory lock on that connection. Stop every server using a dedicated connection for a document before switching it to a pool.
 
-File stores also lock across processes. Close the store during shutdown. A shared filesystem must support exclusive directory creation and atomic rename in the same directory. See [File locks](reference.md#lock-files) for crash recovery.
+File stores coordinate processes on one host using a local filesystem. Close the store during shutdown. For crash recovery, see [File locks](reference.md#lock-files).
 
 When you change the server outside the handler, call `await handleSync.notify()` to push any new commits. With `persist`, this flushes the store before broadcasting. With `saveCheckpoint`, save the checkpoint yourself before calling `notify()`.
 

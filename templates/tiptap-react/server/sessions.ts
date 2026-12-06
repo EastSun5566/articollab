@@ -23,19 +23,37 @@ function cookieValue(header: string | null | undefined): string | undefined {
 
 /** The key that signs sessions: SESSION_SECRET, or one made once and kept in `file`. */
 async function secret(file: string): Promise<Buffer> {
-  if (process.env.SESSION_SECRET !== undefined && process.env.SESSION_SECRET !== "") return Buffer.from(process.env.SESSION_SECRET);
-  try { return Buffer.from(await readFile(file, "utf8"), "base64url"); }
+  const configured = process.env.SESSION_SECRET;
+  if (configured !== undefined) {
+    const key = Buffer.from(configured);
+    if (key.byteLength < 32) throw new Error("SESSION_SECRET must be at least 32 bytes. Generate it with openssl rand -base64 32.");
+    return key;
+  }
+  async function load(): Promise<Buffer> {
+    const key = Buffer.from(await readFile(file, "utf8"), "base64url");
+    if (key.byteLength < 32) throw new Error(`Session key file must contain at least 32 decoded bytes: ${file}`);
+    return key;
+  }
+  try { return await load(); }
   catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
   const made = randomBytes(32);
   await mkdir(dirname(file), { recursive: true });
   // "wx": if another server made one at the same moment, use that one.
   try { await writeFile(file, made.toString("base64url"), { flag: "wx", mode: 0o600 }); }
-  catch { return Buffer.from(await readFile(file, "utf8"), "base64url"); }
+  catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+    return load();
+  }
   return made;
 }
 
 /** Signed anonymous sessions: `<id>.<HMAC-SHA256>` in an HttpOnly cookie. */
 export async function openSessions(secretFile: string) {
+  const cookieMode = process.env.SESSION_COOKIE_SECURE;
+  if (cookieMode !== undefined && cookieMode !== "true" && cookieMode !== "false") {
+    throw new Error("SESSION_COOKIE_SECURE must be true or false.");
+  }
+  const secure = cookieMode === "true";
   const key = await secret(secretFile);
   const sign = (id: string) => createHmac("sha256", key).update(id).digest("base64url");
   const verify = (value: string | undefined): string | undefined => {
@@ -47,11 +65,14 @@ export async function openSessions(secretFile: string) {
   return {
     /** The session of a sync request (HTTP or a WebSocket upgrade), if it has a valid one. */
     sessionOf: (request: Request) => verify(cookieValue(request.headers.get("cookie"))),
-    /** Gives a browser a session when the page loads, unless it already has a valid one. */
+    /** Gives a browser a session or refreshes its cookie when Secure is enabled. */
     issue(incoming: IncomingMessage, outgoing: ServerResponse): void {
-      if (verify(cookieValue(incoming.headers.cookie)) !== undefined) return;
-      const id = randomUUID();
-      outgoing.setHeader("Set-Cookie", `${COOKIE}=${id}.${sign(id)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${YEAR}`);
+      const session = verify(cookieValue(incoming.headers.cookie));
+      if (session !== undefined && !secure) return;
+      // Reissue with Secure on HTTPS deployments so existing browsers keep their writer sessions.
+      const id = session ?? randomUUID();
+      const attributes = secure ? "; Secure" : "";
+      outgoing.setHeader("Set-Cookie", `${COOKIE}=${id}.${sign(id)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${YEAR}${attributes}`);
     },
   };
 }
