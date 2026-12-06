@@ -61,7 +61,7 @@ export async function start({ port = 5173, data = join(root, "data"), dev = fals
     app.listener(request, response);
   });
 
-  const sockets = new WebSocketServer({ noServer: true });
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   http.on("upgrade", (incoming, socket, head) => {
     if (!/^\/sync\/[^/]+\/socket(\?|$)/.test(incoming.url ?? "")) {
       if (!dev) socket.destroy(); // In development, Vite's hot reload takes its own upgrades.

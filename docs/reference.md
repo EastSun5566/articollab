@@ -751,7 +751,7 @@ Import from `"@articollab/sync"`. It uses Core's document and adapter interfaces
 | `openServer(schema, store, options?)`, `persistServer(server, store, options?)` | Restore a server from a `ServerStore` and keep the store up to date, or keep it up to date for a server you created; see [Server persistence](#server-persistence). |
 | `openFileServerStore(directory, { locks? })`, `openPostgresServerStore({ client \| pool, document, table?, leaseTtl?, address? })` | Open a `ServerStore` in a directory, or in Postgres, after taking its lock or lease; one held elsewhere throws `CheckpointLockedError`. |
 | `toNodeListener(handler)` | A `node:http` request listener for a Fetch API handler, such as a `SyncHandler` or `SyncHost`. It streams the response, waits while the connection is backed up, aborts the request's `signal` when the client disconnects and sends every `Set-Cookie` header. A handler that throws answers 500, or ends the connection once the response has started. |
-| `forwardRequest(request, holder)`, `forwardUpgrade(incoming, socket, head, holder, { timeout? })` | Forward a request, or from `"@articollab/sync/node"` a WebSocket upgrade, to the host that holds its document; see [Several hosts](#several-hosts). |
+| `forwardRequest(request, holder, maxBodySize?)`, `forwardUpgrade(incoming, socket, head, holder, { timeout? })` | Forward a request, or from `"@articollab/sync/node"` a WebSocket upgrade, to the host that holds its document; see [Several hosts](#several-hosts). |
 | `toFetchRequest(incoming, { signal? })` | A `Request` for a `node:http` request, with every header. The URL's host comes from the `Host` header, which the client chooses, or is `localhost` when that header would change the path. The body streams in for methods other than GET and HEAD. Give a WebSocket upgrade request to `accept` this way. |
 
 Types: `SyncClient`, `PresenceSyncClient`, `SyncStatus`, `SyncPushState`, `SyncTransport`, `SyncSubscription`, `ConnectSyncOptions`, `SyncRetryOptions`, `SyncPresence`, `SyncPresenceOptions`, `SyncHandlerPresenceOptions`, `HttpTransportOptions`, `WebSocketTransportOptions`, `WebSocketLike`, `SyncHandler`, `SyncHandlerOptions`, `SyncAction`, `SyncSocket`, `SyncConnection`, `SyncHost`, `SyncHostOptions`, `HostedDocument`, `CheckpointStore`, `IndexedDbCheckpointStore`, `IndexedDbStoreOptions`, `IdbFactoryLike`, `LockManagerLike`, `ServerStore`, `ServerPersistence`, `PersistedServer`, `PersistServerOptions`, `OpenServerOptions`; from `"@articollab/sync/node"` also `FileStoreOptions`, `FileStoreFileSystem`, `FileServerStoreOptions`, `FetchRequestOptions` and `ForwardUpgradeOptions`; from `"@articollab/sync/postgres"`, `PostgresClient` and `PostgresServerStoreOptions`.
@@ -880,7 +880,7 @@ With `pool`, any connections:
 
 #### Sockets, changes and closing
 
-- `accept(socket, request)` returns a connection at once. Messages received before the document is open wait, up to 64; more close the socket with 1013. An unknown or refused document closes it with 1008, a failed open with 1011, and a full host with 1013.
+- `accept(socket, request)` returns a connection at once. The host allows up to `maxSockets` socket admissions waiting for authorization or a document, up to 64 messages per socket and 4 MiB of received bytes across the waiting sockets. A disconnect drops queued messages; its admission counts until authorization or opening finishes. The host closes just the socket that exceeds a waiting limit with 1013. Messages are also subject to `maxBodySize`. An unknown or refused document closes the socket with 1008, a failed open with 1011, and a full host with 1013.
 - `use(id, work)` holds the document open and runs `work(server)` in its write queue, then saves and pushes in the same turn, so an unload waits for both. It rejects for an unknown document, a full host, a closing host or a failed save.
 - `restore(id, snapshot)` runs `handler.restore(snapshot)`'s change through `use(id, …)`, and rejects as `use` does.
 - `documents` lists the IDs of open documents, as a frozen array.
@@ -891,7 +891,7 @@ With `pool`, any connections:
 If `open` throws a `CheckpointLockedError` with a `holder`, the host treats that address as the server for the document.
 
 - **HTTP requests.**
-  - With `forward(request, holder)`, the host answers with its response; a rejection answers 502 `{ error }` with `Retry-After: 1`.
+  - With `forward(request, holder, maxBodySize)`, the host passes its configured body limit and answers with the callback's response. A rejection answers 502 `{ error }` with `Retry-After: 1`.
   - Without `forward`, the host answers 421 `{ error, holder }` with `Retry-After: 1`.
   - A request with an `Articollab-Forwarded` header answers 503 with `Retry-After: 1`, never forwarded again.
 - **Sockets.** `accept` closes the socket with 1013 and the reason `Held by <holder>`, cut to 120 characters.
@@ -899,7 +899,7 @@ If `open` throws a `CheckpointLockedError` with a `holder`, the host treats that
   - It returns `undefined` when the document is served here, unknown, refused by `authorizeDocument` or the host is full, so that `accept` answers those.
   - It returns `holder` when another host holds the document.
   - It returns `undefined` for a request with `Articollab-Forwarded`, or once the host is closing.
-- **`forwardRequest(request, holder)`.** It fetches the request's path and query from `holder` with the same method, body and `signal`. It sends the request's headers without connection headers and `Host`, adds `Articollab-Forwarded: 1`, and does not follow redirects. The response keeps its status and headers, without connection headers, `Content-Encoding` and `Content-Length`, and its body streams through. It rejects when the holder cannot be reached.
+- **`forwardRequest(request, holder, maxBodySize?)`.** It answers 413 before forwarding a body over `maxBodySize` bytes (1 MiB when called without a limit). Otherwise it fetches the request's path and query from `holder` with the same method, body and `signal`. It sends the request's headers without connection headers and `Host`, adds `Articollab-Forwarded: 1`, and does not follow redirects. The response keeps its status and headers, without connection headers, `Content-Encoding` and `Content-Length`, and its body streams through. It rejects when the holder cannot be reached.
 - **`forwardUpgrade(incoming, socket, head, holder, { timeout? })`.** From `"@articollab/sync/node"`, it opens a TCP connection to `holder`, or TLS for `https:` and `wss:`. It sends the upgrade request with every header as received, `Host` set to the holder's and `Articollab-Forwarded: 1` added, then the `head` bytes, and pipes both ways. When either side closes, so does the other. A holder that cannot be reached, closes before answering, or sends nothing within `timeout` (10 seconds by default) is answered with `502 Bad Gateway`. Once the holder answers, no time limit applies.
 
 ### Submission and recovery
@@ -1017,7 +1017,7 @@ Messages are JSON objects. Each request has a non-negative integer `id`. Its rep
 | `{ id, type: "unsubscribe" }` | — | 204 |
 
 - Other fields answer 400; other types answer 404.
-- `maxSockets` limits open WebSockets per handler, including sockets without a subscription. Use `0` to refuse WebSockets and keep serving HTTP. A Sync Host applies this limit separately to each loaded document. The HTTP server or proxy can enforce its own connection limits before a socket reaches the document handler.
+- `maxSockets` limits open WebSockets per handler, including sockets without a subscription. Use `0` to refuse WebSockets and keep serving HTTP. A Sync Host applies this limit separately to each loaded document, and across sockets still waiting for a document. Set a message size limit at the WebSocket server too, such as `maxPayload` with `ws`, to bound data read before Articollab receives it.
 - A socket has at most one subscription. The latest `subscribe` replaces it, and a `subscribe` replaced before it opened answers 204.
 - A subscription counts against `maxEventStreams`. Its reply always comes before its first push.
 - Pushes are `{ type: "commits", commits }`, `{ type: "presence", clientId, state }`, `{ type: "ping" }` every `heartbeatInterval` milliseconds, and `{ type: "gap" }` when history no longer covers it. A gap ends the subscription but not the socket.

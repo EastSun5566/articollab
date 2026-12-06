@@ -5,6 +5,8 @@ import {
 import { isJsonObject } from "@articollab/core/adapter";
 import type { SyncAction } from "./http-handler.ts";
 
+export const DEFAULT_MAX_SOCKETS = 1000;
+
 /** The part of a server-side WebSocket that `SyncHandler.accept` uses; `ws` and Deno sockets fit as they are. */
 export interface SyncSocket {
   send(message: string): void;

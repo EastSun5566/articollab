@@ -57,7 +57,7 @@ export async function startRichEditorServer(
   const sync = toNodeListener(handle);
   const proposals = toNodeListener(createProposalHandler(server, documentId, () => handle.notify()));
   const versions = toNodeListener(createVersionHandler(server, handle, documentId));
-  const sockets = new WebSocketServer({ noServer: true });
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
 
   const http = createHttpServer((request, response) => {
     const path = (request.url ?? "/").split("?", 1)[0]!;

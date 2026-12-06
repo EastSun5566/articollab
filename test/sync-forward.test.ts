@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { createServer as createHttpServer, type Server } from "node:http";
+import { createServer as createHttpServer, request as httpRequest, type Server } from "node:http";
 import { connect as netConnect, createServer as createNetServer, type AddressInfo, type Socket } from "node:net";
 import { describe, it, type TestContext } from "node:test";
 
@@ -102,6 +102,51 @@ describe("several hosts", () => {
     assert.deepEqual(items(onB), items(onA));
     assert.deepEqual(b.host.documents, []);
     assert.deepEqual(a.host.documents, ["board"]);
+  });
+
+  it("enforces the front host's byte limit before forwarding, even while a body is still arriving", { timeout: 10_000 }, async (t) => {
+    const database = new PGlite();
+    t.after(() => database.close());
+    const cookies: (string | null)[] = [];
+    const a = await startHost(t, database, {
+      maxBodySize: 128,
+      authorize: (request) => { cookies.push(request.headers.get("cookie")); return true; },
+    });
+    const b = await startHost(t, database, { maxBodySize: 16, forward: forwardRequest });
+    const first = await connect(a.url);
+    t.after(() => { first.close(); });
+    cookies.length = 0;
+
+    const body = "{}".padEnd(16);
+    const headers = { "content-type": "application/json", cookie: "session=demo" };
+    const accepted = await fetch(b.url + "clients", { method: "POST", headers, body });
+    assert.equal(accepted.status, 201);
+    await accepted.json();
+    assert.deepEqual(cookies, ["session=demo"]);
+
+    const response = await fetch(b.url + "clients", { method: "POST", headers, body: body + " " });
+    assert.equal(response.status, 413);
+    assert.deepEqual(await response.json(), { error: "Body exceeds 16 bytes" });
+
+    // The sender leaves the body open. The front must answer once the byte limit is crossed.
+    for (const [url, limit] of [[b.url, 16], [a.url, 128]] as const) {
+      const { promise, resolve, reject } = Promise.withResolvers<{ status: number | undefined; body: string }>();
+      const request = httpRequest(url + "clients", { method: "POST", headers }, (reply) => {
+        reply.setEncoding("utf8");
+        let received = "";
+        reply.on("data", (chunk: string) => { received += chunk; });
+        reply.on("end", () => { resolve({ status: reply.statusCode, body: received }); });
+        reply.on("error", reject);
+      });
+      t.after(() => { request.destroy(); });
+      request.on("error", reject);
+      request.write("😀".repeat(limit / 4));
+      request.write("😀");
+      const rejected = await promise;
+      assert.equal(rejected.status, 413);
+      assert.equal(rejected.body, JSON.stringify({ error: `Body exceeds ${limit} bytes` }));
+    }
+    assert.deepEqual(cookies, ["session=demo"], "neither over-limit request reached registration");
   });
 
   it("does not forward a forwarded request again, and answers 502 when the holder is gone", async (t) => {

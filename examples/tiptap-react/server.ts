@@ -34,7 +34,7 @@ export async function startTiptapServer(
     allowRejections: true, presence: { schema: selectionSchema, ttl: presenceTtl },
   });
   const sync = toNodeListener(handle);
-  const sockets = new WebSocketServer({ noServer: true });
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
 
   const http = createHttpServer((request, response) => {
     const path = (request.url ?? "/").split("?", 1)[0]!;

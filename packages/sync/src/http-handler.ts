@@ -21,9 +21,11 @@ import {
   checkPayload,
 } from "@articollab/core/adapter";
 import { WATERMARK_AHEAD, WATERMARK_AHEAD_MESSAGE } from "./errors.ts";
+import { bodyTooLarge, DEFAULT_MAX_BODY_SIZE, readBody } from "./http-body.ts";
 import { restoreServer } from "./restore.ts";
 import {
   acceptSocket,
+  DEFAULT_MAX_SOCKETS,
   failure,
   type Allow,
   type PushEvent,
@@ -158,25 +160,6 @@ const error = (status: number, message: string, headers?: HeadersInit) => {
   return response;
 };
 
-/** Reads at most `limit` bytes; null when the body is larger. */
-async function readBody(request: Request, limit: number): Promise<string | null> {
-  if (request.body === null) return "";
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > limit) { await reader.cancel(); return null; }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-  return new TextDecoder().decode(bytes);
-}
-
 const WATERMARK = /^(0|[1-9]\d*)$/;
 const MAX_EVENT_STREAM_BUFFER_BYTES = 4 * 1024 * 1024;
 const STORAGE_FAILED = "Checkpoint storage failed; restart this host";
@@ -208,10 +191,10 @@ export function createSyncHandler<S extends SchemaShape>(
   if (options.persist !== undefined && options.saveCheckpoint !== undefined) {
     throw new TypeError("Pass persist or saveCheckpoint, not both");
   }
-  const maxBodySize = integerOption(options.maxBodySize ?? 1024 * 1024, "maxBodySize", 0);
+  const maxBodySize = integerOption(options.maxBodySize ?? DEFAULT_MAX_BODY_SIZE, "maxBodySize", 0);
   const heartbeatInterval = integerOption(options.heartbeatInterval ?? 15_000, "heartbeatInterval", 0);
   const maxEventStreams = integerOption(options.maxEventStreams ?? 1000, "maxEventStreams", 0);
-  const maxSockets = integerOption(options.maxSockets ?? 1000, "maxSockets", 0);
+  const maxSockets = integerOption(options.maxSockets ?? DEFAULT_MAX_SOCKETS, "maxSockets", 0);
   const presenceTtl = options.presence === undefined ? 0 : integerOption(options.presence.ttl ?? 30_000, "presence.ttl", 1);
   /** Writers' current presence, in memory only, with the socket that sent it, if any. */
   const presence = new Map<string, { readonly state: JsonValue; readonly owner: object | undefined; expiresAt: number }>();
@@ -548,9 +531,9 @@ export function createSyncHandler<S extends SchemaShape>(
       return error(415, "Expected application/json");
     }
     const message = await readBody(request, maxBodySize);
-    if (message === null) return error(413, `Body exceeds ${maxBodySize} bytes`, { Connection: "close" });
+    if (message === null) return bodyTooLarge(maxBodySize);
     let input: unknown;
-    try { input = JSON.parse(message); } catch { return error(400, "Invalid JSON"); }
+    try { input = JSON.parse(new TextDecoder().decode(message)); } catch { return error(400, "Invalid JSON"); }
 
     if (route === "resume") {
       if (!isJsonObject(input) || Object.keys(input).length !== 1 || typeof input.clientId !== "string") {
