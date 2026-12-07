@@ -36,10 +36,10 @@ export function unknownOperationType(operation: unknown): Error {
   return new Error(`Unknown operation type: ${String(type)}`);
 }
 
-/** Applies operations in order; `onDiscarded` sees each list/set or list/move whose target was already deleted. */
 /**
- * Applies operations in order. Returns false if a Map update did not apply, because its value was
- * absent, not an object or not as expected: the server rejects such a batch.
+ * Applies operations in order; `onDiscarded` sees each list/set or list/move whose target was
+ * already deleted. Returns false if a Map update did not apply, because its value was absent, not an
+ * object or not as expected: the server rejects such a batch.
  */
 export function applyOperations(
   states: Map<string, CollectionState>,
