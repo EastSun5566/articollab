@@ -131,7 +131,7 @@ doc.state.cards.update("c1", { title: "Final", note: undefined }); // true
 - `update()` returns `false` and records nothing if the key is absent here. A value that is not an object throws `TypeError`, and so does a Map of non-object values at compile time.
 - With a [payload schema](#validate-payloads), the merged value is checked here, and again on the server.
 - A nested object is a single field: `update()` replaces it whole.
-- The server rejects the whole batch if, when it arrives, the key is gone, the value is not an object, or the merged value fails the payload schema, for example because a field it depends on was changed concurrently. The writer sees the batch [rejected](server-wire.md#accept-transform-or-reject), and its transaction is undone. Until then, a writer that has received such a change already hides the batch.
+- The server rejects the whole batch if, when it arrives, the key is gone, the value is not an object, or the merged value fails the payload schema, for example because a field it depends on was changed concurrently. The writer sees the batch [rejected](server-wire.md#accept-transform-or-reject), and its transaction is undone. Until then, a writer that has already received the change that makes the update no longer apply, such as the key's deletion, hides the batch. A merged value that fails the schema still shows until the rejection arrives.
 
 ### Write only if unchanged
 
