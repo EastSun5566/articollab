@@ -97,7 +97,8 @@ const server = createServer(Board, {
 
 - `concurrent.commits` are other writers' commits after `baseSeq`, oldest first, including the server's own writes. A writer's own earlier batches are not among them: they were on its copy.
 - `keys(path)`, `inserted(path, id)` and `deleted(path, id)` say what those commits changed in a Map or CounterMap, a List or a Text.
-- `textInsideDeletions(path, operations)` finds Text elements that, once `operations` apply, sit inside a deletion they were concurrent with.
+- `textInsideDeletions(path, operations)` finds Text elements that, once `operations` apply, sit inside a deletion they were concurrent with, as the writer who deleted saw the text.
+- `lostReplacements(path, operations)` finds the text a batch typed in place of text a concurrent commit had already deleted.
 - `concurrent` is `null` when it is unknown: a batch from a writer before 0.16 has no `baseSeq`, or the server no longer keeps commits that old (`maxHistory`, 1000 by default). Decide what such a batch gets: accept it as before, or reject it.
 - `baseSeq` is what the writer says. Use `concurrent` to merge edits, not to grant permissions: a writer that claims to have seen more gets no more than a plain edit gets without the policy.
 

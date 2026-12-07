@@ -26,6 +26,8 @@ resolve({ batch, snapshot, state, concurrent: null });
 
 Every batch now carries `baseSeq`, the last commit its writer had seen, so follow the order above: an older server refuses a batch that has it as invalid. Checkpoints, logs and history hold it too. A newer server accepts batches without it, from older writers; their `concurrent` is `null`.
 
+Server checkpoints gain `historyBaseSeqs`, the `baseSeq` of retained commits, once history holds a batch that carried one. A 0.15 server cannot restore such a checkpoint: roll back from your backups. A 0.16 server restores 0.15 checkpoints; for their history it takes each commit to have seen everything before it.
+
 The conflict-aware edits in [Concurrent edits](concurrency.md#conflict-aware-edits) no longer tag batches with intents: the server finds what was typed inside a deletion, and a replacement that lost, from `concurrent`. Intent tags still work as before if you use them.
 
 ### Using Map field updates

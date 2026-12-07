@@ -61,35 +61,32 @@ const dropStranded: Policy = ({ batch, concurrent }) => {
 - text this batch typed into text that a concurrent commit deleted;
 - text a concurrent commit typed into text that this batch deletes.
 
-Inside means between two characters that were next to each other for the writer who deleted them, so text typed right before or after the deleted text stays. The policy deletes the typed characters rather than dropping their insertion, so the writer's later edits next to them still apply.
+Inside means between two characters that were next to each other for the writer who deleted them, as that writer saw the text when deleting, so text typed right before or after the deleted text stays, and so does text the deleting writer had already seen. The policy deletes the typed characters rather than dropping their insertion, so the writer's later edits next to them still apply.
 
 ### Keep a replacement that lost as a proposal
 
-A batch that deletes text a concurrent commit already deleted, and types new text, replaced something another writer replaced first. Keep it as a proposal instead:
+A batch that types text in place of text a concurrent commit already deleted replaced something another writer replaced first. `lostReplacements` finds that typed text, run by run; keep each run as a proposal instead:
 
 ```ts
 const proposeReplacements: Policy = ({ batch, concurrent }) => {
-  if (concurrent === null) return batch.operations;
-  const edits = batch.operations.filter((operation) => operation.path === "body");
-  const inserts = edits.flatMap((operation) => operation.type === "text/insert" ? [operation] : []);
-  const replacedAgain = edits.some((operation) => operation.type === "text/delete" && operation.ranges.some(({ start, count }) =>
-    Array.from({ length: count }, (_, offset) => ({ bunchId: start.bunchId, counter: start.counter + offset }))
-      .some((id) => concurrent.deleted("body", id))));
-  if (!replacedAgain || inserts.length === 0) return batch.operations;
+  const lost = concurrent?.lostReplacements("body", batch.operations) ?? [];
+  if (lost.length === 0) return batch.operations;
   // Keep the typed text, deleted: the writer's later edits may be next to it.
-  const typed = inserts.map((insert) => ({ start: insert.id, count: Array.from(insert.value).length }));
   return [
-    ...batch.operations.filter((operation) => operation.path !== "body" || operation.type === "text/insert"),
-    { type: "text/delete", path: "body", ranges: typed },
-    { type: "map/set", path: "proposals", key: `${batch.clientId}:${batch.seq}`,
-      value: { at: { anchor: inserts[0]!.before, bind: "left" }, text: inserts.map((insert) => insert.value).join("") } },
+    ...batch.operations,
+    { type: "text/delete", path: "body", ranges: lost.flatMap((run) => run.ranges) },
+    ...lost.map((run, index) => ({ type: "map/set" as const, path: "proposals" as const,
+      key: `${batch.clientId}:${batch.seq}:${index}`, value: { at: run.at, text: run.text } })),
   ];
 };
 
 const server = createServer(Draft, {
-  resolve: (context) => dropStranded({ ...context, batch: { ...context.batch, operations: proposeReplacements(context) } }),
+  // Find stranded text in the writer's own edits, before the proposals add their deletion.
+  resolve: (context) => proposeReplacements({ ...context, batch: { ...context.batch, operations: dropStranded(context) } }),
 });
 ```
+
+A run is lost when the character before it or after it, as its writer saw the text, was deleted by both this batch and a concurrent commit. The rest of the batch lands as it is: typing elsewhere, other deletions and formatting.
 
 The writer whose replacement lost sees its text go and the proposal appear; an app can show it next to the word, with a button that applies it.
 
@@ -97,7 +94,7 @@ The writer whose replacement lost sees its text go and the proposal appear; an a
 
 - Both work whichever edit arrives first, with plain edits and no tags in the document. The [tests](https://github.com/EastSun5566/articollab/blob/main/test/concurrency-scenarios.test.ts) check each in both orders, offline and typed a character at a time.
 - Every deletion takes the concurrent typing inside it, not only a selection the writer deleted. Two writers deleting next to each other at the same time also take what a third typed between them.
-- A replacement becomes a proposal when another writer deleted the same text first, whether that writer replaced it or only deleted it.
+- A replacement becomes a proposal when another writer deleted the text next to it first, whether that writer replaced it or only deleted it. A deletion that only overlaps another, with typing elsewhere in the batch, is not a replacement.
 - `concurrent` is `null` for a batch from a writer before 0.16, or when its `baseSeq` is older than the commits the server keeps. The edits then land as they would without the policies. Raise `maxHistory` for writers that stay offline long, or reject such batches.
 - A Map [`expect`](collections.md#write-only-if-unchanged) is built in and checks values instead: the server compares them with what it has when the batch arrives.
 
