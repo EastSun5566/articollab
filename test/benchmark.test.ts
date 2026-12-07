@@ -207,6 +207,56 @@ describe("collection benchmark", () => {
       .map((line) => line.split("\t")[2]), rows.map(({ scenario }) => scenario));
   });
 
+  it("measures the concurrent helpers on a history concurrent with the batch, finding what each workload names", async () => {
+    const args = ["--expose-gc", script, "--concurrent", "--smoke"];
+    const output = await run([...args, "--json"]);
+    assert.equal(output.stderr, "");
+    const report = record(JSON.parse(output.stdout));
+    assert.equal(record(report.environment).node, process.version);
+    assert.deepEqual(report.config, { sizes: [256], commits: [2, 8], samples: 2, warmups: 1 });
+    assert.ok(Array.isArray(report.results));
+    const rows = report.results.map((input: unknown) => record(input));
+    const scenarios = ["receive-baseline", "inside-typing", "inside-deletion", "lost-replacement"];
+    assert.deepEqual(rows.map(({ commits, scenario }) => `${String(commits)}/${String(scenario)}`),
+      [2, 8].flatMap((commits) => scenarios.map((scenario) => `${commits}/${scenario}`)));
+    for (const row of rows) {
+      assert.equal(row.size, 256);
+      assert.equal(row.unit, "ms/op");
+      assert.ok(Array.isArray(row.samples) && row.samples.length === 2);
+      for (const sample of row.samples) assert.ok(typeof sample === "number" && Number.isFinite(sample) && sample >= 0);
+      assert.equal(row.min, Math.min(...row.samples.map(Number)));
+      assert.equal(row.max, Math.max(...row.samples.map(Number)));
+      assert.ok(typeof row.checkpointBytes === "number" && Number.isSafeInteger(row.checkpointBytes) && row.checkpointBytes > 0);
+      const found = row.found;
+      assert.ok(typeof found === "number");
+      if (row.scenario === "receive-baseline") assert.equal(found, 0);
+      else if (row.scenario === "inside-deletion") assert.ok(found > 0);
+      else assert.equal(found, 1);
+    }
+    const readable = await run(args);
+    assert.equal(readable.stderr, "");
+    assert.equal(readable.stdout.split("\n").filter((line) => /^256\t(2|8)\t/.test(line)).length, 8);
+    assert.match(readable.stdout, /Subtract receive-baseline/);
+  });
+
+  it("rejects mixing the concurrent mode with others, and invalid concurrent worker arguments", async () => {
+    for (const otherMode of [["--extended"], ["--checkpoint-storage"], ["--list-move"], ["--prosemirror"]]) {
+      await assert.rejects(run([script, "--concurrent", "--smoke", ...otherMode]), (error: unknown) => {
+        assert.ok(error instanceof Error && "stderr" in error && typeof error.stderr === "string");
+        assert.match(error.stderr, /--concurrent is a separate mode/);
+        return true;
+      });
+    }
+    for (const args of [["256", "2", "unknown", "smoke"], ["256", "3", "inside-typing", "smoke"], ["32", "2", "inside-typing", "smoke"],
+      ["256", "2", "inside-typing", "other"], ["256", "2", "inside-typing"]]) {
+      await assert.rejects(run([script, "--concurrent-worker", ...args]), (error: unknown) => {
+        assert.ok(error instanceof Error && "stderr" in error && typeof error.stderr === "string");
+        assert.match(error.stderr, /Invalid concurrent worker arguments/);
+        return true;
+      });
+    }
+  });
+
   it("rejects conflicting List move modes and invalid worker arguments", async () => {
     for (const otherMode of [["--extended"], ["--checkpoint-storage"], ["--profile-remote-replace", "missing-directory"]]) {
       await assert.rejects(run([script, "--list-move", "--smoke", ...otherMode]), (error: unknown) => {
