@@ -137,6 +137,7 @@ export {
 } from "./runtime.ts";
 
 export { type Cursor, type CursorRange } from "./cursor.ts";
+export type { ConcurrentChanges, LostReplacement } from "./concurrent.ts";
 
 export {
   decodeClientBatch,

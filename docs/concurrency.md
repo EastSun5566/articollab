@@ -8,15 +8,15 @@ Three rules explain them:
 - **An insertion goes right after the element on its left.** Of two insertions after the same element, the one the server applies later ends up first.
 - **Where two edits set the same thing**, such as a Map key, a List element's position or a mark on a character, the one the server applies last wins.
 
-The design follows the paper [Text Editing with Character IDs: Collaboration Made Simple](https://mattweidner.com/assets/pdf/articulated.pdf), which also proposes the two conflict-aware edits [below](#conflict-aware-edits).
+The design follows the paper [Text Editing with Character IDs: Collaboration Made Simple](https://mattweidner.com/assets/pdf/articulated.pdf), which also proposes conflict-aware edits. The server policies [below](#conflict-aware-edits) build them.
 
 ## What happens
 
 | Writers do this at once | Result | What the app can do |
 | --- | --- | --- |
-| One deletes "color", another adds "u" to make it "colour" | "u" is left on its own | Use a [range deletion and a conditional edit](#conflict-aware-edits) |
-| Both replace "Friday", with "Monday" and "Sunday" | "MondaySunday" or "SundayMonday" | Use a [conditional edit](#apply-an-edit-only-if-the-word-is-unchanged): the first to arrive wins, the other is rejected |
-| One deletes a sentence, another types in it | What was typed stays, without the sentence | Use a [range deletion](#delete-a-range-and-what-was-typed-into-it) |
+| One deletes "color", another adds "u" to make it "colour" | "u" is left on its own | [Delete what was typed into deleted text](#delete-what-was-typed-into-deleted-text), in either order |
+| Both replace "Friday", with "Monday" and "Sunday" | "MondaySunday" or "SundayMonday" | [Keep the later replacement as a proposal](#keep-a-replacement-that-lost-as-a-proposal): the first to arrive wins |
+| One deletes a sentence, another types in it | What was typed stays, without the sentence | [Delete what was typed into deleted text](#delete-what-was-typed-into-deleted-text) |
 | Both type forward at the same spot | Each writer's text stays together | Nothing to do |
 | Both type backward, or prepend List items one at a time, at the same spot | Interleaved when their batches arrive interleaved, as when both are online | Write each run of items in one transaction, or sort by a field rather than by position |
 | One moves an item, another inserts after it | The insertion stays at the item's old place | Nothing: the item moved, its neighbors did not |
@@ -35,85 +35,67 @@ Moving a paragraph means deleting it and inserting a copy. Delete the line break
 
 ## Conflict-aware edits
 
-The paper proposes two edits for words and sentences:
-
-- **A range deletion** deletes everything between its first and last characters when it arrives, including what other writers typed there meanwhile.
-- **A conditional edit** applies only if the word is unchanged when it arrives. Otherwise the server [rejects](server-wire.md#accept-transform-or-reject) the batch, and the writer's edit is undone.
-
-Neither is a built-in operation. Build them with a [server policy](server-wire.md#accept-transform-or-reject): the writer marks its batch with an intent, a Map entry written in the same transaction, and the server's `resolve` reads the intent, rewrites or rejects the batch, and drops the intent so it is never stored.
+The paper proposes two edits for words and sentences: a range deletion, which also deletes what other writers typed inside the range meanwhile, and a conditional edit, which applies only if the word is unchanged. Both depend on which edits were made at the same time, and the server knows: every batch carries `baseSeq`, the last commit its writer had seen, and a [server policy](server-wire.md#see-what-the-writer-had-not-seen) gets the commits other writers made after it as `concurrent`. Writers make plain edits, and the server decides the same way whichever edit arrives first.
 
 ```ts
-import { createServer, defineDocument, map, text, type ClientDocument, type CursorRange } from "@articollab/core";
+import { createServer, defineDocument, map, text, type Cursor, type ServerResolver } from "@articollab/core";
 
-type Intent =
-  | { kind: "deleteRange"; range: CursorRange }
-  | { kind: "editWord"; range: CursorRange; original: string };
+type Proposal = { at: Cursor; text: string };
 
-export const Note = defineDocument({ body: text(), intents: map<Intent>() });
+export const Draft = defineDocument({ body: text(), proposals: map<Proposal>() });
+type Policy = ServerResolver<typeof Draft.definition>;
 ```
 
-Check intents with a [payload schema](collections.md#validate-payloads) in a real app.
-
-### Delete a range and what was typed into it
+### Delete what was typed into deleted text
 
 ```ts
-function deleteRange(doc: ClientDocument<typeof Note.definition>, index: number, count: number) {
-  doc.transact(() => {
-    doc.state.intents.set(crypto.randomUUID(), { kind: "deleteRange", range: doc.state.body.rangeAt(index, count) });
-    doc.state.body.delete(index, count);
-  });
-}
+const dropStranded: Policy = ({ batch, concurrent }) => {
+  const stranded = concurrent?.textInsideDeletions("body", batch.operations) ?? [];
+  if (stranded.length === 0) return batch.operations;
+  return [...batch.operations, { type: "text/delete", path: "body", ranges: stranded.map((start) => ({ start, count: 1 })) }];
+};
 ```
 
-### Apply an edit only if the word is unchanged
+`textInsideDeletions` finds, in either order:
+
+- text this batch typed into text that a concurrent commit deleted;
+- text a concurrent commit typed into text that this batch deletes.
+
+Inside means between two characters that were next to each other for the writer who deleted them, as that writer saw the text when deleting, so text typed right before or after the deleted text stays, and so does text the deleting writer had already seen. The policy deletes the typed characters rather than dropping their insertion, so the writer's later edits next to them still apply.
+
+### Keep a replacement that lost as a proposal
+
+A batch that types text in place of text a concurrent commit already deleted replaced something another writer replaced first. `lostReplacements` finds that typed text, run by run; keep each run as a proposal instead:
 
 ```ts
-function editWord(doc: ClientDocument<typeof Note.definition>, index: number, count: number, edit: () => void) {
-  const original = Array.from(doc.state.body.toString()).slice(index, index + count).join("");
-  doc.transact(() => {
-    doc.state.intents.set(crypto.randomUUID(), { kind: "editWord", range: doc.state.body.rangeAt(index, count), original });
-    edit();
-  });
-}
+const proposeReplacements: Policy = ({ batch, concurrent }) => {
+  const lost = concurrent?.lostReplacements("body", batch.operations) ?? [];
+  if (lost.length === 0) return batch.operations;
+  // Keep the typed text, deleted: the writer's later edits may be next to it.
+  return [
+    ...batch.operations,
+    { type: "text/delete", path: "body", ranges: lost.flatMap((run) => run.ranges) },
+    ...lost.map((run, index) => ({ type: "map/set" as const, path: "proposals" as const,
+      key: `${batch.clientId}:${batch.seq}:${index}`, value: { at: run.at, text: run.text } })),
+  ];
+};
 
-// "color" → "colour": only the "u" is new.
-editWord(doc, 4, 5, () => { doc.state.body.insert(8, "u"); });
-```
-
-### Resolve intents on the server
-
-```ts
-const server = createServer(Note, {
-  resolve({ batch, state }) {
-    const tags = batch.operations.filter((operation) => operation.path === "intents");
-    const rest = batch.operations.filter((operation) => operation.path !== "intents");
-    if (tags.length === 0) return rest;
-    const tag = tags[0]!;
-    if (tags.length > 1 || tag.type !== "map/set") return [];
-
-    // The range as the server has it now.
-    const body = state.body;
-    const range = body.rangeIndex(tag.value.range);
-    if (range === undefined) return [];
-    const now = Array.from(body.toString()).slice(range.index, range.index + range.count);
-
-    if (tag.value.kind === "editWord") return now.join("") === tag.value.original ? rest : [];
-    // Delete every character now in the range, instead of only those the writer saw.
-    const ids = now.map((_, offset) => body.cursorAt(range.index + offset, "right").anchor!);
-    const kept = rest.filter((operation) => operation.type !== "text/delete");
-    return ids.length === 0 ? kept : [...kept, { type: "text/delete", path: "body", ranges: ids.map((start) => ({ start, count: 1 })) }];
-  },
+const server = createServer(Draft, {
+  // Find stranded text in the writer's own edits, before the proposals add their deletion.
+  resolve: (context) => proposeReplacements({ ...context, batch: { ...context.batch, operations: dropStranded(context) } }),
 });
 ```
 
-A real policy also checks that a conditional edit only changes text inside its range.
+A run is lost when the character before it or after it, as its writer saw the text, was deleted by both this batch and a concurrent commit. The rest of the batch lands as it is: typing elsewhere, other deletions and formatting.
+
+The writer whose replacement lost sees its text go and the proposal appear; an app can show it next to the word, with a button that applies it.
 
 ### What they guarantee
 
-- A range deletion takes what the server already has in the range. Text typed into it that arrives later still lands, so when both writers edit the same word, both should use these edits: a range deletion with a conditional edit deletes the whole word in either order.
-- The resolver replaces every deletion in a tagged batch with the range deletion, so put each range deletion in a batch of its own, as `deleteRange` does: another deletion in the same batch would be dropped without a rejection.
-- A plain edit is never checked. Arriving after a conditional replacement, it lands next to the replacement.
-- Text added right after a word, such as "-ish" after "Friday", is outside the word's range, so a conditional edit of the word does not see it.
-- A Map [`expect`](collections.md#write-only-if-unchanged) is built in and works the same way: the server checks it against what it has when the batch arrives, not against what the writer saw.
+- Both work whichever edit arrives first, with plain edits and no tags in the document. The [tests](https://github.com/EastSun5566/articollab/blob/main/test/concurrency-scenarios.test.ts) check each in both orders, offline and typed a character at a time.
+- Every deletion takes the concurrent typing inside it, not only a selection the writer deleted. Two writers deleting next to each other at the same time also take what a third typed between them.
+- A replacement becomes a proposal when another writer deleted the text next to it first, whether that writer replaced it or only deleted it. A deletion that only overlaps another, with typing elsewhere in the batch, is not a replacement.
+- `concurrent` is `null` for a batch from a writer before 0.16, or when its `baseSeq` is older than the commits the server keeps. The edits then land as they would without the policies. Raise `maxHistory` for writers that stay offline long, or reject such batches.
+- A Map [`expect`](collections.md#write-only-if-unchanged) is built in and checks values instead: the server compares them with what it has when the batch arrives.
 
 [Previous: Concepts](concepts.md) · [Next: Collections](collections.md)

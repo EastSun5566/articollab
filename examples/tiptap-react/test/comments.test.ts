@@ -109,6 +109,6 @@ describe("comment rules", () => {
     const snapshot = server.snapshot();
     const state = createClient(Note, { clientId: "reader", snapshot, onBatch() {} }).state;
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A forged batch, on purpose.
-    assert.deepEqual(notePolicy({ batch: batch as unknown as ClientBatch<NoteOperation>, snapshot, state }), []);
+    assert.deepEqual(notePolicy({ batch: batch as unknown as ClientBatch<NoteOperation>, snapshot, state, concurrent: null }), []);
   });
 });

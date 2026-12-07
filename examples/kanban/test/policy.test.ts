@@ -201,7 +201,7 @@ describe("Kanban board under concurrent edits", () => {
     deleteCard(doc, "seed-sketch");
     assert.equal(batches.length, 5);
     const state = createClient(Board, { clientId: "reader", snapshot, onBatch() {} }).state;
-    for (const batch of batches) assert.equal(resolveBoard({ batch, snapshot, state }), batch.operations);
+    for (const batch of batches) assert.equal(resolveBoard({ batch, snapshot, state, concurrent: null }), batch.operations);
   });
 });
 

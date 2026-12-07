@@ -78,6 +78,7 @@ The entrypoint also exports these types, grouped by role rather than implementat
 | `ServerClientSession` | One open writer session from `server.listClients()`. |
 | `ValueSetOperation`, `ListInsertOperation`, `ListDeleteOperation`, `ListSetOperation`, `ListMoveOperation`, `ListOperation`, `TextInsertOperation`, `TextDeleteOperation`, `TextMarkOperation`, `TextBlockOperation`, `TextEmbedOperation`, `TextSetOperation`, `TextOperation`, `TextIdRange`, `MapSetOperation`, `MapDeleteOperation`, `MapOperation`, `CounterAddOperation`, `CounterMapAddOperation`, `CounterMapDeleteOperation`, `CounterMapOperation`, `Operation`, `DocumentOperation` | Collection wire operations; `DocumentOperation<S>` restricts path and payload to a schema. |
 | `ClientBatchRef`, `ClientBatch`, `ServerCommit`, `ServerReceipt`, `ServerReplayEntry` | Batch identity, authoritative result, local routing metadata and retry entries. |
+| `ConcurrentChanges` | What a resolver's `concurrent` holds: the commits a batch's writer had not seen. |
 | `ServerLogEntry` | One recorded server change: a session opened or closed, a batch processed with its commit, or a server write. |
 | `LocalChangeEvent`, `ServerChangeEvent`, `ChangeEvent`, `PendingReplayConflict` | Local/server notifications and the first blocked pending operation. |
 | `DiscardEvent` | This writer's List sets and moves that had no effect because their element was already deleted. |
@@ -575,13 +576,23 @@ An operation that is well formed but cannot apply to the current state is a coll
 
 #### Resolvers
 
-- An optional `resolve({ batch, snapshot, state })` sees owned frozen batch containers and the authoritative document before the batch, as a snapshot and as `state`.
+- An optional `resolve({ batch, snapshot, state, concurrent })` sees owned frozen batch containers and the authoritative document before the batch, as a snapshot and as `state`, and the [commits its writer had not seen](#concurrent-changes) as `concurrent`.
 - `state` reads like a client's `doc.state` and shares the server's immutable state, so building it costs O(number of paths), not O(document). Its collections throw `TypeError` on any edit. `snapshot` is built on first read.
 - Return the original operations to accept, any valid operation array to transform, or `[]` to reject the effect.
 - A `map/update` names only some fields. To check the value it leaves, `applyMapUpdate(value, operation)` computes it as the server does, or returns `undefined` if the update does not apply to `value`. A policy that checks `map/set` and lets every other operation through also lets `map/update` through unchecked.
 - After the resolver, the server rejects the batch if a `map/update` in its result does not apply or leaves a value its payload schema refuses; see [Map](#map).
 - It must be a pure synchronous decision. Returning a promise or a non-array, throwing, or producing invalid authoritative operations leaves state, sequences, retry entries and history unchanged.
 - To transform a Text insertion while reusing its start ID, keep its code-point length. Insertions of another length, or created by the server, need application-supplied globally unique ID ranges that cannot collide with client pending work; the package has no server ID generator.
+
+#### Concurrent changes
+
+- A client sets `batch.baseSeq` to the last server commit it had applied when it made the batch. Pending batches keep it through checkpoints, `rebase()` and reconnects. `decodeClientBatch` accepts it as a non-negative safe integer, or its absence, from writers before 0.16.
+- `server.receive()` throws `RangeError` for a `baseSeq` past the server's last commit, with state, sequences, sessions and history unchanged.
+- `concurrent` holds the commits after `baseSeq` up to the one before the batch, without the batch writer's own: its `commits`, oldest first. The server's own writes count. It is `null` when the batch has no `baseSeq` or that history was evicted (`maxHistory`). It is built on first read and, like `snapshot`, keeps showing what it showed for the batch.
+- `keys(path)` is the set of Map or CounterMap keys those commits set, updated, deleted or added to. `inserted(path, id)` and `deleted(path, id)` say whether they inserted or deleted a List or Text element.
+- `textInsideDeletions(path, operations)`, for a Text path, returns the element IDs that, once `operations` apply to the document before the batch, sit between two elements that a deletion they were concurrent with removed, both next to each other for the writer who deleted them: text the batch typed into what those commits deleted, and text those commits typed into what `operations` delete. Text typed right before or after deleted text is not inside it. Each deletion is judged as its writer saw the text: by the `baseSeq` of that commit's batch, which the server keeps with its history. For a commit restored from a checkpoint or log before 0.16, the server takes it to have seen everything before it. Pass the writer's operations, before adding deletions of your own: those count as the batch's. It throws `TypeError` for a path that is not Text.
+- `lostReplacements(path, operations)`, for a Text path, returns the text the batch typed in place of text a concurrent commit had already deleted, as runs `{ at, text, ranges }`: a run's first or last character sits, as the batch's writer saw the text, right after or before an element both the batch and a concurrent commit deleted. `at` is a Cursor right after the element the run was typed after, and `ranges` are its elements, ready for a `text/delete`. Typing elsewhere in the batch is not in it. It throws `TypeError` for a path that is not Text.
+- `baseSeq` is the writer's own claim. Use `concurrent` to merge edits, not to grant permissions.
 
 #### `reject()`
 
@@ -700,7 +711,8 @@ An operation that is well formed but cannot apply to the current state is a coll
 
 #### Server checkpoints
 
-- `server.checkpoint()` is `{ snapshot, lastClientNumber, clients, history }`.
+- `server.checkpoint()` is `{ snapshot, lastClientNumber, clients, history }`, plus `historyBaseSeqs` when known.
+- `historyBaseSeqs` lists `[serverSeq, baseSeq]` for the history commits whose batch's `baseSeq` is known, in ascending `serverSeq`, each `baseSeq` below its `serverSeq`. It is absent when none is known. Restore ignores pairs for commits not in `history`, so a checkpoint with its history replaced still restores. For a commit without a pair, `concurrent` takes it to have seen everything before it.
 - Each open client entry is `{ clientId, replay }`. `replay` is `null` until the first successful batch, then `{ batch, commit }`.
 - `lastClientNumber` is a non-negative safe integer. Entries must be unique canonical issued IDs no greater than it. Closed sessions are absent.
 - Restore keeps authoritative state, allocation progress, open sessions, retries and history. Callbacks, history capacity and `maxClients` are not saved.

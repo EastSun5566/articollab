@@ -1,4 +1,5 @@
 import { equalsId, type ElementId } from "articulated";
+import { concurrentChanges, type ConcurrentChanges, type RetainedCommit } from "./concurrent.ts";
 
 import {
   freezeListOperation,
@@ -137,6 +138,11 @@ export interface ClientBatch<TOperation extends Operation = Operation>
   readonly operations: readonly TOperation[];
   /** The schema version it was made under, when the schema has one. */
   readonly version?: number;
+  /**
+   * The last server commit its writer had applied when it made the batch. Commits after it were
+   * made concurrently, without the writer seeing them. Absent from batches of writers before 0.16.
+   */
+  readonly baseSeq?: number;
 }
 
 /** The first batch that cannot currently be replayed on authoritative state. */
@@ -282,6 +288,11 @@ export interface ServerCheckpoint<
     readonly replay: ServerReplayEntry<DocumentOperation<S>> | null;
   }[];
   readonly history: readonly ServerCommit<DocumentOperation<S>>[];
+  /**
+   * `[serverSeq, baseSeq]` for the history commits whose batch's `baseSeq` is known, in order. Pairs
+   * for commits not in `history` are ignored. Absent when none is known, and before 0.16.
+   */
+  readonly historyBaseSeqs?: readonly (readonly [serverSeq: number, baseSeq: number])[];
 }
 
 /**
@@ -325,6 +336,12 @@ export interface ServerResolveContext<S extends SchemaShape> {
    * collections throw if edited.
    */
   readonly state: DocumentState<S>;
+  /**
+   * What other writers changed after the last commit the batch's writer had seen, or null when that
+   * is unknown: the batch has no `baseSeq`, from a writer before 0.16, or the server no longer keeps
+   * commits that old (`maxHistory`).
+   */
+  readonly concurrent: ConcurrentChanges<S> | null;
 }
 
 export type ServerResolver<S extends SchemaShape> = (
@@ -425,15 +442,20 @@ function restoreServerCheckpoint<S extends SchemaShape>(
   readonly clients: Map<string, ServerReplayEntry<DocumentOperation<S>> | null>;
   readonly lastClientNumber: number;
   readonly history: readonly ServerCommit<DocumentOperation<S>>[];
+  readonly baseSeqs: Map<number, number>;
   readonly nextServerSeq: number;
 } {
   // Use the same structural and cross-entry validation at both restore boundaries.
   const owned = decodeServerCheckpoint(schema, checkpoint);
+  // Only the history's own commits: a pair for a later sequence would outlive a new commit there.
+  const kept = new Set(owned.history.map((commit) => commit.serverSeq));
+  const baseSeqs = new Map((owned.historyBaseSeqs ?? []).filter(([serverSeq]) => kept.has(serverSeq)));
   return {
     states: initialStates(schema, owned.snapshot),
     clients: new Map(owned.clients.map((entry) => [entry.clientId, entry.replay])),
     lastClientNumber: owned.lastClientNumber,
     history: owned.history,
+    baseSeqs,
     nextServerSeq: owned.snapshot.serverSeq + 1,
   };
 }
@@ -1363,6 +1385,7 @@ export class ClientDocument<S extends SchemaShape> {
     const batch: ClientBatch<DocumentOperation<S>> = Object.freeze({
       clientId: this.clientId,
       seq: this.nextSeq++,
+      baseSeq: this.lastServerSeq,
       operations,
       ...(version === undefined ? {} : { version }),
     });
@@ -1545,6 +1568,8 @@ export class ServerDocument<S extends SchemaShape> {
   /** Retained commits are `history[historyStart..]`; evicted entries are dropped in amortized batches. */
   private history: ServerCommit<DocumentOperation<S>>[];
   private historyStart = 0;
+  /** The `baseSeq` of each retained commit's batch, by server sequence, where it is known. */
+  private readonly baseSeqs: Map<number, number>;
   private readonly resolve: ServerResolver<S> | undefined;
   private readonly schema: DocumentSchema<S>;
   private readonly definition: Readonly<S>;
@@ -1590,6 +1615,8 @@ export class ServerDocument<S extends SchemaShape> {
     this.lastClientNumber = restored?.lastClientNumber ?? 0;
     this.history =
       maxHistory === 0 ? [] : (restored?.history ?? []).slice(-maxHistory);
+    const firstKept = this.history[0]?.serverSeq ?? Infinity;
+    this.baseSeqs = new Map([...restored?.baseSeqs ?? []].filter(([serverSeq]) => serverSeq >= firstKept));
     this.nextServerSeq = restored?.nextServerSeq ?? 1;
     this.resolve = options.resolve;
     if (options.log !== undefined) this.applyLog(schema, options.log);
@@ -1625,7 +1652,7 @@ export class ServerDocument<S extends SchemaShape> {
         applyOperations(next, commit.operations);
         this.authoritativeStates = next;
         if (entry.type === "batch") this.clients.set(entry.batch.clientId, Object.freeze({ batch: entry.batch, commit }));
-        this.retain(commit);
+        this.retain(commit, entry.type === "batch" ? entry.batch.baseSeq : commit.serverSeq - 1);
         this.nextServerSeq++;
       }
     }
@@ -1747,7 +1774,45 @@ export class ServerDocument<S extends SchemaShape> {
         [...this.clients].map(([clientId, replay]) => Object.freeze({ clientId, replay }))
       ),
       history: Object.freeze(this.history.slice(this.historyStart)),
+      ...this.historyBaseSeqs(),
     });
+  }
+
+  private historyBaseSeqs(): Pick<ServerCheckpoint<S>, "historyBaseSeqs"> {
+    const pairs = this.history.slice(this.historyStart).flatMap((commit) => {
+      const base = this.baseSeqs.get(commit.serverSeq);
+      return base === undefined ? [] : [Object.freeze([commit.serverSeq, base] as const)];
+    });
+    return pairs.length === 0 ? {} : { historyBaseSeqs: Object.freeze(pairs) };
+  }
+
+  /** Other writers' commits after the batch's `baseSeq`, up to `watermark`, or null if unknown. */
+  private concurrentWith(
+    batch: ClientBatch<DocumentOperation<S>>, watermark: number, states: ReadonlyMap<string, CollectionState>
+  ): ConcurrentChanges<S> | null {
+    if (batch.baseSeq === undefined) return null;
+    const later = this.commitsSince(batch.baseSeq);
+    if (later === null) return null;
+    // A writer's own earlier batches were on its copy when it made this one.
+    return concurrentChanges<S>({
+      commits: Object.freeze(later.filter((commit) => commit.serverSeq <= watermark && commit.source.clientId !== batch.clientId)),
+      clientId: batch.clientId, baseSeq: batch.baseSeq, states,
+      retained: (from) => this.retainedAfter(from, watermark),
+    });
+  }
+
+  /** Retained commits after `from`, or after the oldest retained one, up to `watermark`, with their bases. */
+  private retainedAfter(from: number, watermark: number): { readonly from: number; readonly commits: readonly RetainedCommit[] } {
+    const first = this.history[this.historyStart];
+    if (first === undefined) return { from, commits: [] };
+    const start = Math.max(from, first.serverSeq - 1);
+    const commits: RetainedCommit[] = [];
+    for (let index = this.historyStart + start - first.serverSeq + 1; index < this.history.length; index++) {
+      const commit = this.history[index]!;
+      if (commit.serverSeq > watermark) break;
+      commits.push({ commit, baseSeq: this.baseSeqs.get(commit.serverSeq) ?? commit.serverSeq - 1 });
+    }
+    return { from: start, commits };
   }
 
   /** Returns every later commit, or null if any required history was evicted. */
@@ -1767,10 +1832,14 @@ export class ServerDocument<S extends SchemaShape> {
   }
 
   /** Appends to retained history in amortized O(1); runs only after the commit is fully applied. */
-  private retain(commit: ServerCommit<DocumentOperation<S>>): void {
+  private retain(commit: ServerCommit<DocumentOperation<S>>, baseSeq: number | undefined): void {
     if (this.maxHistory === 0) return;
     this.history.push(commit);
-    if (this.history.length - this.historyStart > this.maxHistory) this.historyStart++;
+    if (baseSeq !== undefined) this.baseSeqs.set(commit.serverSeq, baseSeq);
+    if (this.history.length - this.historyStart > this.maxHistory) {
+      this.baseSeqs.delete(this.history[this.historyStart]!.serverSeq);
+      this.historyStart++;
+    }
     // Compact once the evicted prefix is at least as long as the retained window.
     if (this.historyStart >= Math.max(this.maxHistory, 1024)) {
       this.history = this.history.slice(this.historyStart);
@@ -1837,10 +1906,15 @@ export class ServerDocument<S extends SchemaShape> {
 
       // A cancelled batch is never applied, so it may come from any version.
       if (!reject && batch.version !== this.version) throw new SchemaVersionError(this.version, batch.version);
+      const { baseSeq } = batch;
+      if (baseSeq !== undefined && (!Number.isSafeInteger(baseSeq) || baseSeq < 0 || baseSeq >= this.nextServerSeq)) {
+        throw new RangeError(`Batch baseSeq must be from 0 to the server's last commit, ${this.nextServerSeq - 1}: ${baseSeq}`);
+      }
       const incomingOperations = freezeOperations(batch.operations);
       const ownedBatch: ClientBatch<DocumentOperation<S>> = Object.freeze({
         clientId: batch.clientId,
         seq: batch.seq,
+        ...(baseSeq === undefined ? {} : { baseSeq }),
         operations: incomingOperations,
         ...(batch.version === undefined ? {} : { version: batch.version }),
       });
@@ -1853,6 +1927,8 @@ export class ServerDocument<S extends SchemaShape> {
       const watermark = this.nextServerSeq - 1;
       let snapshot: DocumentSnapshot<S> | undefined;
       let state: DocumentState<S> | undefined;
+      let concurrent: ConcurrentChanges<S> | null | undefined;
+      const findConcurrent = () => this.concurrentWith(ownedBatch, watermark, states);
       const schema = this.schema;
       const resolvedOperations =
         reject
@@ -1870,6 +1946,10 @@ export class ServerDocument<S extends SchemaShape> {
                     return state ??= serverClient(schema, "resolver", states, watermark, true, () => {
                       throw new TypeError("The resolver's state is read-only");
                     }).state;
+                  },
+                  get concurrent(): ConcurrentChanges<S> | null {
+                    if (concurrent === undefined) concurrent = findConcurrent();
+                    return concurrent;
                   },
                 })
               );
@@ -1895,7 +1975,7 @@ export class ServerDocument<S extends SchemaShape> {
       });
       this.authoritativeStates = nextAuthoritativeStates;
       if (!trusted) this.clients.set(ownedBatch.clientId, Object.freeze({ batch: ownedBatch, commit }));
-      this.retain(commit);
+      this.retain(commit, ownedBatch.baseSeq);
       this.nextServerSeq++;
       return Object.freeze({ commit, replayed: false });
     } finally {

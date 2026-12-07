@@ -832,12 +832,14 @@ function decodeClientBatchAt<S extends SchemaShape>(
 ): ClientBatch<DocumentOperation<S>> {
   const record = decodeRecord(input, path, "Client batch");
   const hasVersion = Object.hasOwn(record, "version");
-  requireExactFields(record, path, hasVersion ? ["clientId", "seq", "operations", "version"] : ["clientId", "seq", "operations"]);
+  const hasBaseSeq = Object.hasOwn(record, "baseSeq");
+  requireFields(record, path, ["clientId", "seq", "operations"], ["version", "baseSeq"]);
   return Object.freeze({
     clientId: decodeString(
       record.clientId, [...path, "clientId"], "Client id", true
     ),
     seq: decodeSafeInteger(record.seq, [...path, "seq"], "Client sequence", 1),
+    ...(hasBaseSeq ? { baseSeq: decodeSafeInteger(record.baseSeq, [...path, "baseSeq"], "Base server sequence", 0) } : {}),
     operations: decodeOperations(
       schema, record.operations, [...path, "operations"], false
     ),
@@ -1102,7 +1104,7 @@ export function decodeServerCheckpoint<S extends SchemaShape>(
   input: unknown
 ): ServerCheckpoint<S> {
   const record = decodeRecord(input, [], "Server checkpoint");
-  requireExactFields(record, [], ["snapshot", "lastClientNumber", "clients", "history"]);
+  requireFields(record, [], ["snapshot", "lastClientNumber", "clients", "history"], ["historyBaseSeqs"]);
   const snapshot = decodeSnapshotAt(schema, record.snapshot, ["snapshot"]);
   const lastClientNumber = decodeSafeInteger(
     record.lastClientNumber, ["lastClientNumber"], "Client allocation counter", 0
@@ -1198,5 +1200,18 @@ export function decodeServerCheckpoint<S extends SchemaShape>(
       }
     }
   }
-  return Object.freeze({ snapshot, lastClientNumber, clients, history });
+  if (record.historyBaseSeqs === undefined) return Object.freeze({ snapshot, lastClientNumber, clients, history });
+  let previous = 0;
+  const historyBaseSeqs = Object.freeze(decodeDenseArray(record.historyBaseSeqs, ["historyBaseSeqs"], "History base sequences").map((entry, index) => {
+    const path = ["historyBaseSeqs", index];
+    const pair = decodeDenseArray(entry, path, "History base sequence");
+    if (pair.length !== 2) fail(path, "must be [serverSeq, baseSeq]");
+    const serverSeq = decodeSafeInteger(pair[0], [...path, 0], "Server sequence", 1);
+    const baseSeq = decodeSafeInteger(pair[1], [...path, 1], "Base server sequence", 0);
+    if (serverSeq <= previous) fail([...path, 0], "must follow the previous pair's");
+    if (baseSeq >= serverSeq) fail([...path, 1], "must be before its commit");
+    previous = serverSeq;
+    return Object.freeze([serverSeq, baseSeq] as const);
+  }));
+  return Object.freeze({ snapshot, lastClientNumber, clients, history, historyBaseSeqs });
 }

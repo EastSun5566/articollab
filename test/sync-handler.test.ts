@@ -246,6 +246,24 @@ describe("createSyncHandler", () => {
     for (const client of [a, b]) client.close();
   });
 
+  it("carries each batch's baseSeq to the resolver, which sees the commits its writer had not", async () => {
+    const seen: { baseSeq: number | undefined; concurrent: number[] | undefined }[] = [];
+    const server = createServer(Board, { resolve(context) {
+      seen.push({ baseSeq: context.batch.baseSeq, concurrent: context.concurrent?.commits.map((commit) => commit.serverSeq) });
+      return context.batch.operations;
+    } });
+    const handle = createSyncHandler(Board, server);
+    const transport = createHttpTransport({ url: base, fetch: async (input, init) => handle(new Request(input, init)) });
+    const a = await connectSync(Board, { transport, pollInterval: 0 });
+    const b = await connectSync(Board, { transport, pollInterval: 0 });
+    a.doc.state.items.push("from A");
+    b.doc.state.items.push("from B, made before A's arrived");
+    assert.equal(await a.sync(), true);
+    assert.equal(await b.sync(), true);
+    assert.deepEqual(seen, [{ baseSeq: 0, concurrent: [] }, { baseSeq: 0, concurrent: [1] }]);
+    for (const client of [a, b]) client.close();
+  });
+
   it("runs the documented example: a lost response is acknowledged, not duplicated, then pushed", async () => {
     const result = await runSyncAdapterDemo();
     assert.deepEqual([...result.items].sort(), ["Pushed to A", "Written by A", "Written by B"]);

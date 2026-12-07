@@ -496,6 +496,16 @@ export class TextState {
     return this.idList.knownIds.indexOf(id);
   }
 
+  /** The known element at `index` among all known elements, tombstones included. */
+  knownIdAt(index: number): ElementId {
+    return this.idList.knownIds.at(index);
+  }
+
+  /** How many elements are known, tombstones included. */
+  get knownLength(): number {
+    return this.idList.knownIds.length;
+  }
+
   cursorAt(index: number, bind?: Cursor["bind"]): Cursor {
     return cursorAt(this.idList, index, bind);
   }
