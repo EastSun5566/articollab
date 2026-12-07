@@ -1,4 +1,5 @@
 import { equalsId, type ElementId } from "articulated";
+import { concurrentChanges, type ConcurrentChanges } from "./concurrent.ts";
 
 import {
   freezeListOperation,
@@ -330,6 +331,12 @@ export interface ServerResolveContext<S extends SchemaShape> {
    * collections throw if edited.
    */
   readonly state: DocumentState<S>;
+  /**
+   * What other writers changed after the last commit the batch's writer had seen, or null when that
+   * is unknown: the batch has no `baseSeq`, from a writer before 0.16, or the server no longer keeps
+   * commits that old (`maxHistory`).
+   */
+  readonly concurrent: ConcurrentChanges<S> | null;
 }
 
 export type ServerResolver<S extends SchemaShape> = (
@@ -1756,6 +1763,16 @@ export class ServerDocument<S extends SchemaShape> {
     });
   }
 
+  /** Other writers' commits after the batch's `baseSeq`, up to `watermark`, or null if unknown. */
+  private concurrentWith(batch: ClientBatch<DocumentOperation<S>>, watermark: number): ConcurrentChanges<S> | null {
+    if (batch.baseSeq === undefined) return null;
+    const later = this.commitsSince(batch.baseSeq);
+    if (later === null) return null;
+    // A writer's own earlier batches were on its copy when it made this one.
+    return concurrentChanges(Object.freeze(later.filter((commit) =>
+      commit.serverSeq <= watermark && commit.source.clientId !== batch.clientId)));
+  }
+
   /** Returns every later commit, or null if any required history was evicted. */
   commitsSince(
     serverSeq: number
@@ -1864,6 +1881,8 @@ export class ServerDocument<S extends SchemaShape> {
       const watermark = this.nextServerSeq - 1;
       let snapshot: DocumentSnapshot<S> | undefined;
       let state: DocumentState<S> | undefined;
+      let concurrent: ConcurrentChanges<S> | null | undefined;
+      const findConcurrent = () => this.concurrentWith(ownedBatch, watermark);
       const schema = this.schema;
       const resolvedOperations =
         reject
@@ -1881,6 +1900,10 @@ export class ServerDocument<S extends SchemaShape> {
                     return state ??= serverClient(schema, "resolver", states, watermark, true, () => {
                       throw new TypeError("The resolver's state is read-only");
                     }).state;
+                  },
+                  get concurrent(): ConcurrentChanges<S> | null {
+                    if (concurrent === undefined) concurrent = findConcurrent();
+                    return concurrent;
                   },
                 })
               );
