@@ -1367,6 +1367,7 @@ describe("client runtime", () => {
       {
         clientId: "client-1",
         seq: 1,
+        baseSeq: 0,
         operations: [{ type: "value/set", path: "count", value: 1 }],
       },
     ]);
@@ -1420,6 +1421,7 @@ describe("client runtime", () => {
     assert.deepEqual(batches, [{
       clientId: "client-1",
       seq: 1,
+      baseSeq: 0,
       operations: [
         { type: "value/set", path: "count", value: 1 },
         { type: "value/set", path: "count", value: 2 },
@@ -1457,6 +1459,7 @@ describe("client runtime", () => {
     assert.deepEqual(batches, [{
       clientId: "client-1",
       seq: 1,
+      baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 3 }],
     }]);
     assert.deepEqual(doc.checkpoint().pendingBatches, batches);
@@ -1486,6 +1489,7 @@ describe("client runtime", () => {
     assert.deepEqual(batches, [{
       clientId: "client-1",
       seq: 1,
+      baseSeq: 0,
       operations: [
         { type: "value/set", path: "count", value: 1 },
         { type: "value/set", path: "count", value: 2 },
@@ -1527,6 +1531,7 @@ describe("client runtime", () => {
     assert.deepEqual(firstPending.pendingBatches, [{
       clientId: "client-1",
       seq: 1,
+      baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 1 }],
     }]);
     assert.deepEqual(changes, []);
@@ -1579,6 +1584,7 @@ describe("client runtime", () => {
     assert.deepEqual(doc.checkpoint().pendingBatches, [{
       clientId: "client-1",
       seq: 1,
+      baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 1 }],
     }]);
 

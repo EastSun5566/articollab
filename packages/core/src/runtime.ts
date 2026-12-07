@@ -137,6 +137,11 @@ export interface ClientBatch<TOperation extends Operation = Operation>
   readonly operations: readonly TOperation[];
   /** The schema version it was made under, when the schema has one. */
   readonly version?: number;
+  /**
+   * The last server commit its writer had applied when it made the batch. Commits after it were
+   * made concurrently, without the writer seeing them. Absent from batches of writers before 0.16.
+   */
+  readonly baseSeq?: number;
 }
 
 /** The first batch that cannot currently be replayed on authoritative state. */
@@ -1363,6 +1368,7 @@ export class ClientDocument<S extends SchemaShape> {
     const batch: ClientBatch<DocumentOperation<S>> = Object.freeze({
       clientId: this.clientId,
       seq: this.nextSeq++,
+      baseSeq: this.lastServerSeq,
       operations,
       ...(version === undefined ? {} : { version }),
     });
@@ -1837,10 +1843,15 @@ export class ServerDocument<S extends SchemaShape> {
 
       // A cancelled batch is never applied, so it may come from any version.
       if (!reject && batch.version !== this.version) throw new SchemaVersionError(this.version, batch.version);
+      const { baseSeq } = batch;
+      if (baseSeq !== undefined && (!Number.isSafeInteger(baseSeq) || baseSeq < 0 || baseSeq >= this.nextServerSeq)) {
+        throw new RangeError(`Batch baseSeq must be from 0 to the server's last commit, ${this.nextServerSeq - 1}: ${baseSeq}`);
+      }
       const incomingOperations = freezeOperations(batch.operations);
       const ownedBatch: ClientBatch<DocumentOperation<S>> = Object.freeze({
         clientId: batch.clientId,
         seq: batch.seq,
+        ...(baseSeq === undefined ? {} : { baseSeq }),
         operations: incomingOperations,
         ...(batch.version === undefined ? {} : { version: batch.version }),
       });

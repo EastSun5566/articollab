@@ -832,12 +832,14 @@ function decodeClientBatchAt<S extends SchemaShape>(
 ): ClientBatch<DocumentOperation<S>> {
   const record = decodeRecord(input, path, "Client batch");
   const hasVersion = Object.hasOwn(record, "version");
-  requireExactFields(record, path, hasVersion ? ["clientId", "seq", "operations", "version"] : ["clientId", "seq", "operations"]);
+  const hasBaseSeq = Object.hasOwn(record, "baseSeq");
+  requireFields(record, path, ["clientId", "seq", "operations"], ["version", "baseSeq"]);
   return Object.freeze({
     clientId: decodeString(
       record.clientId, [...path, "clientId"], "Client id", true
     ),
     seq: decodeSafeInteger(record.seq, [...path, "seq"], "Client sequence", 1),
+    ...(hasBaseSeq ? { baseSeq: decodeSafeInteger(record.baseSeq, [...path, "baseSeq"], "Base server sequence", 0) } : {}),
     operations: decodeOperations(
       schema, record.operations, [...path, "operations"], false
     ),
