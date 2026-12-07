@@ -10,6 +10,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { brotliCompressSync, brotliDecompressSync, constants, gunzipSync, gzipSync } from "node:zlib";
 
+import { fragmentedEdits, inGroups } from "./fragmented-text.ts";
+
 import type {
   ClientBatch, ClientDocument, DocumentOperation, DocumentSnapshot, ServerCommit,
   ListChangeEvent, ListSchema, TextSchema, ValueSchema,
@@ -497,32 +499,14 @@ function fragmentedDocument(api: Api, size: number, maxHistory = 0, batchSize = 
   const schema = board(api), server = api.createServer(schema, { maxHistory });
   const doc = api.createClient(schema, { clientId: server.openClient(),
     onBatch(batch) { doc.receive(server.receive(batch).commit); } });
-  const oracle: string[] = [];
-  let seed = 42;
-  const choose = (bound: number) => {
-    seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5;
-    return (seed >>> 0) % bound;
-  };
-  const deleted = Math.floor(size / 4);
-  const edit = (count: number, operation: (index: number) => void) => {
-    for (let start = 0; start < count; start += batchSize) {
-      const end = Math.min(start + batchSize, count);
-      doc.transact(() => {
-        for (let index = start; index < end; index++) operation(index);
-      });
-    }
-  };
-  edit(size + deleted, (index) => {
-    const position = choose(oracle.length + 1), value = (index + 1) % 11 === 0 ? "😀" : "x";
-    doc.state.body.insert(position, value);
-    oracle.splice(position, 0, value);
-  });
-  edit(deleted, () => {
-    const position = choose(oracle.length);
-    doc.state.body.delete(position);
-    oracle.splice(position, 1);
-  });
-  const value = oracle.join("");
+  const { inserts, deletes, value } = fragmentedEdits(size);
+  const deleted = deletes.length;
+  inGroups(inserts, batchSize, (group) => doc.transact(() => {
+    for (const insert of group) doc.state.body.insert(insert.position, insert.value);
+  }));
+  inGroups(deletes, batchSize, (group) => doc.transact(() => {
+    for (const position of group) doc.state.body.delete(position);
+  }));
   assert.equal(doc.state.body.toString(), value);
   assert.equal(doc.state.body.length, size);
   assert.equal(doc.replayConflict, null);
