@@ -101,7 +101,7 @@ The entrypoint also exports these types, grouped by role rather than implementat
 | `Value<T>` | `.value` | `.value = next` or `.set(next)`; replace the whole JSON value. |
 | `List<T>` | `.length`, `.get(index)`, `.values()`, `.toArray()`, iteration | `.insert(index, value)`, `.push(value)`, `.delete(index)`; `.set(index, value)` updates one element and `.move(from, to)` repositions it, both without changing its ID. |
 | `Text` | `.length`, `.values()`, `.toString()`, iteration, `.attributesAt(index)`, `.toDelta(index?, count?)`, `.blockAt(index)`, `.blocks(index?, count?)` | `.insert(index, string)`, `.delete(index, count = 1)`, `.format(index, count, key, value)`, `.formatBlocks(index, count, key, value)`; Unicode code points. |
-| `MapCollection<T>` | `.size`, `.get(key)`, `.has(key)`, `.keys()`, `.values()`, `.entries()`, `.toObject()`, iteration of `[key, value]` | `.set(key, value)`, `.delete(key)`, `.clear()`; each key holds one whole JSON value. |
+| `MapCollection<T>` | `.size`, `.get(key)`, `.has(key)`, `.keys()`, `.values()`, `.entries()`, `.toObject()`, iteration of `[key, value]` | `.set(key, value)`, `.update(key, fields, { expect })`, `.delete(key)`, `.clear()`; each key holds one JSON value, and `update` changes some top-level fields of an object value. |
 | `Counter` | `.value` | `.add(delta)`; a safe integer. |
 | `CounterMap` | `.size`, `.get(key)`, `.has(key)`, `.keys()`, `.values()`, `.entries()`, `.toObject()`, iteration of `[key, count]` | `.add(key, delta)`, `.delete(key)`, `.clear()`; one safe integer per key, 0 when absent. |
 
@@ -145,8 +145,9 @@ The entrypoint also exports these types, grouped by role rather than implementat
 
 - Anything else throws `TypeError` when the schema is defined.
 - The payload type is the schema's input type and must be JSON-compatible. `value()` validates its initial value.
-- **Checked locally**, after JSON validation, by Value set, List insert, push and set, Map set, Text `format()`, `formatBlocks()`, `insertEmbed()` and `setEmbed()`, and the undo manager's writes. These throw before changing state, pending work, sequences or ID allocation.
+- **Checked locally**, after JSON validation, by Value set, List insert, push and set, Map set and update (the merged value), Text `format()`, `formatBlocks()`, `insertEmbed()` and `setEmbed()`, and the undo manager's writes. These throw before changing state, pending work, sequences or ID allocation.
 - **Checked by `server.receive()`** for each `value/set`, `list/insert`, `list/set`, `map/set`, `text/mark`, `text/block`, `text/embed` and `text/set` of the incoming batch: after the namespace check, before the resolver runs, and again on the resolver's output before it is applied.
+- A `map/update` names only some fields, so the server checks the value it produces as it applies the batch. A failure rejects the batch instead of throwing; see [Map](#map).
 - A server rejection throws with state, sequences, sessions and history unchanged. Trusted code can then cancel the batch with `server.reject(originalBatch)`, which checks no payloads.
 - Not checked by decoders, client `receive()`, snapshots or checkpoints: their data comes from the server or from state that already passed.
 - Failures throw `PayloadValidationError`, a `TypeError` with a frozen `path` (the collection path, plus the key for a Map) and the schema's frozen `issues`. Its message names the path and the first issue.
@@ -223,6 +224,9 @@ The entrypoint also exports these types, grouped by role rather than implementat
 - Each key is last-writer-wins in server order: a later `set` recreates a deleted key, and a later `delete` removes it.
 - Deleting an absent key is a legal no-op that is still recorded, because the server may hold a value this writer has not received. `delete()` returns whether the key was present here.
 - `clear()` emits one `map/delete` per key visible here, in key order and in one batch (or the enclosing transaction). An empty Map records nothing, and keys that peers set meanwhile survive.
+- `update(key, fields, options?)` emits `{ type: "map/update", path, key, fields, remove?, expect?, expectMissing? }`. Fields set to `undefined` go to `remove`, and `expect` fields set to `undefined` go to `expectMissing`; each optional array or object is omitted when empty, and a field cannot be in both. It returns `false` and records nothing if the key is absent here or `expect` does not hold here, and throws `TypeError` if the value here is not an object or the update names no field. The merged value keeps the old fields' order, then the new fields.
+- A `map/update` applies when the value is an object and every `expect` field is present and JSON-equal, and every `expectMissing` field absent. Otherwise it changes nothing on that replica. The server rejects a batch in which a `map/update` does not apply, or leaves a value its payload schema refuses: it commits no operations, after the resolver, for trusted `server.write()` too. A writer replaying pending work leaves out every batch with an update that does not apply.
+- Undoing an update reverts the fields it changed that nobody has changed since, and skips a revert the payload schema would refuse.
 - Map operations have no IDs, tombstones, namespace checks or bunch allocation. They never cause replay conflicts, and `lastBunchSeqs` has no entry for Map paths.
 - Iteration (`keys()`, `values()`, `entries()`, `for...of`) is sorted by UTF-16 code unit.
 - A Map snapshot is a frozen own-property object from key to value.
@@ -574,6 +578,8 @@ An operation that is well formed but cannot apply to the current state is a coll
 - An optional `resolve({ batch, snapshot, state })` sees owned frozen batch containers and the authoritative document before the batch, as a snapshot and as `state`.
 - `state` reads like a client's `doc.state` and shares the server's immutable state, so building it costs O(number of paths), not O(document). Its collections throw `TypeError` on any edit. `snapshot` is built on first read.
 - Return the original operations to accept, any valid operation array to transform, or `[]` to reject the effect.
+- A `map/update` names only some fields. To check the value it leaves, `applyMapUpdate(value, operation)` computes it as the server does, or returns `undefined` if the update does not apply to `value`. A policy that checks `map/set` and lets every other operation through also lets `map/update` through unchecked.
+- After the resolver, the server rejects the batch if a `map/update` in its result does not apply or leaves a value its payload schema refuses; see [Map](#map).
 - It must be a pure synchronous decision. Returning a promise or a non-array, throwing, or producing invalid authoritative operations leaves state, sequences, retry entries and history unchanged.
 - To transform a Text insertion while reusing its start ID, keep its code-point length. Insertions of another length, or created by the server, need application-supplied globally unique ID ranges that cannot collide with client pending work; the package has no server ID generator.
 

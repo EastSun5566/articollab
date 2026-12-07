@@ -40,7 +40,9 @@ export function reviewPolicy(trusted: ReadonlySet<string>) {
         if (after === undefined) column.delete(operation.key); else column.set(operation.key, after);
         return true;
       }
-      if (operation.path === "proposals" && (operation.type === "map/set" || operation.type === "map/delete")) {
+      if (operation.path === "proposals") {
+        // Any other change to a proposal, such as a field update in a later release, only from the server.
+        if (operation.type !== "map/set" && operation.type !== "map/delete") return isTrusted;
         const current = proposal.get(operation.key);
         const next = operation.type === "map/set" ? operation.value : undefined;
         const allowed = isTrusted || (next === undefined

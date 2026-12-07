@@ -110,12 +110,43 @@ console.log(settings.delete("theme")); // true: it was present here
 console.log(settings.toObject()); // { fontSize: 14 }
 ```
 
-Each key is decided on its own, by server order: the last `set` or `delete` the server applies wins. Two writers changing different keys never conflict. A `set` after a delete creates the key again; there are no tombstones, and no Map operation can block pending replay. `set()` replaces the key's whole value, like List `set()`, so give each independently edited field its own key, for example `"card-1/title"` and `"card-1/done"`, rather than one object per record: when two writers change different fields of one object at once, [one change is lost](concurrency.md#what-happens).
+Each key is decided on its own, by server order: the last `set` or `delete` the server applies wins. Two writers changing different keys never conflict. A `set` after a delete creates the key again; there are no tombstones, and no Map operation can block pending replay. `set()` replaces the key's whole value, like List `set()`: when two writers set different fields of one object at once, [one change is lost](concurrency.md#what-happens). To change some fields, use [`update()`](#change-some-fields).
 
 - `delete(key)` returns whether the key was present here, but records the delete even when it was not: the server may hold a value this writer has not received yet.
 - `clear()` deletes every key visible here, in one batch. A key another writer sets concurrently survives it. An empty Map records nothing.
 - Keys may be any string, including `""` and `"__proto__"`. Iteration (`keys()`, `values()`, `entries()`, `for...of`) is sorted by UTF-16 code unit, so every replica lists keys in the same order whatever order they were written in.
 - A Map snapshot is a JSON object from key to value, so a server `resolve` policy can read `snapshot.data.settings["theme"]` directly.
+
+### Change some fields
+
+When a Map holds objects, `update(key, fields)` changes only the top-level fields it names and keeps the rest. A field set to `undefined` is removed. The server applies the fields to the value it has, so another writer's concurrent change to another field is kept:
+
+```ts
+const Board = defineDocument({ cards: map<{ title: string; column: string; owner: string | null; note?: string }>() });
+
+doc.state.cards.set("c1", { title: "Draft", column: "todo", owner: null });
+doc.state.cards.update("c1", { title: "Final", note: undefined }); // true
+```
+
+- `update()` returns `false` and records nothing if the key is absent here. A value that is not an object throws `TypeError`, and so does a Map of non-object values at compile time.
+- With a [payload schema](#validate-payloads), the merged value is checked here, and again on the server.
+- A nested object is a single field: `update()` replaces it whole.
+- The server rejects the whole batch if, when it arrives, the key is gone, the value is not an object, or the merged value fails the payload schema, for example because a field it depends on was changed concurrently. The writer sees the batch [rejected](server-wire.md#accept-transform-or-reject), and its transaction is undone. Until then, a writer that has already received the change that makes the update no longer apply, such as the key's deletion, hides the batch. A merged value that fails the schema still shows until the rejection arrives.
+
+### Write only if unchanged
+
+`update(key, fields, { expect })` applies only while the `expect` fields still hold those values, or are absent where the value is `undefined`. The server checks them against its own state when the batch arrives, so of two writers that claim a task at once, exactly one wins, in either order:
+
+```ts
+const claimed = doc.state.cards.update("c1", { owner: me }, { expect: { owner: null } });
+```
+
+- Here, `update()` returns `false` and records nothing if `expect` does not hold.
+- On the server, a batch whose `expect` no longer holds is rejected whole, with every other edit in its transaction. Put the edits that depend on the check in the same transaction.
+- An update with `expect` and no field to change is a check on its batch.
+- Fields are compared as JSON, so key order in a nested object does not matter.
+
+A rejected batch can leave a later pending batch that built on it, such as a List insert after an element it added, unable to apply. The writer is then [blocked](recovery.md#blocked-pending) until the application rejects that batch too.
 
 Map updates have no `discard` event: a `set` is never a no-op, because it recreates a deleted key. If an application should not recreate a key, for example a deleted record's field, its server policy must drop that `set`; the writer learns of it through [`transform`](server-wire.md#accept-transform-or-reject). To follow changes, subscribe with `observe()`; see [Update a view from a Map](transactions.md#update-a-view-from-a-map).
 

@@ -57,6 +57,8 @@ For the `set(12)` above it logs `Saved as 10 instead.` A JSON-equal acknowledgem
 
 The resolver receives the pre-batch snapshot, and the same state as [`state`](#read-the-document-in-a-resolver), and returns operations synchronously. With [payload schemas](collections.md#validate-payloads), it only ever sees valid payloads, and its own output is validated too. Return `batch.operations` to accept unchanged, a valid operation set to transform, or `[]` to acknowledge without an authoritative effect. It need not return one operation per input.
 
+The server also rejects a batch on its own, after the resolver, when a Map [`update()`](collections.md#change-some-fields) in it no longer applies to the value it has: the key is gone, an [`expect`](collections.md#write-only-if-unchanged) field no longer holds, or the merged value fails the payload schema. It commits no operations, as if the resolver had returned `[]`, so the writer stays connected and sees `"rejected"`.
+
 For explicit cancellation, trusted application code can call `server.reject(originalBatch)`. It skips the resolver and incoming operation application. A previously accepted batch cannot become rejected: an identical latest retry returns its original result through either entrypoint.
 
 Resolver throws or invalid output leave server state and sequences unchanged. Side effects cannot be rolled back; keep decisions pure. If a Text transform reuses incoming IDs, preserve the code-point length. Different-length insertions need globally unique application-supplied ID ranges.

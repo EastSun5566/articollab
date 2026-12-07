@@ -36,12 +36,17 @@ export function unknownOperationType(operation: unknown): Error {
   return new Error(`Unknown operation type: ${String(type)}`);
 }
 
-/** Applies operations in order; `onDiscarded` sees each list/set or list/move whose target was already deleted. */
+/**
+ * Applies operations in order; `onDiscarded` sees each list/set or list/move whose target was
+ * already deleted. Returns false if a Map update did not apply, because its value was absent, not an
+ * object or not as expected: the server rejects such a batch.
+ */
 export function applyOperations(
   states: Map<string, CollectionState>,
   operations: readonly Operation[],
   onDiscarded?: (operation: ListSetOperation | ListMoveOperation) => void
-): void {
+): boolean {
+  let applied = true;
   for (const operation of operations) {
     if (!states.has(operation.path)) {
       throw new Error(`Unknown document path: ${operation.path}`);
@@ -130,6 +135,17 @@ export function applyOperations(
         }
         states.set(operation.path, current.delete(operation));
         break;
+      case "map/update":
+        if (!(current instanceof MapState)) {
+          throw wrongCollectionKind(operation.path);
+        }
+      {
+        // An update that no longer applies changes nothing here; the server rejects its batch.
+        const next = current.update(operation);
+        if (next === undefined) applied = false;
+        else states.set(operation.path, next);
+        break;
+      }
       case "counter/add":
         if (typeof current !== "number") {
           throw wrongCollectionKind(operation.path);
@@ -152,6 +168,7 @@ export function applyOperations(
         throw unknownOperationType(operation);
     }
   }
+  return applied;
 }
 
 /** Replay whole batches only, retaining the last complete optimistic prefix. */
@@ -165,9 +182,10 @@ export function replayPending<TOperation extends Operation>(
   let states = new Map(authoritative);
   for (const [batchIndex, batch] of pending.entries()) {
     const next = new Map(states);
+    let applies = true;
     for (const [operationIndex, operation] of batch.operations.entries()) {
       try {
-        applyOperations(next, [operation]);
+        if (!applyOperations(next, [operation])) applies = false;
       } catch (error) {
         if (!(error instanceof CollectionConflictError)) {
           throw new PendingReplayError(batchIndex, operationIndex, error);
@@ -178,7 +196,8 @@ export function replayPending<TOperation extends Operation>(
         };
       }
     }
-    states = next;
+    // A batch with an update that no longer applies will be rejected, so none of it shows.
+    if (applies) states = next;
   }
   return { states, conflict: null };
 }

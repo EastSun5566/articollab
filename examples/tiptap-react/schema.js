@@ -1,5 +1,5 @@
 // @ts-check
-import { decodeCursorRange, defineDocument, map, text } from "@articollab/core";
+import { applyMapUpdate, decodeCursorRange, defineDocument, map, text } from "@articollab/core";
 
 /** A tiny Standard Schema, so the example needs no validation library.
  * @template {import("@articollab/core").JsonValue} T @param {(value: unknown) => value is T} test @param {string} message
@@ -145,7 +145,8 @@ function checkComments({ batch, snapshot }, operations) {
         if (allowed) threads.delete(operation.key);
         return allowed;
       }
-      const after = operation.value;
+      // An update is checked by the value it leaves, as the server computes it.
+      const after = operation.type === "map/set" ? operation.value : applyMapUpdate(before, operation);
       if (!isThread(after)) return false;
       const allowed = before === undefined
         ? after.author === writer && !after.resolved
@@ -160,7 +161,7 @@ function checkComments({ batch, snapshot }, operations) {
         if (allowed) comments.delete(operation.key);
         return allowed;
       }
-      const after = operation.value;
+      const after = operation.type === "map/set" ? operation.value : applyMapUpdate(before, operation);
       if (!isComment(after)) return false;
       const allowed = before === undefined
         ? after.author === writer && threads.has(after.thread)

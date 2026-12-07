@@ -17,7 +17,7 @@ import type {
   JsonValue,
   SchemaShape,
 } from "./schema.ts";
-import { MapState, type MapSnapshotData } from "./map.ts";
+import { MapState, updateChecksOrChanges, type MapSnapshotData } from "./map.ts";
 import { CounterMapState, type CounterMapSnapshotData } from "./counter.ts";
 import {
   TextState,
@@ -85,6 +85,45 @@ function requireExactFields(
       fail([...path, field], "field is not allowed");
     }
   }
+}
+
+/** Requires `required` fields, allows `optional` ones, and refuses any other. */
+function requireFields(
+  record: WireRecord,
+  path: readonly PathSegment[],
+  required: readonly string[],
+  optional: readonly string[]
+): void {
+  for (const field of required) {
+    if (!Object.hasOwn(record, field)) fail([...path, field], "field is required");
+  }
+  const allowed = new Set([...required, ...optional]);
+  for (const field of Object.keys(record)) {
+    if (!allowed.has(field)) fail([...path, field], "field is not allowed");
+  }
+}
+
+/** An own-property object of JSON values, keyed by field name. */
+function decodeFieldValues(
+  input: unknown,
+  path: readonly PathSegment[],
+  name: string
+): Readonly<Record<string, JsonValue>> {
+  const record = decodeRecord(input, path, name);
+  // fromEntries defines own properties, so "__proto__" stays an ordinary field.
+  return Object.freeze(Object.fromEntries(Object.keys(record).map((field) => [field, decodeJsonValue(record[field], [...path, field])])));
+}
+
+/** A non-empty array of distinct field names. */
+function decodeFieldNames(
+  input: unknown,
+  path: readonly PathSegment[],
+  name: string
+): readonly string[] {
+  const names = decodeDenseArray(input, path, name).map((field, index) => decodeString(field, [...path, index], "Field name"));
+  if (names.length === 0) fail(path, `${name} must not be empty`);
+  if (new Set(names).size !== names.length) fail(path, `${name} must not repeat a field`);
+  return Object.freeze(names);
 }
 
 function decodeDenseArray(
@@ -446,6 +485,32 @@ function decodeOperation<S extends SchemaShape>(
         path: descriptor.path,
         key: decodeString(record.key, [...path, "key"], "Map key"),
       }) as DocumentOperation<S>; // oxlint-disable-line typescript/no-unsafe-type-assertion -- Path and collection kind were checked above; map operations carry no IDs.
+    }
+    case "map/update": {
+      requireFields(record, path, ["type", "path", "key", "fields"], ["remove", "expect", "expectMissing"]);
+      requireKind(descriptor.kind, "map", [...path, "path"]);
+      const fields = decodeFieldValues(record.fields, [...path, "fields"], "Update fields");
+      const remove = record.remove === undefined ? undefined : decodeFieldNames(record.remove, [...path, "remove"], "Removed fields");
+      const expect = record.expect === undefined ? undefined : decodeFieldValues(record.expect, [...path, "expect"], "Expected fields");
+      const expectMissing = record.expectMissing === undefined
+        ? undefined : decodeFieldNames(record.expectMissing, [...path, "expectMissing"], "Missing fields");
+      for (const field of remove ?? []) {
+        if (Object.hasOwn(fields, field)) fail([...path, "remove"], `field is both set and removed: ${field}`);
+      }
+      for (const field of expectMissing ?? []) {
+        if (Object.hasOwn(expect ?? {}, field)) fail([...path, "expectMissing"], `field is both expected and missing: ${field}`);
+      }
+      const operation = Object.freeze({
+        type,
+        path: descriptor.path,
+        key: decodeString(record.key, [...path, "key"], "Map key"),
+        fields,
+        ...(remove === undefined ? {} : { remove }),
+        ...(expect === undefined ? {} : { expect }),
+        ...(expectMissing === undefined ? {} : { expectMissing }),
+      });
+      if (!updateChecksOrChanges(operation)) fail([...path, "fields"], "an update must change or expect a field");
+      return operation as DocumentOperation<S>; // oxlint-disable-line typescript/no-unsafe-type-assertion -- Path and collection kind were checked above; the merged value is checked where it is applied.
     }
     case "counter/add": {
       requireExactFields(record, path, ["type", "path", "delta"]);

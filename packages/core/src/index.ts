@@ -47,13 +47,17 @@ export {
 } from "./list.ts";
 
 export {
+  applyMapUpdate,
   type MapChange,
   type MapChangeEvent,
   type MapCollection,
   type MapDeleteOperation,
+  type MapFields,
   type MapOperation,
   type MapSetOperation,
   type MapSnapshotData,
+  type MapUpdateOperation,
+  type MapUpdateOptions,
 } from "./map.ts";
 
 export {

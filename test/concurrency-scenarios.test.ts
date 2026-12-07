@@ -184,6 +184,35 @@ describe("map values", () => {
       { whole: { title: "Final", owner: "Ann" }, split: { title: "Final", owner: "Bo" } },
     ]);
   });
+
+  const Tasks = defineDocument({ tasks: map<{ title: string; owner: string | null }>(), log: list<string>() });
+  const task = (doc: ClientDocument<typeof Tasks.definition>) => { doc.state.tasks.set("t", { title: "Draft", owner: null }); };
+  const view = (doc: ClientDocument<typeof Tasks.definition>) => ({ task: doc.state.tasks.get("t") ?? null, log: doc.state.log.toArray() });
+
+  it("two writers updating different fields of one Map value keep both", () => {
+    const result = concurrent(Tasks, { setup: task, view,
+      a: (doc) => { doc.state.tasks.update("t", { title: "Final" }); }, b: (doc) => { doc.state.tasks.update("t", { owner: "Bo" }); } });
+    assert.deepEqual(both(result), Array(2).fill({ task: { title: "Final", owner: "Bo" }, log: [] }));
+    assert.deepEqual([result.ab.rejected, result.ba.rejected], Array(2).fill({ a: 0, b: 0 }));
+  });
+
+  it("an update that arrives after a concurrent delete is rejected with its whole batch", () => {
+    const result = concurrent(Tasks, { setup: task, view,
+      a: (doc) => { doc.transact(() => { doc.state.tasks.update("t", { title: "Final" }); doc.state.log.push("renamed"); }); },
+      b: (doc) => { doc.state.tasks.delete("t"); } });
+    // Arriving first, the update applies and the delete then removes the task.
+    assert.deepEqual(result.ab, { view: { task: null, log: ["renamed"] }, rejected: { a: 0, b: 0 } });
+    assert.deepEqual(result.ba, { view: { task: null, log: [] }, rejected: { a: 1, b: 0 } });
+  });
+
+  it("of two writers claiming a task with expect, the first to arrive wins and the other is rejected", () => {
+    const claim = (owner: string) => (doc: ClientDocument<typeof Tasks.definition>) => {
+      doc.transact(() => { doc.state.tasks.update("t", { owner }, { expect: { owner: null } }); doc.state.log.push(owner); });
+    };
+    const result = concurrent(Tasks, { setup: task, view, a: claim("Ann"), b: claim("Bo") });
+    assert.deepEqual(result.ab, { view: { task: { title: "Draft", owner: "Ann" }, log: ["Ann"] }, rejected: { a: 0, b: 1 } });
+    assert.deepEqual(result.ba, { view: { task: { title: "Draft", owner: "Bo" }, log: ["Bo"] }, rejected: { a: 1, b: 0 } });
+  });
 });
 
 describe("formatting, comments and blocks", () => {

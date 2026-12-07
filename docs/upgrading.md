@@ -22,7 +22,15 @@ const state = createClient(Schema, { clientId: "reader", snapshot, onBatch() {} 
 resolve({ batch, snapshot, state });
 ```
 
-Nothing else changes: the wire, snapshots, checkpoints and logs are the same.
+### Using Map field updates
+
+[`map.update()`](collections.md#change-some-fields) sends a new operation, `map/update`, so follow the order above: an older server refuses a batch that has one as invalid. Snapshots and checkpoints keep the same format, but logs, history and pending work can then hold the new operation.
+
+`DocumentOperation` now includes `MapUpdateOperation`. Check every resolver before upgrading the server:
+
+- A resolver that checks `map/set` and lets other operations through would let a client change a checked field with `map/update`, unchecked. Check updates too, by the value they leave with [`applyMapUpdate()`](reference.md#resolvers), or drop them.
+- A resolver that lets only some operation types through does not let `map/update` through until you add it.
+- Code that switches on `operation.type` and must handle every case needs a `"map/update"` case. TypeScript reports a resolver that reads `operation.value` after ruling out only `map/delete`.
 
 ## Upgrading from 0.14 to 0.15
 

@@ -23,7 +23,9 @@ The design follows the paper [Text Editing with Character IDs: Collaboration Mad
 | Both move the same item | The later move wins; the item never appears twice | Nothing to do |
 | One reorders a card, another moves it to another column | Both apply | Keep one List for order and a Map for each card's column, like the [Kanban board](https://github.com/EastSun5566/articollab/blob/main/examples/README.md#kanban-board) |
 | One moves a tree node to another folder, another reorders its old folder | With each folder's children as an array in a Map, the node can appear in both folders | Keep each node's parent in a Map and one List for order |
-| Both change different fields of one Map value | The later value wins whole, and the other field change is lost | Give each field its own key or Map |
+| Both set different fields of one Map value | The later value wins whole, and the other field change is lost | Use [`update()`](collections.md#change-some-fields): each writer's fields are kept |
+| One updates a Map value, another deletes it | The update is rejected if the delete arrives first | Nothing to do |
+| Both claim the same task | With `set()` or `update()`, the later claim wins | Use [`expect`](collections.md#write-only-if-unchanged): the first to arrive wins, the other is rejected |
 | One bolds a word, another types inside it or right after it | Typed text joins the mark inside it, and after it only if the mark [expands](collections.md#format-text) there | Choose each mark's `expand` |
 | One bolds, another unbolds, overlapping | The later wins where they overlap | Nothing to do |
 | One deletes a comment's text, another types inside it | The comment covers only what was typed; with nothing typed, it is empty | Show the thread's quote, as in [Comments](comments.md#limits) |
@@ -112,5 +114,6 @@ A real policy also checks that a conditional edit only changes text inside its r
 - The resolver replaces every deletion in a tagged batch with the range deletion, so put each range deletion in a batch of its own, as `deleteRange` does: another deletion in the same batch would be dropped without a rejection.
 - A plain edit is never checked. Arriving after a conditional replacement, it lands next to the replacement.
 - Text added right after a word, such as "-ish" after "Friday", is outside the word's range, so a conditional edit of the word does not see it.
+- A Map [`expect`](collections.md#write-only-if-unchanged) is built in and works the same way: the server checks it against what it has when the batch arrives, not against what the writer saw.
 
 [Previous: Concepts](concepts.md) · [Next: Collections](collections.md)
