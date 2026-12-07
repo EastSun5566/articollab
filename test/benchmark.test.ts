@@ -257,6 +257,62 @@ describe("collection benchmark", () => {
     }
   });
 
+  it("compares Articollab and Yjs on the same fragmented text, in every scenario", async () => {
+    const args = ["--expose-gc", script, "--yjs", "--smoke"];
+    const output = await run([...args, "--json"]);
+    assert.equal(output.stderr, "");
+    const report = record(JSON.parse(output.stdout));
+    const environment = record(report.environment);
+    assert.equal(environment.node, process.version);
+    assert.match(String(environment.yjsVersion), /^13\./);
+    assert.deepEqual(report.config, { sizes: [32], samples: 2, iterations: 2, warmups: 1 });
+    assert.match(String(report.notes), /Yjs has no server/);
+    assert.ok(Array.isArray(report.results));
+    const rows = report.results.map((input: unknown) => record(input));
+    assert.deepEqual(rows.map(({ library, scenario }) => `${String(library)}/${String(scenario)}`),
+      ["local-insert", "remote-replace", "restore", "retained-heap"].flatMap((scenario) => [`articollab/${scenario}`, `yjs/${scenario}`]));
+    for (const row of rows) {
+      assert.equal(row.size, 32);
+      assert.equal(row.unit, row.scenario === "retained-heap" ? "bytes" : "ms/op");
+      assert.equal(row.operationsPerSample, row.scenario === "local-insert" || row.scenario === "remote-replace" ? 2 : 1);
+      assert.ok(Array.isArray(row.samples) && row.samples.length === 2);
+      for (const sample of row.samples) assert.ok(typeof sample === "number" && Number.isFinite(sample));
+      // The same text in both libraries: 32 code points, with a quarter as many deleted.
+      const fixture = record(row.fixture);
+      assert.match(String(fixture.textSha256), /^[a-f0-9]{64}$/);
+      assert.deepEqual({ ...fixture, textSha256: undefined }, { textSha256: undefined, visibleCodePoints: 32, deletedCodePoints: 8 });
+      assert.deepEqual(row.fixture, rows[0]!.fixture);
+      assert.ok(Array.isArray(row.saved));
+      const formats = row.saved.map((input: unknown) => record(input));
+      assert.deepEqual(formats.map(({ format }) => format), row.library === "articollab" ? ["snapshot JSON"] : ["update v1", "update v2"]);
+      for (const format of formats) {
+        assert.ok(typeof format.rawBytes === "number" && typeof format.gzipBytes === "number" && format.rawBytes > 0 && format.gzipBytes > 0);
+      }
+    }
+    const readable = await run(args);
+    assert.equal(readable.stderr, "");
+    assert.equal(readable.stdout.split("\n").filter((line) => /^(articollab|yjs)\t32\t(local-insert|remote-replace|restore|retained-heap)\t/.test(line)).length, 8);
+    assert.equal(readable.stdout.split("\n").filter((line) => /^(articollab|yjs)\t32\t(snapshot JSON|update v[12])\t/.test(line)).length, 3);
+  });
+
+  it("rejects mixing the Yjs mode with others, and invalid Yjs worker arguments", async () => {
+    for (const otherMode of [["--concurrent"], ["--extended"], ["--checkpoint-storage"], ["--prosemirror"]]) {
+      await assert.rejects(run([script, "--yjs", "--smoke", ...otherMode]), (error: unknown) => {
+        assert.ok(error instanceof Error && "stderr" in error && typeof error.stderr === "string");
+        assert.match(error.stderr, /--yjs is a separate mode/);
+        return true;
+      });
+    }
+    for (const args of [["automerge", "32", "restore", "smoke"], ["yjs", "33", "restore", "smoke"], ["yjs", "32", "bytes", "smoke"],
+      ["yjs", "32", "restore", "other"]]) {
+      await assert.rejects(run([script, "--yjs-worker", ...args]), (error: unknown) => {
+        assert.ok(error instanceof Error && "stderr" in error && typeof error.stderr === "string");
+        assert.match(error.stderr, /Invalid Yjs worker arguments/);
+        return true;
+      });
+    }
+  });
+
   it("rejects conflicting List move modes and invalid worker arguments", async () => {
     for (const otherMode of [["--extended"], ["--checkpoint-storage"], ["--profile-remote-replace", "missing-directory"]]) {
       await assert.rejects(run([script, "--list-move", "--smoke", ...otherMode]), (error: unknown) => {
