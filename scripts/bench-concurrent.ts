@@ -80,7 +80,7 @@ function fixture(api: Api, size: number, commits: number) {
   server.receive(first.outbox.shift()!);
   catchUp(first);
   // Then the writers take turns, each editing before it catches up, so neighbouring commits are
-  // concurrent with each other too: typing on even turns, deleting on odd ones.
+  // concurrent with each other too: two turns of typing, then two of deleting, and so on.
   let state = 7;
   const choose = (bound: number) => {
     state ^= state << 13; state ^= state >>> 17; state ^= state << 5;
@@ -114,10 +114,11 @@ function fixture(api: Api, size: number, commits: number) {
   return { schema, checkpointJson: JSON.stringify(server.checkpoint()), batches };
 }
 
-function resolver(scenario: ConcurrentScenario, found: { count: number }): ServerResolver<Shape> {
+function resolver(scenario: ConcurrentScenario, commits: number, found: { count: number }): ServerResolver<Shape> {
   return ({ batch, concurrent }) => {
     if (scenario === "receive-baseline") return batch.operations;
-    assert.ok(concurrent !== null);
+    // The whole retained history is concurrent with the batch, or the numbers measure less than they claim.
+    assert.equal(concurrent?.commits.length, commits);
     found.count = scenario === "lost-replacement"
       ? concurrent.lostReplacements("body", batch.operations).length
       : concurrent.textInsideDeletions("body", batch.operations).length;
@@ -135,7 +136,7 @@ export async function concurrentWorker(size: number, commits: number, scenario: 
   const trial = () => {
     // Restoring the server is outside the timing; only receiving the batch is timed.
     const checkpoint = api.decodeServerCheckpoint(schema, JSON.parse(checkpointJson));
-    const server = api.createServer(schema, { maxHistory: commits + 1, checkpoint, resolve: resolver(scenario, found) });
+    const server = api.createServer(schema, { maxHistory: commits + 1, checkpoint, resolve: resolver(scenario, commits, found) });
     found.count = 0;
     const start = performance.now();
     server.receive(batches[scenario]);
