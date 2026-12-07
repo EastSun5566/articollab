@@ -573,7 +573,9 @@ export function createSyncHandler<S extends SchemaShape>(
     return serialize(async () => {
       if (closing !== undefined) throw new Error(CLOSED);
       if (failed) throw new Error(STORAGE_FAILED);
-      const result = await work();
+      const result = Promise.resolve().then(work);
+      // Work may have already committed changes before throwing. Save them before returning its result.
+      await result.catch(() => {});
       if (options.persist !== undefined && !(await saved())) throw new Error("Checkpoint could not be saved");
       broadcast();
       return result;

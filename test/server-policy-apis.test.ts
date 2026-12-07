@@ -160,18 +160,30 @@ describe("server.write()", () => {
     assert.deepEqual(createClient(Checked, { clientId: "reader", snapshot: server.snapshot(), onBatch() {} }).state.owners.toObject(), {});
   });
 
-  it("refuses an async callback, committing none of its edits", () => {
+  it("refuses an async callback without committing its edits or leaving an unhandled rejection", async () => {
     const server = createServer(Doc);
-    // @ts-expect-error -- The edit must be synchronous.
-    assert.throws(() => server.write(async (state) => { state.items.push("before the await"); await Promise.resolve(); }), TypeError);
+    assert.throws(
+      // @ts-expect-error -- The edit must be synchronous.
+      () => server.write(async (state) => {
+        state.items.push("before the await");
+        await Promise.resolve();
+        state.items.push("after the await");
+        throw new Error("async callback failed");
+      }),
+      { name: "TypeError", message: /needs a synchronous edit/ },
+    );
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
     assert.deepEqual(server.listClients(), []);
     assert.equal(server.snapshot().serverSeq, 0);
     assert.deepEqual(read(server), []);
   });
 
-  it("does not need a free session, and closes the one it opens", () => {
+  it("does not need a writer session", () => {
     const server = createServer(Doc, { maxClients: 0 });
-    const { commit } = server.write((state) => { state.items.push("one"); });
+    const { commit } = server.write((state) => {
+      assert.deepEqual(server.listClients(), []);
+      state.items.push("one");
+    });
     assert.equal(commit?.serverSeq, 1);
     assert.deepEqual(server.listClients(), []);
   });
@@ -180,10 +192,16 @@ describe("server.write()", () => {
     const entries: ServerLogEntry<Shape>[] = [];
     const server = createServer(Doc);
     server.on("entry", (entry) => { entries.push(entry); });
-    server.write((state) => { state.items.push("logged"); });
-    assert.deepEqual(entries.map((entry) => entry.type), ["open", "batch", "close"]);
+    const { commit } = server.write((state) => { state.items.push("logged"); });
+    server.write(() => {});
+    assert.throws(() => server.write(() => { throw new Error("edit failed"); }), /edit failed/);
+    assert.deepEqual(entries, [
+      { type: "write", clientId: "client-1", commit },
+      { type: "write", clientId: "client-2", commit: null },
+      { type: "write", clientId: "client-3", commit: null },
+    ]);
     const restored = createServer(Doc, { log: entries });
-    assert.deepEqual(restored.snapshot(), server.snapshot());
+    assert.deepEqual(restored.checkpoint(), server.checkpoint());
   });
 
   it("leaves a log that restores under the same maxClients, even with every session in use", () => {
@@ -200,21 +218,17 @@ describe("server.write()", () => {
     }
   });
 
-  it("closes its session when a log listener throws", () => {
-    for (const failing of ["open", "batch"] as const) {
-      const server = createServer(Doc, { maxClients: 1 });
-      const seen: string[] = [];
-      const stop = server.on("entry", (entry) => {
-        seen.push(entry.type);
-        if (entry.type === failing) throw new Error("disk full");
-      });
-      assert.throws(() => server.write((state) => { state.items.push("one"); }), /disk full/);
-      assert.deepEqual(server.listClients(), [], failing);
-      assert.equal(seen.at(-1), "close", failing);
-      stop();
-      // The write's session is closed, so it takes none of the one free session.
-      assert.equal(server.openClient(), "client-2");
-    }
+  it("retains the commit without a session when a log listener throws", () => {
+    const server = createServer(Doc, { maxClients: 1 });
+    const stop = server.on("entry", (entry) => {
+      assert.equal(entry.type, "write");
+      throw new Error("disk full");
+    });
+    assert.throws(() => server.write((state) => { state.items.push("one"); }), /disk full/);
+    assert.deepEqual(read(server), ["one"]);
+    assert.deepEqual(server.listClients(), []);
+    stop();
+    assert.equal(server.openClient(), "client-2");
   });
 
   it("cannot run inside a resolver or inside another write", () => {

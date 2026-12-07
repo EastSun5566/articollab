@@ -419,6 +419,45 @@ describe("createSyncHost", () => {
     assert.equal(host.close(), host.close());
   });
 
+  it("saves and pushes earlier commits when use() rejects", async (t) => {
+    const { host, stores, get } = setup(t);
+    const stream = await get("doc/events?since=0", AbortSignal.timeout(5000));
+    const reader = stream.body!.getReader();
+    const failure = new Error("after the write");
+    await assert.rejects(host.use("doc", async (server) => {
+      server.write((state) => { state.items.push("from the failed work"); });
+      await Promise.resolve();
+      throw failure;
+    }), (error) => error === failure);
+
+    assert.equal(stores.saved.get("doc")!.entries.length, 1);
+    const response = await get("doc/commits?since=0");
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /from the failed work/);
+    const decoder = new TextDecoder();
+    let text = "";
+    while (!text.includes("from the failed work")) {
+      const { done, value } = await reader.read();
+      assert.equal(done, false);
+      text += decoder.decode(value);
+    }
+    await reader.cancel();
+  });
+
+  it("unloads the document if use() rejects and saving its earlier commits fails", async (t) => {
+    const { host, stores, get } = setup(t);
+    stores.failNextAppend(new Error("disk full"));
+    await assert.rejects(host.use("doc", (server) => {
+      server.write((state) => { state.items.push("unsaved"); });
+      throw new Error("after the write");
+    }), /Checkpoint could not be saved/);
+
+    await until(() => !stores.locked.has("doc"), "the failed document to unload");
+    const response = await get("doc/commits?since=0");
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), []);
+  });
+
   it("refuses requests still waiting for authorization when the host closes", async (t) => {
     const authorization = Promise.withResolvers<boolean>();
     const socketClosed = Promise.withResolvers<number | undefined>();

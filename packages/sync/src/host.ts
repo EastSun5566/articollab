@@ -78,8 +78,8 @@ export interface SyncHost<S extends SchemaShape> {
   accept(socket: SyncSocket, request: Request): SyncConnection;
   /**
    * Runs `work` on a document's server in its write queue, then saves and pushes its changes, as the
-   * handler's `notify()` does. The document stays open meanwhile. Rejects for a document `open` does
-   * not know.
+   * handler's `notify()` does, even if `work` throws after committing. The document stays open meanwhile.
+   * Rejects if saving fails, or for a document `open` does not know.
    */
   use<T>(id: string, work: (server: ServerDocument<S>) => T | Promise<T>): Promise<T>;
   /**
