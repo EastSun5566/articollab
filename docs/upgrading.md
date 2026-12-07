@@ -15,12 +15,18 @@ Keep the original checkpoints until you no longer need to roll back. Once saved 
 
 ### Calling a resolver yourself
 
-A resolver's context now has [`state`](server-wire.md#read-the-document-in-a-resolver) as well as `batch` and `snapshot`. The server passes it for you. If your own code or tests call a resolver directly, also pass the document before the batch as `state`, or TypeScript reports it missing:
+A resolver's context now has [`state`](server-wire.md#read-the-document-in-a-resolver) and [`concurrent`](server-wire.md#see-what-the-writer-had-not-seen) as well as `batch` and `snapshot`. The server passes them for you. If your own code or tests call a resolver directly, also pass the document before the batch as `state`, and `concurrent: null` unless the test is about concurrent edits, or TypeScript reports them missing:
 
 ```ts
 const state = createClient(Schema, { clientId: "reader", snapshot, onBatch() {} }).state;
-resolve({ batch, snapshot, state });
+resolve({ batch, snapshot, state, concurrent: null });
 ```
+
+### Batches carry `baseSeq`
+
+Every batch now carries `baseSeq`, the last commit its writer had seen, so follow the order above: an older server refuses a batch that has it as invalid. Checkpoints, logs and history hold it too. A newer server accepts batches without it, from older writers; their `concurrent` is `null`.
+
+The conflict-aware edits in [Concurrent edits](concurrency.md#conflict-aware-edits) no longer tag batches with intents: the server finds what was typed inside a deletion, and a replacement that lost, from `concurrent`. Intent tags still work as before if you use them.
 
 ### Using Map field updates
 
