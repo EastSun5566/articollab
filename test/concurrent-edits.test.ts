@@ -5,8 +5,10 @@ import { describe, it } from "node:test";
 
 import {
   createClient, createServer, decodeClientBatch, decodeClientCheckpoint, defineDocument, list, map, text,
-  WireDecodeError, type ClientBatch, type ConcurrentChanges, type DocumentOperation,
+  WireDecodeError, type ClientBatch, type ClientDocument, type ConcurrentChanges, type DocumentOperation, type ServerResolver,
 } from "@articollab/core";
+
+import { concurrent as bothOrders } from "./fixtures/concurrency.ts";
 
 const Doc = defineDocument({ body: text(), items: list<string>(), owners: map<string>() });
 type Shape = typeof Doc.definition;
@@ -160,5 +162,101 @@ describe("the resolver's concurrent changes", () => {
     assert.equal(changes.deleted("items", keep), false);
     const inserted = a.doc.state.body.cursorAt(2, "right").anchor!;
     assert.equal(changes.inserted("body", inserted), true);
+  });
+});
+
+describe("concurrent.textInsideDeletions()", () => {
+  const Note = defineDocument({ body: text() });
+  type NoteShape = typeof Note.definition;
+  /** Deletes text typed inside a deletion it was concurrent with, as the concurrency docs do. */
+  const dropStranded: ServerResolver<NoteShape> = ({ batch, concurrent }) => {
+    const stranded = concurrent?.textInsideDeletions("body", batch.operations) ?? [];
+    return stranded.length === 0 ? batch.operations
+      : [...batch.operations, { type: "text/delete", path: "body", ranges: stranded.map((start) => ({ start, count: 1 })) }];
+  };
+  const body = (doc: ClientDocument<NoteShape>) => doc.state.body.toString();
+  const color = (doc: ClientDocument<NoteShape>) => { doc.state.body.insert(0, "The color red"); };
+
+  it("drops text typed inside a deleted word, in either order, with plain edits", () => {
+    const result = bothOrders(Note, { setup: color, view: body, resolve: dropStranded,
+      a: (doc) => { doc.state.body.delete(4, 6); },
+      b: (doc) => { doc.state.body.insert(8, "u"); } });
+    assert.deepEqual([result.ab.view, result.ba.view], ["The red", "The red"]);
+  });
+
+  it("keeps text typed right before or right after the deleted word", () => {
+    for (const at of [4, 9]) {
+      const result = bothOrders(Note, { setup: color, view: body, resolve: dropStranded,
+        a: (doc) => { doc.state.body.delete(4, 5); },
+        b: (doc) => { doc.state.body.insert(at, "!"); } });
+      assert.deepEqual([result.ab.view, result.ba.view], ["The ! red", "The ! red"], `at ${at}`);
+    }
+  });
+
+  it("keeps text typed at the start of the document before a deleted first word", () => {
+    const result = bothOrders(Note, { setup: color, view: body, resolve: dropStranded,
+      a: (doc) => { doc.state.body.delete(0, 4); },
+      b: (doc) => { doc.state.body.insert(0, "See "); } });
+    assert.deepEqual([result.ab.view, result.ba.view], ["See color red", "See color red"]);
+  });
+
+  it("drops a run typed in several batches", () => {
+    const result = bothOrders(Note, { setup: color, view: body, resolve: dropStranded,
+      a: (doc) => { doc.state.body.delete(4, 6); },
+      b: (doc) => { doc.state.body.insert(6, "l"); doc.state.body.insert(7, "o"); doc.state.body.insert(8, "u"); } });
+    assert.deepEqual([result.ab.view, result.ba.view], ["The red", "The red"]);
+  });
+
+  it("drops text inside two neighbouring deletions by different writers", () => {
+    const server = createServer(Note, { resolve: dropStranded });
+    const [seed, a, b, c] = [0, 1, 2, 3].map(() => {
+      const outbox: ClientBatch<DocumentOperation<NoteShape>>[] = [];
+      const doc = createClient(Note, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { outbox.push(batch); } });
+      return { doc, outbox };
+    });
+    color(seed!.doc);
+    const { commit } = server.receive(seed!.outbox.shift()!);
+    for (const each of [a, b, c]) each!.doc.receive(commit);
+    a!.doc.state.body.delete(4, 3);
+    b!.doc.state.body.delete(7, 3);
+    c!.doc.state.body.insert(7, "x");
+    for (const each of [a, b, c]) server.receive(each!.outbox.shift()!);
+    assert.equal(body(createClient(Note, { clientId: "reader", snapshot: server.snapshot(), onBatch() {} })), "The red");
+  });
+
+  it("keeps the writer unblocked: its later edit next to the dropped text still applies", () => {
+    const result = bothOrders(Note, { setup: color, view: body, resolve: dropStranded,
+      a: (doc) => { doc.state.body.delete(4, 6); },
+      b: (doc) => { doc.state.body.insert(8, "u"); doc.state.body.insert(9, "!"); doc.state.body.insert(15, "dish"); } });
+    assert.deepEqual([result.ab.view, result.ba.view], ["The reddish", "The reddish"]);
+  });
+
+  it("is not used without baseSeq: an older writer's text lands as before", () => {
+    const server = createServer(Note, { resolve: dropStranded });
+    const outboxes: ClientBatch<DocumentOperation<NoteShape>>[][] = [[], [], []];
+    const [seed, a, b] = outboxes.map((outbox) =>
+      createClient(Note, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { outbox.push(batch); } }));
+    color(seed!);
+    const { commit } = server.receive(outboxes[0]!.shift()!);
+    for (const doc of [a, b]) doc!.receive(commit);
+    a!.state.body.delete(4, 6);
+    b!.state.body.insert(8, "u");
+    server.receive(outboxes[1]!.shift()!);
+    const { baseSeq: _, ...older } = outboxes[2]!.shift()!;
+    server.receive(older);
+    assert.equal(body(createClient(Note, { clientId: "reader", snapshot: server.snapshot(), onBatch() {} })), "The ured");
+  });
+
+  it("refuses a path that is not Text", () => {
+    const errors: unknown[] = [];
+    const server = createServer(Doc, { resolve({ batch, concurrent }) {
+      // @ts-expect-error -- "items" is a List.
+      try { concurrent?.textInsideDeletions("items", batch.operations); } catch (error) { errors.push(error); }
+      return batch.operations;
+    } });
+    const a = writer(server);
+    a.doc.state.items.push("one");
+    a.send();
+    assert.ok(errors[0] instanceof TypeError);
   });
 });

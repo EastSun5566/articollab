@@ -1764,13 +1764,15 @@ export class ServerDocument<S extends SchemaShape> {
   }
 
   /** Other writers' commits after the batch's `baseSeq`, up to `watermark`, or null if unknown. */
-  private concurrentWith(batch: ClientBatch<DocumentOperation<S>>, watermark: number): ConcurrentChanges<S> | null {
+  private concurrentWith(
+    batch: ClientBatch<DocumentOperation<S>>, watermark: number, states: ReadonlyMap<string, CollectionState>
+  ): ConcurrentChanges<S> | null {
     if (batch.baseSeq === undefined) return null;
     const later = this.commitsSince(batch.baseSeq);
     if (later === null) return null;
     // A writer's own earlier batches were on its copy when it made this one.
     return concurrentChanges(Object.freeze(later.filter((commit) =>
-      commit.serverSeq <= watermark && commit.source.clientId !== batch.clientId)));
+      commit.serverSeq <= watermark && commit.source.clientId !== batch.clientId)), states);
   }
 
   /** Returns every later commit, or null if any required history was evicted. */
@@ -1882,7 +1884,7 @@ export class ServerDocument<S extends SchemaShape> {
       let snapshot: DocumentSnapshot<S> | undefined;
       let state: DocumentState<S> | undefined;
       let concurrent: ConcurrentChanges<S> | null | undefined;
-      const findConcurrent = () => this.concurrentWith(ownedBatch, watermark);
+      const findConcurrent = () => this.concurrentWith(ownedBatch, watermark, states);
       const schema = this.schema;
       const resolvedOperations =
         reject
