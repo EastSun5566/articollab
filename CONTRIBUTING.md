@@ -92,6 +92,8 @@ The benchmark builds the packages. Collection workloads run in separate worker p
 | `pnpm bench --list-move` | Moving an element locally and receiving the move, with and without an observer |
 | `pnpm bench --extended` | Fragmented Text up to 100,000 code points, and server submission with large history |
 | `pnpm bench --checkpoint-storage` | Server checkpoint size and save/restore time as JSON, gzip and Brotli |
+| `pnpm bench --concurrent` | The resolver's `concurrent` helpers on fragmented Text of 10,000 and 100,000 code points, with up to 1,000 retained commits concurrent with the batch |
+| `pnpm bench --yjs` | Articollab and Yjs on the same fragmented Text: a local insertion, receiving a replacement, restoring, retained heap and saved size |
 | `pnpm bench --profile-remote-replace <dir>` | CPU profiles of receiving a remote Text replacement, written to an existing directory |
 
 Add `--smoke` for a quick run with tiny fixtures. For a JSON report, build first so the build output stays out of the report.

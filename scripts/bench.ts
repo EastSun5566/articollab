@@ -10,6 +10,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { brotliCompressSync, brotliDecompressSync, constants, gunzipSync, gzipSync } from "node:zlib";
 
+import { fragmentedEdits, inGroups } from "./fragmented-text.ts";
+
 import type {
   ClientBatch, ClientDocument, DocumentOperation, DocumentSnapshot, ServerCommit,
   ListChangeEvent, ListSchema, TextSchema, ValueSchema,
@@ -497,32 +499,14 @@ function fragmentedDocument(api: Api, size: number, maxHistory = 0, batchSize = 
   const schema = board(api), server = api.createServer(schema, { maxHistory });
   const doc = api.createClient(schema, { clientId: server.openClient(),
     onBatch(batch) { doc.receive(server.receive(batch).commit); } });
-  const oracle: string[] = [];
-  let seed = 42;
-  const choose = (bound: number) => {
-    seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5;
-    return (seed >>> 0) % bound;
-  };
-  const deleted = Math.floor(size / 4);
-  const edit = (count: number, operation: (index: number) => void) => {
-    for (let start = 0; start < count; start += batchSize) {
-      const end = Math.min(start + batchSize, count);
-      doc.transact(() => {
-        for (let index = start; index < end; index++) operation(index);
-      });
-    }
-  };
-  edit(size + deleted, (index) => {
-    const position = choose(oracle.length + 1), value = (index + 1) % 11 === 0 ? "😀" : "x";
-    doc.state.body.insert(position, value);
-    oracle.splice(position, 0, value);
-  });
-  edit(deleted, () => {
-    const position = choose(oracle.length);
-    doc.state.body.delete(position);
-    oracle.splice(position, 1);
-  });
-  const value = oracle.join("");
+  const { inserts, deletes, value } = fragmentedEdits(size);
+  const deleted = deletes.length;
+  inGroups(inserts, batchSize, (group) => doc.transact(() => {
+    for (const edit of group) doc.state.body.insert(edit.position, edit.value);
+  }));
+  inGroups(deletes, batchSize, (group) => doc.transact(() => {
+    for (const position of group) doc.state.body.delete(position);
+  }));
   assert.equal(doc.state.body.toString(), value);
   assert.equal(doc.state.body.length, size);
   assert.equal(doc.replayConflict, null);
@@ -1051,7 +1035,111 @@ async function checkpointStorage(smoke: boolean, json: boolean) {
   console.log("In-memory timings. Restore includes JSON parsing, checkpoint decode and constructor validation. Use --json for stage samples.");
 }
 
+async function concurrentBench(smoke: boolean, json: boolean) {
+  const { concurrentScenarios, concurrentSettings } = await import("./bench-concurrent.ts");
+  const config = concurrentSettings(smoke), environment = await metadata();
+  const results: import("./bench-concurrent.ts").ConcurrentResult[] = [];
+  for (const size of config.sizes) {
+    for (const commits of config.commits) {
+      for (const scenario of concurrentScenarios) {
+        const args = [String(size), String(commits), scenario, smoke ? "smoke" : "full"];
+        try {
+          const output = await execute(process.execPath, ["--expose-gc", filename, "--concurrent-worker", ...args],
+            { cwd: root, timeout: 300_000, maxBuffer: 1024 * 1024 });
+          assert.equal(output.stderr, "");
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The private worker builds this result; smoke tests check its fields.
+          results.push(JSON.parse(output.stdout) as import("./bench-concurrent.ts").ConcurrentResult);
+        } catch (cause) {
+          const stderr = cause instanceof Error && "stderr" in cause && typeof cause.stderr === "string" ? cause.stderr : "";
+          throw new Error(`concurrent/${args.slice(0, 3).join("/")} worker failed\n${stderr}`, { cause });
+        }
+      }
+    }
+  }
+  if (json) {
+    console.log(JSON.stringify({ environment, config, results }, null, 2));
+    return;
+  }
+  console.log(`Concurrent helpers · Articollab ${environment.packageVersion} · ${environment.node} · ${environment.os}/${environment.architecture}`);
+  console.log("size\tcommits\tscenario\tmedian\tmin\tmax\tunit\tfound");
+  for (const row of results) {
+    console.log([row.size, row.commits, row.scenario, row.median.toFixed(3), row.min.toFixed(3), row.max.toFixed(3), row.unit, row.found].join("\t"));
+  }
+  console.log("One batch received by a server whose whole retained history is concurrent with it. Subtract receive-baseline for the helper's cost.");
+}
+
+async function yjsBench(smoke: boolean, json: boolean) {
+  const { yjsLibraries, yjsScenarios, yjsSettings } = await import("./bench-yjs.ts");
+  const config = yjsSettings(smoke), environment = await metadata();
+  const yjsManifest: unknown = JSON.parse(await readFile(join(root, "node_modules/yjs/package.json"), "utf8"));
+  assert.ok(typeof yjsManifest === "object" && yjsManifest !== null && "version" in yjsManifest && typeof yjsManifest.version === "string");
+  const results: import("./bench-yjs.ts").YjsResult[] = [];
+  for (const size of config.sizes) {
+    for (const scenario of yjsScenarios) {
+      for (const library of yjsLibraries) {
+        const args = [library, String(size), scenario, smoke ? "smoke" : "full"];
+        try {
+          const output = await execute(process.execPath, ["--expose-gc", filename, "--yjs-worker", ...args],
+            { cwd: root, timeout: 300_000, maxBuffer: 1024 * 1024 });
+          assert.equal(output.stderr, "");
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The private worker builds this result; smoke tests check its fields.
+          results.push(JSON.parse(output.stdout) as import("./bench-yjs.ts").YjsResult);
+        } catch (cause) {
+          const stderr = cause instanceof Error && "stderr" in cause && typeof cause.stderr === "string" ? cause.stderr : "";
+          throw new Error(`yjs/${args.slice(0, 3).join("/")} worker failed\n${stderr}`, { cause });
+        }
+      }
+    }
+  }
+  // Both libraries replayed the same edits into the same text.
+  for (const size of config.sizes) {
+    const fixtures = results.filter((row) => row.size === size).map((row) => JSON.stringify(row.fixture));
+    assert.equal(new Set(fixtures).size, 1, `Fixtures differ at ${size}`);
+  }
+  const notes = "Yjs has no server: remote edits arrive as updates from another document, with no acknowledgement or pending replay. " +
+    "Yjs garbage-collects deleted content (gc on, the default). Articollab saves a JSON snapshot, Yjs a binary update. " +
+    "Local insert includes producing what is sent; restore excludes JSON.parse. Retained heap is a signed GC estimate.";
+  if (json) {
+    console.log(JSON.stringify({ environment: { ...environment, yjsVersion: yjsManifest.version }, config, notes, results }, null, 2));
+    return;
+  }
+  console.log(`Articollab ${environment.packageVersion} vs Yjs ${yjsManifest.version} · ${environment.node} · ${environment.os}/${environment.architecture}`);
+  console.log("library\tsize\tscenario\tmedian\tmin\tmax\tunit");
+  for (const row of results) {
+    const digits = row.unit === "bytes" ? 0 : 3;
+    console.log([row.library, row.size, row.scenario, row.median.toFixed(digits), row.min.toFixed(digits), row.max.toFixed(digits), row.unit].join("\t"));
+  }
+  console.log("library\tsize\tformat\traw B\tgzip B");
+  for (const size of config.sizes) {
+    for (const library of yjsLibraries) {
+      for (const format of results.find((row) => row.size === size && row.library === library)!.saved) {
+        console.log([library, size, format.format, format.rawBytes, format.gzipBytes].join("\t"));
+      }
+    }
+  }
+  console.log(notes);
+}
+
 async function main(args: string[]): Promise<void> {
+  if (args[0] === "--yjs-worker") {
+    const { yjsLibraries, yjsScenarios, yjsSettings, yjsWorker } = await import("./bench-yjs.ts");
+    const library = yjsLibraries.find((candidate) => candidate === args[1]);
+    const scenario = yjsScenarios.find((candidate) => candidate === args[3]);
+    const size = Number(args[2]), smoke = args[4] === "smoke";
+    assert.ok(args.length === 5 && (smoke || args[4] === "full") && library !== undefined && scenario !== undefined &&
+      yjsSettings(smoke).sizes.includes(size), "Invalid Yjs worker arguments");
+    console.log(JSON.stringify(await yjsWorker(library, size, scenario, smoke)));
+    return;
+  }
+  if (args[0] === "--concurrent-worker") {
+    const { concurrentScenarios, concurrentSettings, concurrentWorker } = await import("./bench-concurrent.ts");
+    const size = Number(args[1]), commits = Number(args[2]), smoke = args[4] === "smoke", config = concurrentSettings(smoke);
+    const scenario = concurrentScenarios.find((candidate) => candidate === args[3]);
+    assert.ok(args.length === 5 && (smoke || args[4] === "full") && scenario !== undefined &&
+      config.sizes.includes(size) && config.commits.includes(commits), "Invalid concurrent worker arguments");
+    console.log(JSON.stringify(await concurrentWorker(size, commits, scenario, smoke)));
+    return;
+  }
   if (args[0] === "--checkpoint-storage-worker") {
     const size = Number(args[1]), maxHistory = Number(args[2]), smoke = args[3] === "smoke";
     const config = checkpointStorageSettings(smoke);
@@ -1093,9 +1181,21 @@ async function main(args: string[]): Promise<void> {
     return;
   }
   const { values } = parseArgs({ args, options: { json: { type: "boolean" }, smoke: { type: "boolean" },
-    extended: { type: "boolean" }, "checkpoint-storage": { type: "boolean" }, "profile-remote-replace": { type: "string" },
+    extended: { type: "boolean" }, "checkpoint-storage": { type: "boolean" }, concurrent: { type: "boolean" }, yjs: { type: "boolean" }, "profile-remote-replace": { type: "string" },
     "list-move": { type: "boolean" }, prosemirror: { type: "boolean" }, "fragmented-paste": { type: "boolean" } } });
   const fragmentedPaste = values["fragmented-paste"] === true;
+  if (values.yjs) {
+    assert.ok(!values.concurrent && !values.extended && !values["checkpoint-storage"] && !values["list-move"] && !values.prosemirror &&
+      !fragmentedPaste && values["profile-remote-replace"] === undefined, "--yjs is a separate mode");
+    await yjsBench(values.smoke === true, values.json === true);
+    return;
+  }
+  if (values.concurrent) {
+    assert.ok(!values.extended && !values["checkpoint-storage"] && !values["list-move"] && !values.prosemirror &&
+      !fragmentedPaste && values["profile-remote-replace"] === undefined, "--concurrent is a separate mode");
+    await concurrentBench(values.smoke === true, values.json === true);
+    return;
+  }
   assert.ok(!fragmentedPaste || values.prosemirror, "--fragmented-paste requires --prosemirror");
   if (values.prosemirror) {
     assert.ok(!values.extended && !values["checkpoint-storage"] && !values["list-move"] && values["profile-remote-replace"] === undefined,
