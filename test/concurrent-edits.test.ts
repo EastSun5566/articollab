@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  createClient, createServer, decodeClientBatch, decodeClientCheckpoint, defineDocument, list, map, text,
-  WireDecodeError, type ClientBatch, type ClientDocument, type ConcurrentChanges, type DocumentOperation, type ServerResolver,
+  createClient, createServer, decodeClientBatch, decodeClientCheckpoint, decodeServerCheckpoint, defineDocument, list, map, text,
+  WireDecodeError, type ClientBatch, type ClientDocument, type ConcurrentChanges, type DocumentOperation, type ServerLogEntry, type ServerResolver,
 } from "@articollab/core";
 
 import { concurrent as bothOrders } from "./fixtures/concurrency.ts";
@@ -258,5 +258,166 @@ describe("concurrent.textInsideDeletions()", () => {
     a.doc.state.items.push("one");
     a.send();
     assert.ok(errors[0] instanceof TypeError);
+  });
+});
+
+describe("judged as the writer who deleted saw the text", () => {
+  const Note = defineDocument({ body: text() });
+  type NoteShape = typeof Note.definition;
+  const dropStranded: ServerResolver<NoteShape> = ({ batch, concurrent }) => {
+    const stranded = concurrent?.textInsideDeletions("body", batch.operations) ?? [];
+    return stranded.length === 0 ? batch.operations
+      : [...batch.operations, { type: "text/delete", path: "body", ranges: stranded.map((start) => ({ start, count: 1 })) }];
+  };
+
+  /**
+   * A third writer inserts next to the text first; the deleter has seen that, the typist has not.
+   * Returns the text in both orders of the deleter's and the typist's batches.
+   */
+  function threeWriters(initial: string, third: (body: ClientDocument<NoteShape>["state"]["body"]) => void,
+    deleter: (body: ClientDocument<NoteShape>["state"]["body"]) => void, typist: (body: ClientDocument<NoteShape>["state"]["body"]) => void) {
+    return ["deleter first", "typist first"].map((order) => {
+      const server = createServer(Note, { resolve: dropStranded });
+      const make = () => {
+        const outbox: ClientBatch<DocumentOperation<NoteShape>>[] = [];
+        const doc = createClient(Note, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { outbox.push(batch); } });
+        const catchUp = () => { for (const commit of server.commitsSince(doc.checkpoint().snapshot.serverSeq)!) doc.receive(commit); };
+        return { doc, catchUp, send: () => { server.receive(outbox.shift()!); } };
+      };
+      const seed = make();
+      seed.doc.state.body.insert(0, initial);
+      seed.send();
+      const [e, d, w] = [make(), make(), make()];
+      for (const each of [e, d, w]) each.catchUp();
+      e.doc.transact(() => { third(e.doc.state.body); });
+      e.send();
+      d.catchUp();
+      d.doc.transact(() => { deleter(d.doc.state.body); });
+      w.doc.transact(() => { typist(w.doc.state.body); });
+      if (order === "deleter first") { d.send(); w.send(); } else { w.send(); d.send(); }
+      return createClient(Note, { clientId: "reader", snapshot: server.snapshot(), onBatch() {} }).state.body.toString();
+    });
+  }
+
+  it("drops text typed next to what the deleter saw inserted inside the deleted text", () => {
+    // "hi" → "hMi"; the deleter, having seen M, deletes "hM"; the typist, not having seen it, types z after h.
+    const result = threeWriters("hi", (body) => { body.insert(1, "M"); }, (body) => { body.delete(0, 2); }, (body) => { body.insert(1, "z"); });
+    assert.deepEqual(result, ["i", "i"]);
+  });
+
+  it("keeps text typed next to what the deleter saw and kept between two deletions", () => {
+    // "ab" → "aQb"; the deleter deletes a and b but keeps Q; the typist types z after a.
+    const result = threeWriters("ab", (body) => { body.insert(1, "Q"); },
+      (body) => { body.delete(2, 1); body.delete(0, 1); }, (body) => { body.insert(1, "z"); });
+    assert.deepEqual(result, ["zQ", "zQ"]);
+  });
+
+  it("are remembered in server checkpoints, so a restored server judges the same way", () => {
+    const server = createServer(Note, { resolve: dropStranded });
+    const outboxes: ClientBatch<DocumentOperation<NoteShape>>[][] = [[], [], [], []];
+    const docs = outboxes.map((outbox) =>
+      createClient(Note, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { outbox.push(batch); } }));
+    const [seed, e, d, w] = docs;
+    seed!.state.body.insert(0, "hi");
+    const first = server.receive(outboxes[0]!.shift()!).commit;
+    for (const doc of [e, d, w]) doc!.receive(first);
+    e!.state.body.insert(1, "M");
+    d!.receive(server.receive(outboxes[1]!.shift()!).commit);
+    d!.state.body.delete(0, 2);
+    w!.state.body.insert(1, "z");
+    server.receive(outboxes[2]!.shift()!);
+    const saved = server.checkpoint();
+    assert.deepEqual(saved.historyBaseSeqs, [[1, 0], [2, 1], [3, 2]]);
+    const restored = createServer(Note, { resolve: dropStranded, checkpoint: decodeServerCheckpoint(Note, JSON.parse(JSON.stringify(saved))) });
+    restored.receive(outboxes[3]!.shift()!);
+    assert.equal(createClient(Note, { clientId: "reader", snapshot: restored.snapshot(), onBatch() {} }).state.body.toString(), "i");
+  });
+
+  it("decodes checkpoints with and without base sequences, and refuses invalid ones", () => {
+    const server = createServer(Note);
+    const a = createClient(Note, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { server.receive(batch); } });
+    a.state.body.insert(0, "x");
+    const checkpoint: Record<string, unknown> = { ...server.checkpoint() };
+    assert.deepEqual(decodeServerCheckpoint(Note, checkpoint).historyBaseSeqs, [[1, 0]]);
+    const { historyBaseSeqs: _, ...older } = checkpoint;
+    assert.equal(decodeServerCheckpoint(Note, older).historyBaseSeqs, undefined);
+    assert.deepEqual(decodeServerCheckpoint(Note, { ...checkpoint, historyBaseSeqs: [] }).historyBaseSeqs, []);
+    for (const historyBaseSeqs of [[1, 0], [[1]], [[1, 0, 0]], [[0, 0]], [[1, 1]], [[1, -1]], [["1", 0]], [[2, 0], [2, 1]], [[3, 0], [2, 1]], null]) {
+      assert.throws(() => decodeServerCheckpoint(Note, { ...checkpoint, historyBaseSeqs }), WireDecodeError, JSON.stringify(historyBaseSeqs));
+    }
+  });
+
+  it("restores base sequences from a log, as the live server kept them", () => {
+    const server = createServer(Note);
+    const entries: ServerLogEntry<typeof Note.definition>[] = [];
+    server.on("entry", (entry) => { entries.push(entry); });
+    const a = createClient(Note, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { server.receive(batch); } });
+    a.state.body.insert(0, "x");
+    server.write((state) => { state.body.insert(1, "y"); });
+    a.state.body.insert(1, "z");
+    assert.deepEqual(server.checkpoint().historyBaseSeqs, [[1, 0], [2, 1], [3, 0]]);
+    assert.deepEqual(createServer(Note, { log: entries }).checkpoint(), server.checkpoint());
+  });
+
+  it("keeps base sequences only for the history a checkpoint holds", () => {
+    const server = createServer(Note);
+    const a = createClient(Note, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { server.receive(batch); } });
+    a.state.body.insert(0, "x");
+    a.state.body.insert(1, "y");
+    const saved = server.checkpoint();
+    assert.deepEqual(saved.historyBaseSeqs, [[1, 0], [2, 0]]);
+    // History replaced on the checkpoint, as when trimming it: the other pair no longer applies.
+    const trimmed = createServer(Note, { checkpoint: { ...saved, history: saved.history.slice(1) } });
+    assert.deepEqual(trimmed.checkpoint().historyBaseSeqs, [[2, 0]]);
+    assert.equal(createServer(Note, { checkpoint: { ...saved, history: [] } }).checkpoint().historyBaseSeqs, undefined);
+    // A server whose batches carry no baseSeq leaves the field out.
+    const plain = createServer(Note);
+    plain.receive({ clientId: plain.openClient(), seq: 1, operations: [] });
+    assert.equal("historyBaseSeqs" in plain.checkpoint(), false);
+  });
+});
+
+describe("concurrent.lostReplacements()", () => {
+  const Note = defineDocument({ body: text({ marks: { bold: { expand: "after" } } }) });
+  type NoteShape = typeof Note.definition;
+  type Body = ClientDocument<NoteShape>["state"]["body"];
+  /** The losing runs' text as each batch saw them, and the document, in both orders. */
+  function run(initial: string, a: (body: Body) => void, b: (body: Body) => void) {
+    return ["ab", "ba"].map((order) => {
+      const lost: string[] = [];
+      const server = createServer(Note, { resolve({ batch, concurrent }) {
+        lost.push(...(concurrent?.lostReplacements("body", batch.operations) ?? []).map((found) => found.text));
+        return batch.operations;
+      } });
+      const make = () => {
+        const outbox: ClientBatch<DocumentOperation<NoteShape>>[] = [];
+        const doc = createClient(Note, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { outbox.push(batch); } });
+        return { doc, outbox };
+      };
+      const seed = make();
+      seed.doc.state.body.insert(0, initial);
+      server.receive(seed.outbox.shift()!);
+      const [x, y] = [make(), make()];
+      x.doc.transact(() => { a(x.doc.state.body); });
+      y.doc.transact(() => { b(y.doc.state.body); });
+      for (const next of order === "ab" ? [x, y] : [y, x]) server.receive(next.outbox.shift()!);
+      return lost;
+    });
+  }
+
+  it("is the replacement that arrives second", () => {
+    const replace = (value: string) => (body: Body) => { body.delete(8, 6); body.insert(8, value); };
+    assert.deepEqual(run("See you Friday.", replace("Monday"), replace("Sunday")), [["Sunday"], ["Monday"]]);
+  });
+
+  it("is only the run typed in place of the deleted text, not other typing in the batch", () => {
+    // Replace "alpha" and append "END", while the other writer deletes "alpha".
+    assert.deepEqual(run("alpha beta", (body) => { body.delete(0, 5); body.insert(0, "ALPHA"); body.insert(10, "END"); },
+      (body) => { body.delete(0, 5); }), [[], ["ALPHA"]]);
+  });
+
+  it("is nothing for a deletion that only overlaps another, with typing elsewhere", () => {
+    assert.deepEqual(run("The quick brown fox jumps.", (body) => { body.delete(4, 16); body.insert(0, "Hi: "); },
+      (body) => { body.delete(4, 6); }), [[], []]);
   });
 });
