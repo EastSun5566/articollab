@@ -54,6 +54,22 @@ describe("deletion and replacement", () => {
     assert.deepEqual([result.ab.rejected, result.ba.rejected], [{ a: 0, b: 0 }, { a: 0, b: 0 }]);
   });
 
+  it("a deletion that only overlaps another, with typing elsewhere, is no replacement: all of it lands", () => {
+    const result = concurrent(Draft, { setup: (doc) => { doc.state.body.insert(0, "The quick brown fox jumps."); }, resolve: resolveConcurrent,
+      view: (doc) => [words(doc), [...doc.state.proposals.values()].map((proposal) => proposal.text)],
+      a: (doc) => { doc.transact(() => { doc.state.body.delete(4, 16); doc.state.body.insert(0, "Hi: "); }); },
+      b: (doc) => { doc.state.body.delete(4, 6); } });
+    assert.deepEqual(both(result), [["Hi: The jumps.", []], ["Hi: The jumps.", []]]);
+  });
+
+  it("a replacement that lost becomes a proposal, and the rest of its batch lands", () => {
+    const result = concurrent(Draft, { setup: (doc) => { doc.state.body.insert(0, "alpha beta"); }, resolve: resolveConcurrent,
+      view: (doc) => [words(doc), [...doc.state.proposals.values()].map((proposal) => proposal.text)],
+      a: (doc) => { doc.transact(() => { replace(0, 5, "ALPHA")(doc.state.body); doc.state.body.insert(10, " END"); }); },
+      b: (doc) => { doc.state.body.delete(0, 6); } });
+    assert.deepEqual(both(result), [["ALPHAbeta END", []], ["beta END", ["ALPHA"]]]);
+  });
+
   it("deleting a sentence while another writer types in it keeps what was typed; with the policy, the typing goes too", () => {
     const setup = (doc: ClientDocument<typeof Draft.definition>) => { doc.state.body.insert(0, "Keep this. Drop this one. End."); };
     const plain = concurrent(Draft, { setup, view: words, a: (doc) => { doc.state.body.delete(11, 15); }, b: typeAt(" now", 20) });

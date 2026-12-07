@@ -17,27 +17,23 @@ export const dropStranded: ServerResolver<Shape> = ({ batch, concurrent }) => {
 };
 
 /**
- * Keeps a replacement as a proposal when another writer already replaced the same text: the batch
- * deletes text that a concurrent commit deleted, and types new text.
+ * Keeps a replacement as a proposal when another writer already replaced the same text: the text
+ * the batch typed in place of text a concurrent commit deleted becomes a `proposals` entry, and is
+ * deleted from the body. Every other edit of the batch stays.
  */
 export const proposeReplacements: ServerResolver<Shape> = ({ batch, concurrent }) => {
-  if (concurrent === null) return batch.operations;
-  const edits = batch.operations.filter((operation) => operation.path === "body");
-  const inserts = edits.flatMap((operation) => operation.type === "text/insert" ? [operation] : []);
-  const replacedAgain = edits.some((operation) => operation.type === "text/delete" && operation.ranges.some(({ start, count }) =>
-    Array.from({ length: count }, (_, offset) => ({ bunchId: start.bunchId, counter: start.counter + offset }))
-      .some((id) => concurrent.deleted("body", id))));
-  if (!replacedAgain || inserts.length === 0) return batch.operations;
-  const proposal: Operation = {
-    type: "map/set", path: "proposals", key: `${batch.clientId}:${batch.seq}`,
-    value: { at: { anchor: inserts[0]!.before, bind: "left" }, text: inserts.map((insert) => insert.value).join("") },
-  };
+  const lost = concurrent?.lostReplacements("body", batch.operations) ?? [];
+  if (lost.length === 0) return batch.operations;
   // Keep the typed text, deleted, rather than drop it: the writer's later edits may be anchored to it.
-  const typed = inserts.map((insert) => ({ start: insert.id, count: Array.from(insert.value).length }));
-  const kept = batch.operations.filter((operation) => operation.path !== "body" || operation.type === "text/insert");
-  return [...kept, { type: "text/delete", path: "body", ranges: typed }, proposal];
+  const proposals: Operation[] = lost.map((run, index) => ({
+    type: "map/set", path: "proposals", key: `${batch.clientId}:${batch.seq}:${index}`, value: { at: run.at, text: run.text },
+  }));
+  return [...batch.operations, { type: "text/delete", path: "body", ranges: lost.flatMap((run) => run.ranges) }, ...proposals];
 };
 
-/** Both policies: a replacement that lost becomes a proposal, and stranded text is deleted. */
+/**
+ * Both policies: stranded text is deleted, and a replacement that lost becomes a proposal. Stranded
+ * text is judged on the writer's own edits, before the proposal's deletion is added to them.
+ */
 export const resolveConcurrent: ServerResolver<Shape> = (context) =>
-  dropStranded({ ...context, batch: { ...context.batch, operations: proposeReplacements(context) } });
+  proposeReplacements({ ...context, batch: { ...context.batch, operations: dropStranded(context) } });
