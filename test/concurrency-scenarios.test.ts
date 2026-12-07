@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 
 import { defineDocument, list, map, text, type ClientDocument, type CursorRange } from "@articollab/core";
 import { concurrent } from "./fixtures/concurrency.ts";
-import { deleteRange, editWord, Note, resolveIntents } from "./fixtures/conflict-aware.ts";
+import { Draft, resolveConcurrent } from "./fixtures/concurrent-policies.ts";
 
 const Plain = defineDocument({ body: text(), items: list<string>() });
 type Body = { insert(index: number, value: string): void; delete(index: number, count: number): void; toString(): string };
@@ -31,18 +31,10 @@ describe("deletion and replacement", () => {
     assert.deepEqual(both(result), ["The ured", "The ured"]);
   });
 
-  it("a range deletion also deletes what the server already has inside the range, not what arrives later", () => {
-    const result = concurrent(Note, { setup: (doc) => { doc.state.body.insert(0, color); }, view: words, resolve: resolveIntents,
-      a: (doc) => { deleteRange(doc, 4, 6); }, b: (doc) => { doc.state.body.insert(9, "u"); } });
-    assert.deepEqual(both(result), ["The ured", "The red"]);
-  });
-
-  it("a range deletion and a conditional word edit delete the whole word in either order", () => {
-    const result = concurrent(Note, { setup: (doc) => { doc.state.body.insert(0, color); }, view: words, resolve: resolveIntents,
-      a: (doc) => { deleteRange(doc, 4, 6); }, b: (doc) => { editWord(doc, 4, 5, (body) => { body.insert(9, "u"); }); } });
+  it("with the stranded-text policy, the deleted word takes the other writer's letter with it, in either order", () => {
+    const result = concurrent(Draft, { setup: (doc) => { doc.state.body.insert(0, color); }, view: words, resolve: resolveConcurrent,
+      a: (doc) => { doc.state.body.delete(4, 6); }, b: (doc) => { doc.state.body.insert(9, "u"); } });
     assert.deepEqual(both(result), ["The red", "The red"]);
-    assert.deepEqual(result.ab.rejected, { a: 0, b: 1 }, "the edit arriving second finds the word deleted");
-    assert.deepEqual(result.ba.rejected, { a: 0, b: 0 }, "the deletion arriving second takes the new letter with it");
   });
 
   it("two replacements of one word both land, side by side", () => {
@@ -53,48 +45,41 @@ describe("deletion and replacement", () => {
     assert.deepEqual(both(result), ["See you SundayMonday.", "See you MondaySunday."]);
   });
 
-  it("of two conditional replacements of one word, the first to arrive wins and the other is rejected", () => {
-    const result = concurrent(Note, { setup: (doc) => { doc.state.body.insert(0, "See you Friday."); }, view: words, resolve: resolveIntents,
-      a: (doc) => { editWord(doc, 8, 6, replace(8, 6, "Monday")); }, b: (doc) => { editWord(doc, 8, 6, replace(8, 6, "Sunday")); } });
-    assert.deepEqual(both(result), ["See you Monday.", "See you Sunday."]);
-    assert.deepEqual([result.ab.rejected, result.ba.rejected], [{ a: 0, b: 1 }, { a: 1, b: 0 }]);
+  it("of two replacements of one word, the first to arrive lands and the other becomes a proposal", () => {
+    const result = concurrent(Draft, { setup: (doc) => { doc.state.body.insert(0, "See you Friday."); }, resolve: resolveConcurrent,
+      view: (doc) => [words(doc), [...doc.state.proposals.values()].map((proposal) => proposal.text)],
+      a: (doc) => { doc.transact(() => { replace(8, 6, "Monday")(doc.state.body); }); },
+      b: (doc) => { doc.transact(() => { replace(8, 6, "Sunday")(doc.state.body); }); } });
+    assert.deepEqual(both(result), [["See you Monday.", ["Sunday"]], ["See you Sunday.", ["Monday"]]]);
+    assert.deepEqual([result.ab.rejected, result.ba.rejected], [{ a: 0, b: 0 }, { a: 0, b: 0 }]);
   });
 
-  it("deleting a sentence while another writer types in it keeps what was typed; a range deletion keeps only what arrived after it", () => {
-    const setup = (doc: ClientDocument<typeof Note.definition>) => { doc.state.body.insert(0, "Keep this. Drop this one. End."); };
-    const plain = concurrent(Note, { setup, view: words, a: (doc) => { doc.state.body.delete(11, 15); }, b: typeAt(" now", 20) });
+  it("deleting a sentence while another writer types in it keeps what was typed; with the policy, the typing goes too", () => {
+    const setup = (doc: ClientDocument<typeof Draft.definition>) => { doc.state.body.insert(0, "Keep this. Drop this one. End."); };
+    const plain = concurrent(Draft, { setup, view: words, a: (doc) => { doc.state.body.delete(11, 15); }, b: typeAt(" now", 20) });
     assert.deepEqual(both(plain), ["Keep this.  nowEnd.", "Keep this.  nowEnd."]);
 
-    const grouped = concurrent(Note, { setup, view: words, resolve: resolveIntents, a: (doc) => { deleteRange(doc, 11, 15); }, b: typeAt(" now", 20) });
-    assert.deepEqual(both(grouped), ["Keep this.  nowEnd.", "Keep this. End."]);
-
-    // Online, the typing arrives a character at a time around the deletion: only the first character is inside.
-    const interleaved = concurrent(Note, { setup, view: words, resolve: resolveIntents, arrival: "interleaved",
-      a: (doc) => { deleteRange(doc, 11, 15); }, b: typeAt(" now", 20) });
-    assert.deepEqual(both(interleaved), ["Keep this.  nowEnd.", "Keep this. nowEnd."]);
+    // Offline, or online with the typing arriving a character at a time around the deletion.
+    for (const arrival of ["grouped", "interleaved"] as const) {
+      const policy = concurrent(Draft, { setup, view: words, resolve: resolveConcurrent, arrival,
+        a: (doc) => { doc.state.body.delete(11, 15); }, b: typeAt(" now", 20) });
+      assert.deepEqual(both(policy), ["Keep this. End.", "Keep this. End."], arrival);
+    }
   });
 
-  it("an offline edit inside an approved replacement still lands; as a conditional edit, the later of the two is rejected", () => {
+  it("an offline edit inside a replaced word lands without the policy, and goes with the word with it", () => {
     // The case from the review app: "Friday" approved as "Monday" while another writer was offline.
-    const setup = (doc: ClientDocument<typeof Note.definition>) => { doc.state.body.insert(0, "Meet on Friday."); };
-    const approve = (doc: ClientDocument<typeof Note.definition>) => { doc.transact(() => { replace(8, 6, "Monday")(doc.state.body); }); };
-    assert.deepEqual(both(concurrent(Note, { setup, view: words, a: approve, b: (doc) => { doc.state.body.insert(11, "-"); } })),
-      ["Meet on Monday-.", "Meet on Monday-."]);
-
-    const conditional = concurrent(Note, { setup, view: words, resolve: resolveIntents,
-      a: (doc) => { editWord(doc, 8, 6, replace(8, 6, "Monday")); }, b: (doc) => { editWord(doc, 8, 6, (body) => { body.insert(11, "-"); }); } });
-    assert.deepEqual(both(conditional), ["Meet on Monday.", "Meet on Fri-day."]);
-    assert.deepEqual([conditional.ab.rejected, conditional.ba.rejected], [{ a: 0, b: 1 }, { a: 1, b: 0 }]);
-
-    // A plain edit is not checked: arriving after the replacement, it still lands next to it.
-    const unchecked = concurrent(Note, { setup, view: words, resolve: resolveIntents,
-      a: (doc) => { editWord(doc, 8, 6, replace(8, 6, "Monday")); }, b: (doc) => { doc.state.body.insert(11, "-"); } });
-    assert.deepEqual(both(unchecked), ["Meet on Monday-.", "Meet on Fri-day."]);
+    const setup = (doc: ClientDocument<typeof Draft.definition>) => { doc.state.body.insert(0, "Meet on Friday."); };
+    const approve = (doc: ClientDocument<typeof Draft.definition>) => { doc.transact(() => { replace(8, 6, "Monday")(doc.state.body); }); };
+    const edit = (doc: ClientDocument<typeof Draft.definition>) => { doc.state.body.insert(11, "-"); };
+    assert.deepEqual(both(concurrent(Draft, { setup, view: words, a: approve, b: edit })), ["Meet on Monday-.", "Meet on Monday-."]);
+    assert.deepEqual(both(concurrent(Draft, { setup, view: words, resolve: resolveConcurrent, a: approve, b: edit })),
+      ["Meet on Monday.", "Meet on Monday."]);
   });
 
-  it("text appended right after a word is outside its range, so a conditional replacement does not see it", () => {
-    const result = concurrent(Note, { setup: (doc) => { doc.state.body.insert(0, "Meet on Friday."); }, view: words, resolve: resolveIntents,
-      a: (doc) => { editWord(doc, 8, 6, replace(8, 6, "Monday")); }, b: (doc) => { doc.state.body.insert(14, "-ish"); } });
+  it("text appended right after a replaced word is outside it, so it stays", () => {
+    const result = concurrent(Draft, { setup: (doc) => { doc.state.body.insert(0, "Meet on Friday."); }, view: words, resolve: resolveConcurrent,
+      a: (doc) => { doc.transact(() => { replace(8, 6, "Monday")(doc.state.body); }); }, b: (doc) => { doc.state.body.insert(14, "-ish"); } });
     assert.deepEqual(both(result), ["Meet on Monday-ish.", "Meet on Monday-ish."]);
   });
 });
