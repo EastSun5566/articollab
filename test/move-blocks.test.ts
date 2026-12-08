@@ -1,0 +1,134 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import {
+  createClient, createUndoManager, defineDocument, text,
+  type ClientBatch, type ClientDocument, type DocumentOperation, type TextCopyRange,
+} from "@articollab/core";
+
+const Doc = defineDocument({
+  body: text({
+    marks: { bold: { expand: "after" }, link: { expand: "none" } },
+    blocks: { heading: {}, list: {} },
+    embeds: { image: {} },
+  }),
+});
+type Shape = typeof Doc.definition;
+
+/** Each paragraph as its attributes and its characters with their marks, line breaks left out. */
+function paragraphs(doc: ClientDocument<Shape>) {
+  const body = doc.state.body;
+  return body.blocks().map((block) => ({
+    attributes: block.attributes,
+    content: body.toDelta(block.index, block.length).flatMap((op) =>
+      (typeof op.insert === "string" ? Array.from(op.insert) : [op.insert]).map((insert) => ({ insert, attributes: op.attributes ?? {} }))),
+  }));
+}
+
+function seeded(seed: number) {
+  let state = seed >>> 0;
+  return (n: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state % n; };
+}
+
+/** A document of `count` paragraphs, some empty, with marks across paragraphs, attributes and embeds. */
+function build(seed: number, count: number, onBatch: (batch: ClientBatch<DocumentOperation<Shape>>) => void = () => {}) {
+  const pick = seeded(seed);
+  const doc = createClient(Doc, { clientId: "client-1", onBatch });
+  const body = doc.state.body;
+  doc.transact(() => {
+    for (let paragraph = 0; paragraph < count; paragraph++) {
+      if (paragraph > 0) body.insert(body.length, "\n");
+      const length = pick(4);
+      for (let index = 0; index < length; index++) {
+        if (pick(5) === 0) body.insertEmbed(body.length, "image", `${String(pick(9))}.png`);
+        else body.insert(body.length, ["a", "b", "😀", "中"][pick(4)]!);
+      }
+    }
+    body.blocks().forEach((block) => {
+      if (pick(2) === 0) body.formatBlocks(block.index, 0, "heading", 1 + pick(3));
+      if (pick(3) === 0) body.formatBlocks(block.index, 0, "list", "bullet");
+    });
+    for (let mark = 0; mark < 3 && body.length > 0; mark++) {
+      const at = pick(body.length), length = 1 + pick(body.length - at);
+      if (pick(2) === 0) body.format(at, length, "bold", true);
+      else body.format(at, length, "link", `https://example.com/${String(pick(3))}`);
+    }
+  });
+  return doc;
+}
+
+describe("Text moveBlocks", () => {
+  it("moves paragraphs with their text, marks, embeds and attributes, for every index, count and target", () => {
+    for (let seed = 1; seed <= 40; seed++) {
+      for (let count = 1; count <= 4; count++) {
+        for (let index = 0; index < count; index++) {
+          for (let moved = 1; index + moved <= count; moved++) {
+            for (let to = 0; to <= count; to++) {
+              const doc = build(seed, count);
+              const before = paragraphs(doc);
+              doc.state.body.moveBlocks(index, moved, to);
+              const order = [...before.keys()];
+              const block = order.splice(index, moved);
+              order.splice(to > index ? to - moved : to, 0, ...block);
+              const label = `seed ${seed}, ${count} paragraphs, move ${index}+${moved} to ${to}`;
+              assert.deepEqual(paragraphs(doc), to >= index && to <= index + moved ? before : order.map((at) => before[at]), label);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it("moves in one batch that names each copied element, and changes nothing when moved next to itself", () => {
+    const batches: ClientBatch<DocumentOperation<Shape>>[] = [];
+    const doc = build(7, 3, (batch) => { batches.push(batch); });
+    const body = doc.state.body;
+    body.insert(body.length, "\nlast");
+    const sent = batches.length;
+    for (const [index, count, to] of [[1, 1, 1], [1, 1, 2], [0, 2, 0], [0, 2, 2], [2, 0, 0]] as const) body.moveBlocks(index, count, to);
+    assert.equal(batches.length, sent);
+
+    // The element at each index: the anchor of the gap after it, bound to it.
+    const idAt = (at: number) => body.cursorAt(at + 1, "left").anchor;
+    const old = Array.from(body.toString()), oldIds = Array.from({ length: body.length }, (_, at) => idAt(at));
+    body.moveBlocks(3, 1, 0);
+    assert.equal(batches.length, sent + 1);
+    const operations = batches.at(-1)!.operations;
+    assert.equal(operations[0]!.type, "text/delete");
+    // Each copied element names the element at the same place in the moved paragraph.
+    const copies = operations.flatMap((operation) => operation.type === "text/insert" || operation.type === "text/embed"
+      ? (operation.copyOf ?? []).flatMap((range: TextCopyRange) => Array.from({ length: range.count }, (_, offset) =>
+        [{ bunchId: operation.id.bunchId, counter: operation.id.counter + range.offset + offset },
+          { bunchId: range.start.bunchId, counter: range.start.counter + offset }] as const))
+      : []);
+    const lastStart = old.lastIndexOf("\n") + 1;
+    assert.deepEqual(copies.map(([, source]) => source), oldIds.slice(lastStart));
+    assert.deepEqual(copies.map(([copy]) => body.cursorIndex({ anchor: copy, bind: "left" })! - 1), [0, 1, 2, 3]);
+    assert.equal(body.toString(), `last\n${old.slice(0, lastStart - 1).join("")}`);
+  });
+
+  it("undoes and redoes a move as one step", (t) => {
+    const doc = build(11, 4);
+    const history = createUndoManager(doc);
+    t.after(() => { history.destroy(); });
+    const before = paragraphs(doc);
+    doc.state.body.moveBlocks(0, 2, 4);
+    const after = paragraphs(doc);
+    assert.notDeepEqual(after, before);
+    assert.equal(history.undo(), true);
+    assert.deepEqual(paragraphs(doc), before);
+    assert.equal(history.redo(), true);
+    assert.deepEqual(paragraphs(doc), after);
+  });
+
+  it("checks its arguments", () => {
+    const body = build(3, 3).state.body;
+    assert.throws(() => { body.moveBlocks(4, 0, 0); }, RangeError);
+    assert.throws(() => { body.moveBlocks(1, 3, 0); }, RangeError);
+    assert.throws(() => { body.moveBlocks(0, 1, 4); }, RangeError);
+    assert.throws(() => { body.moveBlocks(0.5, 1, 2); }, RangeError);
+    assert.throws(() => { body.moveBlocks(0, -1, 2); }, RangeError);
+    // @ts-expect-error -- Checked at runtime.
+    assert.throws(() => { body.moveBlocks("0", 1, 2); }, TypeError);
+  });
+});
