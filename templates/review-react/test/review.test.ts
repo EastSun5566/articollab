@@ -7,7 +7,7 @@ import { WebSocket as NodeWebSocket } from "ws";
 import type { ClientDocument } from "@articollab/core";
 import { connectSync, createHttpTransport, createWebSocketTransport } from "@articollab/sync";
 import { addCard, cardsIn, moveCard } from "../src/board.ts";
-import { approve, proposeMove, proposeReplacement, rangeOf, writerOf, type Approval } from "../src/proposals.ts";
+import { approve, proposeMove, proposeReplacement, rangeOf, type Approval } from "../src/proposals.ts";
 import { Review, type Proposal, type Shape } from "../src/schema.ts";
 import { start } from "../server/server.ts";
 
@@ -131,7 +131,7 @@ test("a replacement is proposed, approved by someone else after other edits, and
   const conflict = await approveAs(url, bob, word);
   assert.equal(conflict.ok, false);
   assert.deepEqual(conflict.proposal && { ...conflict.proposal, start: undefined, end: undefined }, {
-    kind: "replace", start: undefined, end: undefined, original: "meeting", replacement: "call", by: writerOf(a.doc),
+    kind: "replace", start: undefined, end: undefined, original: "meeting", replacement: "call", by: a.doc.clientId,
     status: "conflict", reason: "The selected text changed.", current: "meting",
   });
   assert.equal(text(b.doc), "Note: The meting is on Monday.", "nothing was replaced");
@@ -170,7 +170,7 @@ test("a card move is approved, refused while Doing is full, and revised", async 
   const refused = await approveAs(url, bob, full);
   assert.equal(refused.ok, false);
   assert.deepEqual(refused.proposal, {
-    kind: "move", cardId: x, title: "Write", fromColumn: "todo", toColumn: "doing", by: writerOf(a.doc),
+    kind: "move", cardId: x, title: "Write", fromColumn: "todo", toColumn: "doing", by: a.doc.clientId,
     status: "conflict", reason: "Doing already has 2 cards.", current: "todo",
   });
   // Bob revises it to Done, so Alice can approve it.
@@ -206,10 +206,10 @@ test("the server keeps writers from approving, impersonating or rewriting propos
   const forged = (doc: Doc, key: string, value: Proposal) => doc.track(() => { doc.state.proposals.set(key, value); }).settled;
   const base = { kind: "move", cardId: "c", title: "", fromColumn: "todo", toColumn: "done" } as const;
   for (const [what, outcome] of [
-    ["marks its own proposal applied", forged(a.doc, "self", { ...base, by: writerOf(a.doc), status: "applied" })],
-    ["proposes as another writer", forged(a.doc, "other", { ...base, by: writerOf(b.doc), status: "pending" })],
-    ["rewrites an applied proposal", forged(a.doc, applied, { ...base, by: writerOf(a.doc), status: "pending" })],
-    ["rewrites someone else's pending one", forged(b.doc, pending, { ...base, by: writerOf(b.doc), status: "pending" })],
+    ["marks its own proposal applied", forged(a.doc, "self", { ...base, by: a.doc.clientId, status: "applied" })],
+    ["proposes as another writer", forged(a.doc, "other", { ...base, by: b.doc.clientId, status: "pending" })],
+    ["rewrites an applied proposal", forged(a.doc, applied, { ...base, by: a.doc.clientId, status: "pending" })],
+    ["rewrites someone else's pending one", forged(b.doc, pending, { ...base, by: b.doc.clientId, status: "pending" })],
     ["withdraws someone else's", b.doc.track(() => { b.doc.state.proposals.delete(pending); }).settled],
   ] as const) {
     // The policy dropped the batch's only operation.
@@ -269,7 +269,6 @@ test("a lost response: approving twice applies once, and a proposal whose acknow
   // The server applies Alice's proposal, but its answer never reaches her: she sends it again.
   let lost = 0;
   network.lose = (body) => body.includes("proposals") && lost++ === 0;
-  writerOf(a.doc); // Reads a checkpoint, which cannot happen inside the transaction below.
   const { value: key, settled } = a.doc.track(() => proposeText(a.doc, "Friday", "Monday"));
   assert.equal((await settled)?.status, "accepted");
   // Her client learned the outcome from the server's commits, which include its own batch, and did

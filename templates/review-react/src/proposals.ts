@@ -4,20 +4,6 @@ import { COLUMN_NAMES, isLine, type Column, type Proposal, type Shape } from "./
 
 type Doc = ClientDocument<Shape>;
 
-const writers = new WeakMap<Doc, string>();
-/**
- * The writer ID of `doc`, which proposals record as `by`. ClientDocument keeps it private; its
- * checkpoint carries it, so read that once per document.
- */
-export function writerOf(doc: Doc): string {
-  let writer = writers.get(doc);
-  if (writer === undefined) {
-    writer = doc.checkpoint().clientId;
-    writers.set(doc, writer);
-  }
-  return writer;
-}
-
 /** A range of plain text to replace, bound to its first and last characters, so it follows them as others edit. */
 export interface Range {
   readonly start: Cursor;
@@ -45,7 +31,7 @@ export function rangeOf(doc: Doc, selection: { readonly from: Cursor; readonly t
 export function proposeReplacement(doc: Doc, range: Range, replacement: string, replaces?: string): string {
   if (!isLine(replacement)) throw new RangeError("Enter up to 512 characters of replacement text on one line.");
   const key = replaces ?? crypto.randomUUID();
-  doc.state.proposals.set(key, { kind: "replace", ...range, replacement, by: writerOf(doc), status: "pending" });
+  doc.state.proposals.set(key, { kind: "replace", ...range, replacement, by: doc.clientId, status: "pending" });
   return key;
 }
 
@@ -57,7 +43,7 @@ export function proposeMove(doc: Doc, cardId: string, toColumn: Column, replaces
   if (fromColumn === toColumn) throw new RangeError("Choose another column.");
   const key = replaces ?? crypto.randomUUID();
   doc.state.proposals.set(key, {
-    kind: "move", cardId, title: card.title, fromColumn, toColumn, by: writerOf(doc), status: "pending",
+    kind: "move", cardId, title: card.title, fromColumn, toColumn, by: doc.clientId, status: "pending",
   });
   return key;
 }
