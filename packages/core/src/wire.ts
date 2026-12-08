@@ -633,19 +633,21 @@ function decodeSavedIdRange(
 const SAVED_ID_RANGE_FIELDS = ["bunchId", "startCounter", "count", "isDeleted"] as const;
 
 /**
- * A saved id range that passes every check `decodeSavedIdRange` makes, without building paths: a
- * plain object whose own keys are exactly the four fields, each an enumerable data property.
+ * The saved id range `input` holds, when it passes every check `decodeSavedIdRange` makes, without
+ * building paths: a plain object whose own keys are exactly the four fields, each an enumerable
+ * data property. Otherwise undefined.
  */
-function validSavedIdRange(input: unknown): input is SavedIdRange {
-  if (typeof input !== "object" || input === null || Array.isArray(input)) return false;
+function validSavedIdRange(input: unknown): SavedIdRange | undefined {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return undefined;
   const prototype: unknown = Object.getPrototypeOf(input);
-  if (prototype !== Object.prototype && prototype !== null) return false;
-  if (Reflect.ownKeys(input).length !== SAVED_ID_RANGE_FIELDS.length) return false;
-  // Read each field once, from its descriptor, as the checks below see it.
+  if (prototype !== Object.prototype && prototype !== null) return undefined;
+  if (Reflect.ownKeys(input).length !== SAVED_ID_RANGE_FIELDS.length) return undefined;
+  // Read each field once, from its descriptor, and keep the values checked: reading `input` again
+  // could give others.
   const values: unknown[] = [];
   for (const field of SAVED_ID_RANGE_FIELDS) {
     const descriptor = Object.getOwnPropertyDescriptor(input, field);
-    if (descriptor === undefined || !descriptor.enumerable || !("value" in descriptor)) return false;
+    if (descriptor === undefined || !descriptor.enumerable || !("value" in descriptor)) return undefined;
     values.push(descriptor.value);
   }
   const [bunchId, startCounter, count, isDeleted] = values;
@@ -653,7 +655,9 @@ function validSavedIdRange(input: unknown): input is SavedIdRange {
     typeof startCounter === "number" && Number.isSafeInteger(startCounter) && startCounter >= 0 &&
     typeof count === "number" && Number.isSafeInteger(count) && count >= 1 &&
     startCounter <= Number.MAX_SAFE_INTEGER - count + 1 &&
-    typeof isDeleted === "boolean";
+    typeof isDeleted === "boolean"
+    ? Object.freeze({ bunchId, startCounter, count, isDeleted })
+    : undefined;
 }
 
 function decodeSavedIdList(
@@ -663,9 +667,7 @@ function decodeSavedIdList(
   const inputRanges = decodeDenseArray(input, path, "Saved id list");
   // Most ranges are valid: check them without allocating paths, and let the full decoder report the
   // first invalid one with its path.
-  const ranges = inputRanges.map((range, index) => validSavedIdRange(range)
-    ? Object.freeze({ bunchId: range.bunchId, startCounter: range.startCounter, count: range.count, isDeleted: range.isDeleted })
-    : decodeSavedIdRange(range, [...path, index]));
+  const ranges = inputRanges.map((range, index) => validSavedIdRange(range) ?? decodeSavedIdRange(range, [...path, index]));
 
   // Ranges of one bunch must not overlap. Most bunches have one range, so only repeated bunches
   // keep a list of their ranges' indices.

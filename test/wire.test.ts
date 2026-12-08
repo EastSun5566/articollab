@@ -902,6 +902,9 @@ describe("wire decoding", () => {
     // A snapshot built by hand, not decoded, is still checked when a writer loads it.
     assert.throws(() => createClient(Doc, { clientId: "client-1", onBatch() {},
       snapshot: { serverSeq: 0, data: { body: { idList: overlapping, value: "" } } } }), /ranges must not overlap/);
+    // A range keeps the values that were checked, even when reading it again would give others.
+    const shifty = new Proxy(valid("p"), { get: (target, key): unknown => key === "bunchId" ? 1 : Reflect.get(target, key) });
+    assert.deepEqual(decodeSnapshot(Doc, { serverSeq: 0, data: { body: { idList: [shifty], value: "" } } }).data.body.idList, [valid("p")]);
     // Adjacent ranges of one bunch, out of order, are fine.
     const adjacent = [{ bunchId: "b", startCounter: 2, count: 1, isDeleted: true }, { bunchId: "b", startCounter: 0, count: 2, isDeleted: true }];
     assert.deepEqual(decodeSnapshot(Doc, { serverSeq: 0, data: { body: { idList: adjacent, value: "" } } }).data.body.idList, adjacent);
