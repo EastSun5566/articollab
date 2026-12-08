@@ -8,6 +8,7 @@ import type { Cursor, CursorRange } from "./cursor.ts";
 
 import {
   ListState,
+  validatedIdLists,
   type ListSnapshotData,
   type SavedIdRange,
 } from "./list.ts";
@@ -688,7 +689,9 @@ function decodeSavedIdList(
     }
   }
 
-  return Object.freeze(ranges);
+  const decoded = Object.freeze(ranges);
+  validatedIdLists.add(decoded);
+  return decoded;
 }
 
 function validateSnapshotCollection(
