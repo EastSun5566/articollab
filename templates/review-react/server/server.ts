@@ -8,7 +8,7 @@ import { openFileServerStore, toFetchRequest, toNodeListener } from "@articollab
 import { Review } from "../src/schema.ts";
 import { presenceSchema } from "../src/presence.ts";
 import { reviewPolicy } from "./policy.ts";
-import { createReviewHandler, type ReviewedDocument } from "./review.ts";
+import { createReviewHandler } from "./review.ts";
 import { openSessions, openWriters } from "./sessions.ts";
 
 const root = join(import.meta.dirname, "..");
@@ -31,25 +31,9 @@ export interface StartOptions {
 export async function start({ port = 5173, data = join(root, "data"), dev = false }: StartOptions = {}) {
   const sessions = await openSessions(join(data, ".session-secret"));
   const writers = await openWriters(join(data, ".writers.json"));
-  // The writers each open document trusts (approval's own), and its policy.
-  const reviewed = new Map<string, ReviewedDocument>();
   // Every document of the Review schema, each opened from its own directory on first use.
   const host = createSyncHost(Review, {
-    open: async (id) => {
-      const trusted = new Set<string>();
-      const resolve = reviewPolicy(trusted);
-      const opened = await openServer(Review, await openFileServerStore(join(data, id)), { resolve });
-      const entry = { trusted, resolve };
-      reviewed.set(id, entry);
-      return {
-        server: opened.server,
-        flush: () => opened.flush(),
-        async close() {
-          if (reviewed.get(id) === entry) reviewed.delete(id);
-          await opened.close();
-        },
-      };
-    },
+    open: async (id) => openServer(Review, await openFileServerStore(join(data, id)), { resolve: reviewPolicy }),
     presence: { schema: presenceSchema },
     // Anyone with a session may open any note; names starting with "." are the session files.
     // Check here who may open which note.
@@ -71,7 +55,6 @@ export async function start({ port = 5173, data = join(root, "data"), dev = fals
   const sync = toNodeListener(host);
   const review = toNodeListener(createReviewHandler({
     host,
-    reviewed: (id) => reviewed.get(id),
     sessionOf: (request) => sessions.sessionOf(request),
     ownerOf: (document, clientId) => writers.ownerOf(document, clientId),
   }));

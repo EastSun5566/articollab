@@ -7,7 +7,7 @@ import { WebSocket as NodeWebSocket } from "ws";
 import type { ClientDocument } from "@articollab/core";
 import { connectSync, createHttpTransport, createWebSocketTransport } from "@articollab/sync";
 import { addCard, cardsIn, moveCard } from "../src/board.ts";
-import { approve, proposeMove, proposeReplacement, rangeOf, writerOf, type Approval } from "../src/proposals.ts";
+import { approve, proposeMove, proposeReplacement, rangeOf, type Approval } from "../src/proposals.ts";
 import { Review, type Proposal, type Shape } from "../src/schema.ts";
 import { start } from "../server/server.ts";
 
@@ -131,7 +131,7 @@ test("a replacement is proposed, approved by someone else after other edits, and
   const conflict = await approveAs(url, bob, word);
   assert.equal(conflict.ok, false);
   assert.deepEqual(conflict.proposal && { ...conflict.proposal, start: undefined, end: undefined }, {
-    kind: "replace", start: undefined, end: undefined, original: "meeting", replacement: "call", by: writerOf(a.doc),
+    kind: "replace", start: undefined, end: undefined, original: "meeting", replacement: "call", by: a.doc.clientId,
     status: "conflict", reason: "The selected text changed.", current: "meting",
   });
   assert.equal(text(b.doc), "Note: The meting is on Monday.", "nothing was replaced");
@@ -162,7 +162,7 @@ test("a card move is approved, refused while Doing is full, and revised", async 
   await until(() => proposal(b.doc, key) !== undefined, "Bob to see the move");
   assert.equal(statusOf(await approveAs(url, bob, key)), "applied");
   await until(() => proposal(a.doc, key)?.status === "applied", "Alice to see it applied");
-  assert.deepEqual(cardsIn(a.doc, "doing"), [y, z], "the card is at the end of Doing");
+  assert.deepEqual(cardsIn(a.doc.state, "doing"), [y, z], "the card is at the end of Doing");
 
   // Doing has two cards: approval keeps the proposal in conflict, with the reason.
   const full = proposeMove(a.doc, x, "doing");
@@ -170,7 +170,7 @@ test("a card move is approved, refused while Doing is full, and revised", async 
   const refused = await approveAs(url, bob, full);
   assert.equal(refused.ok, false);
   assert.deepEqual(refused.proposal, {
-    kind: "move", cardId: x, title: "Write", fromColumn: "todo", toColumn: "doing", by: writerOf(a.doc),
+    kind: "move", cardId: x, title: "Write", fromColumn: "todo", toColumn: "doing", by: a.doc.clientId,
     status: "conflict", reason: "Doing already has 2 cards.", current: "todo",
   });
   // Bob revises it to Done, so Alice can approve it.
@@ -180,7 +180,7 @@ test("a card move is approved, refused while Doing is full, and revised", async 
   const self = await approveAs(url, bob, full);
   assert.deepEqual([self.ok, !self.ok && self.error], [false, "Someone else must approve your proposal."], "the reviser is now its author");
   assert.equal(statusOf(await approveAs(url, alice, full)), "applied");
-  await until(() => cardsIn(b.doc, "done").includes(x), "the card to reach Done");
+  await until(() => cardsIn(b.doc.state, "done").includes(x), "the card to reach Done");
 
   // A card moved by hand before approval: the proposal sees where it is now.
   const stale = proposeMove(a.doc, y, "done");
@@ -206,10 +206,10 @@ test("the server keeps writers from approving, impersonating or rewriting propos
   const forged = (doc: Doc, key: string, value: Proposal) => doc.track(() => { doc.state.proposals.set(key, value); }).settled;
   const base = { kind: "move", cardId: "c", title: "", fromColumn: "todo", toColumn: "done" } as const;
   for (const [what, outcome] of [
-    ["marks its own proposal applied", forged(a.doc, "self", { ...base, by: writerOf(a.doc), status: "applied" })],
-    ["proposes as another writer", forged(a.doc, "other", { ...base, by: writerOf(b.doc), status: "pending" })],
-    ["rewrites an applied proposal", forged(a.doc, applied, { ...base, by: writerOf(a.doc), status: "pending" })],
-    ["rewrites someone else's pending one", forged(b.doc, pending, { ...base, by: writerOf(b.doc), status: "pending" })],
+    ["marks its own proposal applied", forged(a.doc, "self", { ...base, by: a.doc.clientId, status: "applied" })],
+    ["proposes as another writer", forged(a.doc, "other", { ...base, by: b.doc.clientId, status: "pending" })],
+    ["rewrites an applied proposal", forged(a.doc, applied, { ...base, by: a.doc.clientId, status: "pending" })],
+    ["rewrites someone else's pending one", forged(b.doc, pending, { ...base, by: b.doc.clientId, status: "pending" })],
     ["withdraws someone else's", b.doc.track(() => { b.doc.state.proposals.delete(pending); }).settled],
   ] as const) {
     // The policy dropped the batch's only operation.
@@ -227,16 +227,16 @@ test("the server keeps writers from approving, impersonating or rewriting propos
   moveCard(a.doc, cards[1], "doing");
   const third = a.doc.track(() => { moveCard(a.doc, cards[2], "doing"); });
   assert.equal((await third.settled)?.status, "transformed");
-  assert.equal(a.doc.state.columns.get(cards[2]), "todo");
+  assert.equal(a.doc.state.cards.get(cards[2])?.column, "todo");
   // Nor can a batch put cards in Doing before adding them to the board.
   moveCard(a.doc, cards[1], "todo");
   const ghosts = ["g1", "g2"];
   await a.doc.track(() => {
-    for (const id of ghosts) a.doc.state.columns.set(id, "doing");
-    for (const id of ghosts) { a.doc.state.titles.set(id, id); a.doc.state.order.push(id); }
+    for (const id of ghosts) a.doc.state.cards.set(id, { title: id, column: "doing" });
+    for (const id of ghosts) a.doc.state.order.push(id);
   }).settled;
   await b.sync();
-  assert.deepEqual(cardsIn(b.doc, "doing"), [cards[0], "g1"]);
+  assert.deepEqual(cardsIn(b.doc.state, "doing"), [cards[0], "g1"]);
 });
 
 test("approval refuses a proposal when the server no longer knows who made it", async (t) => {
@@ -269,7 +269,6 @@ test("a lost response: approving twice applies once, and a proposal whose acknow
   // The server applies Alice's proposal, but its answer never reaches her: she sends it again.
   let lost = 0;
   network.lose = (body) => body.includes("proposals") && lost++ === 0;
-  writerOf(a.doc); // Reads a checkpoint, which cannot happen inside the transaction below.
   const { value: key, settled } = a.doc.track(() => proposeText(a.doc, "Friday", "Monday"));
   assert.equal((await settled)?.status, "accepted");
   // Her client learned the outcome from the server's commits, which include its own batch, and did
@@ -306,21 +305,23 @@ test("offline: a proposal waits for the connection, and edits that arrive after 
   network.offline = false;
   await until(() => proposal(b.doc, key)?.status === "pending", "the proposal to arrive");
 
-  // Alice goes offline again and edits the selected word. Bob approves meanwhile: the server checks
-  // the note as it has it, without her edit, so approval succeeds.
+  // Alice goes offline again, edits the selected word and adds a sentence. Bob approves meanwhile:
+  // the server checks the note as it has it, without her edits, so approval succeeds.
   network.offline = true;
   await until(() => a.status === "retrying" || a.status === "idle", "Alice's client to settle");
   const at = text(a.doc).indexOf("Friday");
   a.doc.state.body.delete(at + 3, 3); // "Friday" → "Fri"
   a.doc.state.body.insert(at + 3, "-ish");
+  a.doc.state.body.insert(text(a.doc).length, " Bring notes.");
   assert.equal(statusOf(await approveAs(url, bob, key)), "applied");
   await until(() => text(b.doc) === "The meeting is on Monday.", "Bob to see the replacement");
 
-  // Her edit arrives late and merges: deleting characters already deleted does nothing, and her
-  // insertion lands next to the replacement. Approval checked a moment; it is not a lock.
+  // Her edits arrive late. What she typed inside the word approval replaced goes with it, as the
+  // policy deletes text typed into a concurrent deletion; her new sentence merges. Approval checked a
+  // moment; it is not a lock.
   network.offline = false;
-  await until(() => text(a.doc) === text(b.doc) && proposal(a.doc, key)?.status === "applied" && text(a.doc).includes("-ish"), "the late edit to merge");
-  assert.equal(text(a.doc), "The meeting is on Monday-ish.");
+  await until(() => text(a.doc) === text(b.doc) && proposal(a.doc, key)?.status === "applied" && text(a.doc).includes("Bring"), "the late edits to merge");
+  assert.equal(text(a.doc), "The meeting is on Monday. Bring notes.");
 
   // The same holds for cards: a move made offline and sent after an approved move wins, as the later
   // write to the card's column. A rule that must hold, like the limit on Doing, belongs in the policy.
@@ -332,9 +333,9 @@ test("offline: a proposal waits for the connection, and edits that arrive after 
   moveCard(a.doc, todo, "done");
   moveCard(a.doc, other, "doing");
   assert.equal(statusOf(await approveAs(url, carol, move)), "applied");
-  await until(() => b.doc.state.columns.get(todo) === "doing", "the approved move");
+  await until(() => b.doc.state.cards.get(todo)?.column === "doing", "the approved move");
   network.offline = false;
-  await until(() => a.status === "idle" && b.doc.state.columns.get(todo) === "done", "the late move to win");
+  await until(() => a.status === "idle" && b.doc.state.cards.get(todo)?.column === "done", "the late move to win");
   assert.equal(proposal(b.doc, move)?.status, "applied", "the proposal still reads as applied");
-  assert.equal(b.doc.state.columns.get(other), "doing");
+  assert.equal(b.doc.state.cards.get(other)?.column, "doing");
 });

@@ -3,7 +3,7 @@ import type { Editor } from "@tiptap/react";
 import type { ClientDocument } from "@articollab/core";
 import { useCollection } from "@articollab/react";
 import { selectionCursors } from "@articollab/tiptap";
-import { approve, describe, proposeMove, proposeReplacement, rangeOf, writerOf } from "./proposals.ts";
+import { approve, describe, proposeMove, proposeReplacement, rangeOf } from "./proposals.ts";
 import { COLUMN_NAMES, COLUMNS, isColumn, type Column, type Proposal, type Shape } from "./schema.ts";
 
 type Props = { readonly doc: ClientDocument<Shape>; readonly editor: Editor; readonly documentId: string };
@@ -57,7 +57,7 @@ function Item({ id, proposal, doc, documentId, onMessage, onRevise }: {
   onMessage: (message: string) => void; onRevise: () => void;
 }) {
   const [busy, setBusy] = useState(false);
-  const mine = proposal.by === writerOf(doc);
+  const mine = proposal.by === doc.clientId;
   // For a revised move: the columns the card is not in, the one refused last.
   const others = proposal.kind === "move" && proposal.status === "conflict"
     ? COLUMNS.filter((column) => column !== proposal.current).sort((left, right) => Number(left === proposal.toColumn) - Number(right === proposal.toColumn))

@@ -1,22 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
-import { createClient, type ClientDocument, type DocumentSnapshot, type ServerDocument, type ServerResolver } from "@articollab/core";
+import type { DocumentState, ServerDocument } from "@articollab/core";
 import type { SyncHost } from "@articollab/sync";
-import { cardsIn, moveCard } from "../src/board.ts";
-import { DOING_LIMIT, MAX_REPLACEMENT, Review, type Proposal, type Shape } from "../src/schema.ts";
+import { cardsIn, placeCard } from "../src/board.ts";
+import { DOING_LIMIT, MAX_REPLACEMENT, type Proposal, type Shape } from "../src/schema.ts";
 
 const MAX_BODY = 16 * 1024;
 const ROUTE = /^\/review\/([A-Za-z0-9_~-][A-Za-z0-9._~-]{0,199})\/approve$/;
 
-/** What approval needs from each open document: the writers it trusts, and the rule every batch passes. */
-export interface ReviewedDocument {
-  readonly trusted: Set<string>;
-  readonly resolve: ServerResolver<Shape>;
-}
-
 export interface ReviewOptions {
   readonly host: SyncHost<Shape>;
-  /** The trusted writers and the policy of a document `host` has open. */
-  readonly reviewed: (document: string) => ReviewedDocument | undefined;
   /** The session a request carries, if any. */
   readonly sessionOf: (request: Request) => string | undefined;
   /** The session that opened a writer of a document. */
@@ -32,7 +24,7 @@ type Outcome = { readonly status: number; readonly proposal?: Proposal; readonly
  * so its author can revise it. Approving an applied proposal again changes nothing and answers 200, so a
  * client that lost the response can retry.
  */
-export function createReviewHandler({ host, reviewed, sessionOf, ownerOf }: ReviewOptions) {
+export function createReviewHandler({ host, sessionOf, ownerOf }: ReviewOptions) {
   return async function handleReview(request: Request): Promise<Response> {
     const reply = ({ status, proposal, error }: Outcome) =>
       Response.json({ ...(proposal === undefined ? {} : { proposal }), ...(error === undefined ? {} : { error }) },
@@ -50,10 +42,7 @@ export function createReviewHandler({ host, reviewed, sessionOf, ownerOf }: Revi
 
     try {
       return reply(await host.use(document, (server) => {
-        const review = reviewed(document);
-        if (review === undefined) throw new Error("The host opened a document without its review policy.");
-        const snapshot = server.snapshot();
-        const { proposals } = snapshot.data;
+        const { proposals } = server.snapshot().data;
         const proposal = Object.hasOwn(proposals, key) ? proposals[key] : undefined;
         if (proposal === undefined) return { status: 404, error: "There is no such proposal." };
         // Fail closed: without a record of who opened the proposing writer, its author could approve it.
@@ -62,7 +51,7 @@ export function createReviewHandler({ host, reviewed, sessionOf, ownerOf }: Revi
           return { status: 409, proposal, error: "The server cannot tell who made this proposal. Propose it again." };
         }
         if (author === session) return { status: 403, proposal, error: "Someone else must approve your proposal." };
-        return approve(server, snapshot, review, key, proposal);
+        return approve(server, key, proposal);
       }));
     } catch {
       return reply({ status: 500, error: "Could not complete approval. Check the proposal before retrying." });
@@ -70,38 +59,23 @@ export function createReviewHandler({ host, reviewed, sessionOf, ownerOf }: Revi
   };
 }
 
-/** Runs synchronously, in the document's write queue, so no other batch lands between the check and the write. */
-function approve(
-  server: ServerDocument<Shape>, snapshot: DocumentSnapshot<Shape>, review: ReviewedDocument, key: string, proposal: Proposal,
-): Outcome {
+/**
+ * Runs synchronously, in the document's write queue, so no other batch lands between the check and the
+ * write. `server.write()` skips the policy, so the checks below enforce what approval may change.
+ */
+function approve(server: ServerDocument<Shape>, key: string, proposal: Proposal): Outcome {
   if (proposal.status === "applied") return { status: 200, proposal };
   if (proposal.status === "conflict") return { status: 409, proposal, error: "Revise this proposal before approving it." };
 
-  const clientId = server.openClient();
-  review.trusted.add(clientId);
-  try {
-    const writer = createClient(Review, { clientId, snapshot, onBatch() {} });
-    const check = proposal.kind === "replace" ? checkReplace(writer, proposal) : checkMove(writer, proposal);
-    const result: Proposal = "apply" in check
-      ? { ...proposal, status: "applied" }
-      : { ...proposal, status: "conflict", ...check };
-    // The change and the proposal's new status share one batch: both land, or neither.
-    const { batch } = writer.track(() => {
-      if ("apply" in check) check.apply();
-      writer.state.proposals.set(key, result);
-    });
-    if (batch === undefined) throw new Error("Approval produced no batch.");
-    // The policy checks this batch as it checks every writer's. It would only change it if the
-    // checks above missed a rule, so refuse rather than apply part of the change.
-    if (!isDeepStrictEqual(review.resolve({ batch, snapshot }), batch.operations)) {
-      return { status: 409, proposal, error: "The document's rules do not allow this change." };
-    }
-    server.receive(batch);
-    return { status: result.status === "applied" ? 200 : 409, proposal: result };
-  } finally {
-    review.trusted.delete(clientId);
-    server.closeClient(clientId);
-  }
+  // The change and the proposal's new status share one commit: both land, or neither.
+  const { value: result } = server.write((state): Proposal => {
+    const check = proposal.kind === "replace" ? checkReplace(state, proposal) : checkMove(state, proposal);
+    const next: Proposal = "apply" in check ? { ...proposal, status: "applied" } : { ...proposal, status: "conflict", ...check };
+    if ("apply" in check) check.apply();
+    state.proposals.set(key, next);
+    return next;
+  });
+  return { status: result.status === "applied" ? 200 : 409, proposal: result };
 }
 
 type Check = { readonly apply: () => void } | { readonly reason: string; readonly current: string | null };
@@ -109,8 +83,8 @@ type Replace = Extract<Proposal, { kind: "replace" }>;
 type Move = Extract<Proposal, { kind: "move" }>;
 
 /** Whether the proposal's range still holds exactly the original plain text. */
-function checkReplace(writer: ClientDocument<Shape>, { start, end, original, replacement }: Replace): Check {
-  const body = writer.state.body;
+function checkReplace(state: DocumentState<Shape>, { start, end, original, replacement }: Replace): Check {
+  const body = state.body;
   const from = body.cursorIndex(start), to = body.cursorIndex(end);
   // A cursor on a deleted character resolves to a nearby gap: do not substitute that range.
   if (from === undefined || to === undefined || from >= to ||
@@ -132,14 +106,14 @@ function checkReplace(writer: ClientDocument<Shape>, { start, end, original, rep
 }
 
 /** Whether the card is still where the proposal saw it, and its new column has room. */
-function checkMove(writer: ClientDocument<Shape>, { cardId, fromColumn, toColumn }: Move): Check {
-  const current = writer.state.order.toArray().includes(cardId) ? writer.state.columns.get(cardId) ?? null : null;
+function checkMove(state: DocumentState<Shape>, { cardId, fromColumn, toColumn }: Move): Check {
+  const current = state.order.toArray().includes(cardId) ? state.cards.get(cardId)?.column ?? null : null;
   if (current === null) return { reason: "The card is no longer on the board.", current };
   if (current !== fromColumn) return { reason: "The card has moved to another column.", current };
-  if (toColumn === "doing" && cardsIn(writer, "doing").length >= DOING_LIMIT) {
+  if (toColumn === "doing" && cardsIn(state, "doing").length >= DOING_LIMIT) {
     return { reason: `Doing already has ${DOING_LIMIT} cards.`, current };
   }
-  return { apply: () => { moveCard(writer, cardId, toColumn); } };
+  return { apply: () => { placeCard(state, cardId, toColumn); } };
 }
 
 async function readKey(request: Request): Promise<string> {

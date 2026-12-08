@@ -12,6 +12,6 @@ export const Note = defineDocument({
     },
     blocks: { heading: {}, list: {}, indent: {}, quote: {}, code: {} },
   }),
-});
+}, { version: 1 });
 
 export type Shape = typeof Note.definition;

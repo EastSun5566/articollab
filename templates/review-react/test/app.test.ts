@@ -160,7 +160,7 @@ test("refuses writers without a session, and requests that use another session's
   const a = await writer(server.url, "notes", mine);
   a.doc.state.body.insert(0, "mine");
   await a.sync();
-  const clientId = a.doc.checkpoint().clientId;
+  const clientId = a.doc.clientId;
   a.close();
 
   // Another browser naming A's writer session is refused.

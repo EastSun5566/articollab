@@ -37,15 +37,15 @@ To run it as in production, `npm run build`, then `npm start`. `PORT` changes th
 
 | File | |
 | --- | --- |
-| [`src/schema.ts`](src/schema.ts) | The document: `body` (a Text), the board (`order`, `columns`, `titles`), and `proposals`, a Map whose values the schema checks on both sides. |
+| [`src/schema.ts`](src/schema.ts) | The document: `body` (a Text), the board (`order`, the card IDs in board order, and `cards`, each card's `{ title, column }`), and `proposals`. The schema checks the values of both Maps on both sides, and its `version` turns away a tab running an earlier version at its first edit. |
 | [`src/proposals.ts`](src/proposals.ts) | Proposing a replacement or a move, and asking the server to approve one. A replacement records cursors bound to its first and last characters, plus the original text. |
-| [`src/board.ts`](src/board.ts) | Adding and moving cards, shared by the page and the server. |
-| [`server/policy.ts`](server/policy.ts) | The server's rule for every batch. Writers may propose as themselves, revise a proposal in conflict, and withdraw their own; only approval marks a proposal applied or in conflict. At most two cards are in Doing, however a card gets there. Links must use `http:` or `https:`. |
-| [`server/review.ts`](server/review.ts) | `POST /review/<document>/approve`. In the document's write queue (`host.use`), it checks the proposal against the document as it is now and, in one batch, applies the change and marks the proposal applied. Otherwise it marks the proposal in conflict. |
+| [`src/board.ts`](src/board.ts) | Adding and moving cards, shared by the page and the server. A move changes only the card's column, with `cards.update()`, so a title edited at the same time is kept. |
+| [`server/policy.ts`](server/policy.ts) | The server's rule for every batch. Writers may propose as themselves, revise a proposal in conflict, and withdraw their own; only approval marks a proposal applied or in conflict. At most two cards are in Doing, however a writer's edit puts a card there. Links must use `http:` or `https:`. Text typed into text that another writer deleted at the same time goes with it ([Delete what was typed into deleted text](https://eastsun5566.github.io/articollab/#/concurrency?id=delete-what-was-typed-into-deleted-text)). |
+| [`server/review.ts`](server/review.ts) | `POST /review/<document>/approve`. In the document's write queue (`host.use`), it checks the proposal against the document as it is now and, with `server.write()`, applies the change and marks the proposal applied in one commit. Otherwise it marks the proposal in conflict. |
 | [`server/server.ts`](server/server.ts) | One Node.js server: the sync host under `/sync/`, the approval route, and the app. |
 | [`src/App.tsx`](src/App.tsx), [`src/Proposals.tsx`](src/Proposals.tsx), [`src/Board.tsx`](src/Board.tsx) | The page: the Tiptap note, the proposals, and the board. |
 
-Approval writes as a writer of its own, which the policy trusts while approval runs. Its batch goes through the same policy as everyone else's, and approval checks the policy's answer before submitting, so a change is applied whole or not at all.
+Approval writes with `server.write()`: a trusted change to the current document, committed whole or not at all, which the policy does not see. So approval's own checks keep the rules the policy keeps for writers, such as the limit on Doing, and writers can never mark a proposal applied.
 
 `npm test` runs the flows above against the real server, together with the starter's own tests. `npm run check` type-checks everything.
 
@@ -55,9 +55,13 @@ Approval checks the document as the server has it at that moment. It is not a lo
 
 - **A lost response.** Approving an applied proposal again changes nothing and answers that it is applied, so a client that lost the answer can simply retry. Two approvals at once are run one after the other, and the change is applied once. A writer whose answer was lost learns the outcome from the server's commits, and its proposal is stored once.
 - **A proposal made offline** waits on the writer's device and reaches the others when it reconnects. It can then be approved like any other.
-- **An edit made offline that arrives after approval** still merges. Approval could not see it. If someone offline turned “Friday” into “Fri-ish” while “Friday” was approved as “Monday”, their deletion does nothing (those characters are already gone) and their insertion lands next to the replacement: “Monday-ish”. A card moved offline to Done ends in Done, even after an approved move to Doing, since it is the later change to the card's column. The proposal still reads as applied.
+- **An edit made offline that arrives after approval** still merges, apart from text typed into what approval replaced. Approval could not see it. If someone offline turned “Friday” into “Fri-ish” while “Friday” was approved as “Monday”, their deletion does nothing (those characters are already gone), and the policy deletes “-ish”, which was typed into a word that is gone; a sentence they added elsewhere merges. A card moved offline to Done ends in Done, even after an approved move to Doing, since it is the later change to the card's column. The proposal still reads as applied.
 
 So a rule that must always hold, such as the limit on Doing, belongs in the server's policy, which sees every batch, including late ones. Approval is for changes someone should look at first.
+
+## Updating from an earlier version
+
+Documents saved in `data/` by a version of this app before Articollab 0.16 keep the board in `columns` and `titles`, which this schema cannot read: delete `data/`. Each browser discards what it saved for the earlier version when it next loads the page ([`src/main.tsx`](src/main.tsx)).
 
 ## Next steps
 

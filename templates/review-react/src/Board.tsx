@@ -11,8 +11,7 @@ import { COLUMN_NAMES, COLUMNS, isTitle, type Column, type Shape } from "./schem
  */
 export function Board({ doc }: { doc: ClientDocument<Shape> }) {
   const order = useCollection(doc, "order");
-  const columns = useCollection(doc, "columns");
-  const titles = useCollection(doc, "titles");
+  const cards = useCollection(doc, "cards");
   const [title, setTitle] = useState("");
 
   return (
@@ -32,8 +31,8 @@ export function Board({ doc }: { doc: ClientDocument<Shape> }) {
         {COLUMNS.map((column, index) => (
           <div key={column} className="column" aria-label={COLUMN_NAMES[column]}>
             <h3>{COLUMN_NAMES[column]}</h3>
-            {order.filter((id) => columns[id] === column).map((id) => (
-              <Card key={id} doc={doc} id={id} title={titles[id] ?? ""} column={column}
+            {order.filter((id) => cards[id]?.column === column).map((id) => (
+              <Card key={id} doc={doc} id={id} title={cards[id]?.title ?? ""} column={column}
                 left={COLUMNS[index - 1]} right={COLUMNS[index + 1]} />
             ))}
           </div>
