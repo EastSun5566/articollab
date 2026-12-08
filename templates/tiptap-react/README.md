@@ -30,15 +30,15 @@ npm start
 
 | File | |
 | --- | --- |
-| [`src/schema.ts`](src/schema.ts) | The shape of a note, shared by the browser and the server: a Text with StarterKit's marks and paragraph types. |
-| [`src/main.tsx`](src/main.tsx) | Connects to the note named in the URL over WebSocket, keeps unsent edits in IndexedDB, and renders the app. Each tab is its own writer. |
+| [`src/schema.ts`](src/schema.ts) | The shape of a note, shared by the browser and the server: a Text with StarterKit's marks and paragraph types. Its `version` turns away a tab running an earlier version at its first edit; raise it when edits made by older code are no longer safe ([Deploying a new schema](https://eastsun5566.github.io/articollab/#/recovery?id=deploying-a-new-schema)). |
+| [`src/main.tsx`](src/main.tsx) | Connects to the note named in the URL over WebSocket, keeps unsent edits in IndexedDB, and renders the app. Each tab is its own writer. Unsent edits made under another schema version are discarded, since the server would refuse them. |
 | [`src/App.tsx`](src/App.tsx) | The Tiptap editor bound to the note with `ArticollabText`, the save status, and the other writers' carets. |
 | [`src/presence.ts`](src/presence.ts) | What each writer shares while connected (its selection), checked on both sides. |
 | [`server/server.ts`](server/server.ts) | One Node.js server: Articollab's sync host under `/sync/`, and the app itself, through Vite in development or from `dist/`. |
-| [`server/policy.ts`](server/policy.ts) | The server keeps `http:` and `https:` links and drops links with other schemes. |
+| [`server/policy.ts`](server/policy.ts) | The server keeps `http:` and `https:` links and drops links with other schemes. Text typed into text that another writer deleted at the same time goes with it, whichever edit arrives first ([Delete what was typed into deleted text](https://eastsun5566.github.io/articollab/#/concurrency?id=delete-what-was-typed-into-deleted-text)). |
 | [`server/sessions.ts`](server/sessions.ts) | Gives each browser an anonymous session in a signed cookie, and records which session opened each writer. Replace it with your own sign-in. |
 
-`npm test` starts the server and checks that two writers converge, that the server keeps an HTTPS link and drops a disallowed link, that a note survives a restart, and that a browser cannot use another browser's writer. `npm run check` type-checks everything.
+`npm test` starts the server and checks that two writers converge, that the server keeps an HTTPS link and drops a disallowed link, that a note survives a restart, and that a browser cannot use another browser's writer. It also checks the policy against two writers' concurrent edits, in both arrival orders. `npm run check` type-checks everything.
 
 ## Who is writing
 
