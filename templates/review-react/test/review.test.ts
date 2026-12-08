@@ -162,7 +162,7 @@ test("a card move is approved, refused while Doing is full, and revised", async 
   await until(() => proposal(b.doc, key) !== undefined, "Bob to see the move");
   assert.equal(statusOf(await approveAs(url, bob, key)), "applied");
   await until(() => proposal(a.doc, key)?.status === "applied", "Alice to see it applied");
-  assert.deepEqual(cardsIn(a.doc, "doing"), [y, z], "the card is at the end of Doing");
+  assert.deepEqual(cardsIn(a.doc.state, "doing"), [y, z], "the card is at the end of Doing");
 
   // Doing has two cards: approval keeps the proposal in conflict, with the reason.
   const full = proposeMove(a.doc, x, "doing");
@@ -180,7 +180,7 @@ test("a card move is approved, refused while Doing is full, and revised", async 
   const self = await approveAs(url, bob, full);
   assert.deepEqual([self.ok, !self.ok && self.error], [false, "Someone else must approve your proposal."], "the reviser is now its author");
   assert.equal(statusOf(await approveAs(url, alice, full)), "applied");
-  await until(() => cardsIn(b.doc, "done").includes(x), "the card to reach Done");
+  await until(() => cardsIn(b.doc.state, "done").includes(x), "the card to reach Done");
 
   // A card moved by hand before approval: the proposal sees where it is now.
   const stale = proposeMove(a.doc, y, "done");
@@ -236,7 +236,7 @@ test("the server keeps writers from approving, impersonating or rewriting propos
     for (const id of ghosts) { a.doc.state.titles.set(id, id); a.doc.state.order.push(id); }
   }).settled;
   await b.sync();
-  assert.deepEqual(cardsIn(b.doc, "doing"), [cards[0], "g1"]);
+  assert.deepEqual(cardsIn(b.doc.state, "doing"), [cards[0], "g1"]);
 });
 
 test("approval refuses a proposal when the server no longer knows who made it", async (t) => {

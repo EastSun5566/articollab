@@ -86,6 +86,6 @@ export const Review = defineDocument({
   columns: map(standardSchema(isColumn, `A column is one of ${COLUMNS.join(", ")}`)),
   titles: map(standardSchema(isTitle, `A card title needs 1–${MAX_TITLE} characters, without surrounding spaces`)),
   proposals: map(standardSchema(isProposal, "Not a valid proposal")),
-});
+}, { version: 1 });
 
 export type Shape = typeof Review.definition;
