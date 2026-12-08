@@ -306,21 +306,23 @@ test("offline: a proposal waits for the connection, and edits that arrive after 
   network.offline = false;
   await until(() => proposal(b.doc, key)?.status === "pending", "the proposal to arrive");
 
-  // Alice goes offline again and edits the selected word. Bob approves meanwhile: the server checks
-  // the note as it has it, without her edit, so approval succeeds.
+  // Alice goes offline again, edits the selected word and adds a sentence. Bob approves meanwhile:
+  // the server checks the note as it has it, without her edits, so approval succeeds.
   network.offline = true;
   await until(() => a.status === "retrying" || a.status === "idle", "Alice's client to settle");
   const at = text(a.doc).indexOf("Friday");
   a.doc.state.body.delete(at + 3, 3); // "Friday" → "Fri"
   a.doc.state.body.insert(at + 3, "-ish");
+  a.doc.state.body.insert(text(a.doc).length, " Bring notes.");
   assert.equal(statusOf(await approveAs(url, bob, key)), "applied");
   await until(() => text(b.doc) === "The meeting is on Monday.", "Bob to see the replacement");
 
-  // Her edit arrives late and merges: deleting characters already deleted does nothing, and her
-  // insertion lands next to the replacement. Approval checked a moment; it is not a lock.
+  // Her edits arrive late. What she typed inside the word approval replaced goes with it, as the
+  // policy deletes text typed into a concurrent deletion; her new sentence merges. Approval checked a
+  // moment; it is not a lock.
   network.offline = false;
-  await until(() => text(a.doc) === text(b.doc) && proposal(a.doc, key)?.status === "applied" && text(a.doc).includes("-ish"), "the late edit to merge");
-  assert.equal(text(a.doc), "The meeting is on Monday-ish.");
+  await until(() => text(a.doc) === text(b.doc) && proposal(a.doc, key)?.status === "applied" && text(a.doc).includes("Bring"), "the late edits to merge");
+  assert.equal(text(a.doc), "The meeting is on Monday. Bring notes.");
 
   // The same holds for cards: a move made offline and sent after an approved move wins, as the later
   // write to the card's column. A rule that must hold, like the limit on Doing, belongs in the policy.

@@ -7,7 +7,7 @@ import { createSyncHost, openServer } from "@articollab/sync";
 import { openFileServerStore, toFetchRequest, toNodeListener } from "@articollab/sync/node";
 import { Note } from "../src/schema.ts";
 import { presenceSchema } from "../src/presence.ts";
-import { keepSafeLinks } from "./policy.ts";
+import { notePolicy } from "./policy.ts";
 import { openSessions, openWriters } from "./sessions.ts";
 
 const root = join(import.meta.dirname, "..");
@@ -31,7 +31,7 @@ export async function start({ port = 5173, data = join(root, "data"), dev = fals
   const writers = await openWriters(join(data, ".writers.json"));
   // Every document of the Note schema, each opened from its own directory on first use.
   const host = createSyncHost(Note, {
-    open: async (id) => openServer(Note, await openFileServerStore(join(data, id)), { resolve: keepSafeLinks }),
+    open: async (id) => openServer(Note, await openFileServerStore(join(data, id)), { resolve: notePolicy }),
     presence: { schema: presenceSchema },
     // Anyone with a session may open any note; names starting with "." are the session files.
     // Check here who may open which note.

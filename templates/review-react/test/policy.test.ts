@@ -44,3 +44,17 @@ test("a writer cannot mark a proposal applied with a field update", () => {
   assert.equal(read().state.proposals.get("p")?.status, "pending");
   assert.equal(a.state.proposals.get("p")?.status, "pending", "the dropped update disappears from its writer");
 });
+
+test("text typed into a sentence another writer deletes goes with it, whichever arrives first", () => {
+  for (const first of ["a", "b"] as const) {
+    const { writer, deliver, read } = board();
+    const seed = writer();
+    seed.state.body.insert(0, "Keep this. Drop this one. End.");
+    deliver(seed);
+    const a = writer(), b = writer();
+    a.state.body.delete(11, 15);
+    for (const [offset, character] of Array.from(" now").entries()) b.state.body.insert(20 + offset, character);
+    deliver(...(first === "a" ? [a, b] : [b, a]));
+    for (const doc of [read(), a, b]) assert.equal(doc.state.body.toString(), "Keep this. End.", `${first} first`);
+  }
+});

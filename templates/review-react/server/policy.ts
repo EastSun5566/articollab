@@ -13,8 +13,14 @@ type Operation = DocumentOperation<Shape>;
  *   made offline that arrives late.
  * - A writer may propose (`pending`, as itself), revise a proposal in conflict, and withdraw its own
  *   proposal before it is applied. Only approval marks a proposal applied or in conflict.
+ * - Text typed into text that another writer deleted at the same time goes with it, whichever edit
+ *   arrives first. Without this, deleting a sentence while someone types in it leaves their letters behind.
  */
-export function reviewPolicy({ batch, state }: ServerResolveContext<Shape>): readonly Operation[] {
+export function reviewPolicy(context: ServerResolveContext<Shape>): readonly Operation[] {
+  return deleteStranded(context, keepAllowed(context));
+}
+
+function keepAllowed({ batch, state }: ServerResolveContext<Shape>): readonly Operation[] {
   // Changes this batch's kept operations made, over the document before the batch.
   const present = new Set(state.order.toArray());
   const columns = new Map<string, Column | undefined>();
@@ -55,4 +61,11 @@ export function reviewPolicy({ batch, state }: ServerResolveContext<Shape>): rea
     return true;
   });
   return kept.length === batch.operations.length ? batch.operations : kept;
+}
+
+/** `operations`, the batch's own as kept, then a deletion of the text stranded inside concurrent deletions. */
+function deleteStranded({ concurrent }: ServerResolveContext<Shape>, operations: readonly Operation[]): readonly Operation[] {
+  const stranded = concurrent?.textInsideDeletions("body", operations) ?? [];
+  if (stranded.length === 0) return operations;
+  return [...operations, { type: "text/delete", path: "body", ranges: stranded.map((start) => ({ start, count: 1 })) }];
 }
