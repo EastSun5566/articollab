@@ -865,6 +865,51 @@ describe("wire decoding", () => {
     assert.equal(server.receive(valid).commit.serverSeq, 1);
   });
 
+  it("reports the first invalid saved range after valid ones, with its path, and never reads a getter", () => {
+    const Doc = defineDocument({ body: text() });
+    const valid = (bunchId: string) => ({ bunchId, startCounter: 0, count: 1, isDeleted: true });
+    let reads = 0;
+    const cases: readonly (readonly [unknown, string, string])[] = [
+      [{ bunchId: "b", startCounter: 0, count: 1 }, "/isDeleted", "field is required"],
+      [{ ...valid("b"), extra: 1 }, "/extra", "field is not allowed"],
+      [{ ...valid("b"), bunchId: "" }, "/bunchId", "Saved id range bunchId must not be empty"],
+      [{ ...valid("b"), bunchId: 1 }, "/bunchId", "Saved id range bunchId must be a string"],
+      [{ ...valid("b"), startCounter: -1 }, "/startCounter", "Saved id range startCounter must be a safe integer greater than or equal to 0"],
+      [{ ...valid("b"), startCounter: 0.5 }, "/startCounter", "Saved id range startCounter must be a safe integer greater than or equal to 0"],
+      [{ ...valid("b"), count: 0 }, "/count", "Saved id range count must be a safe integer greater than or equal to 1"],
+      [{ ...valid("b"), startCounter: Number.MAX_SAFE_INTEGER, count: 2 }, "/count", "range end must be a safe integer"],
+      [{ ...valid("b"), isDeleted: 0 }, "/isDeleted", "Saved id range isDeleted must be a boolean"],
+      ["range", "", "Saved id range must be a plain object"],
+      [[], "", "Saved id range must be a plain object"],
+      [Object.assign(Object.setPrototypeOf({}, { inherited: 1 }), valid("b")), "", "Saved id range must be a plain object"],
+      [Object.defineProperty({ bunchId: "b", startCounter: 0, isDeleted: true }, "count", { get: () => { reads++; return 1; }, enumerable: true }),
+        "/count", "Saved id range fields must be enumerable data properties"],
+      [Object.defineProperty({ bunchId: "b", startCounter: 0, isDeleted: true }, "count", { value: 1 }),
+        "/count", "Saved id range fields must be enumerable data properties"],
+      [{ [Symbol("key")]: 1, ...valid("b") }, "", "Saved id range must only have string keys"],
+    ];
+    for (const [range, field, message] of cases) {
+      // Valid ranges first, then the invalid one, then another invalid one that must not be reported.
+      const idList = [valid("a"), valid("c"), range, { bunchId: 7 }];
+      assert.throws(() => decodeSnapshot(Doc, { serverSeq: 0, data: { body: { idList, value: "" } } }),
+        { name: "WireDecodeError", message: `Invalid wire value at /data/body/idList/2${field}: ${message}` });
+    }
+    assert.equal(reads, 0);
+    // Overlapping ranges of one bunch, in any order, name the one that starts later.
+    const overlapping = [valid("x"), { bunchId: "b", startCounter: 3, count: 2, isDeleted: true }, valid("y"), { bunchId: "b", startCounter: 0, count: 4, isDeleted: true }];
+    assert.throws(() => decodeSnapshot(Doc, { serverSeq: 0, data: { body: { idList: overlapping, value: "" } } }),
+      { name: "WireDecodeError", message: "Invalid wire value at /data/body/idList/1/startCounter: saved id ranges must not overlap" });
+    // A snapshot built by hand, not decoded, is still checked when a writer loads it.
+    assert.throws(() => createClient(Doc, { clientId: "client-1", onBatch() {},
+      snapshot: { serverSeq: 0, data: { body: { idList: overlapping, value: "" } } } }), /ranges must not overlap/);
+    // A range keeps the values that were checked, even when reading it again would give others.
+    const shifty = new Proxy(valid("p"), { get: (target, key): unknown => key === "bunchId" ? 1 : Reflect.get(target, key) });
+    assert.deepEqual(decodeSnapshot(Doc, { serverSeq: 0, data: { body: { idList: [shifty], value: "" } } }).data.body.idList, [valid("p")]);
+    // Adjacent ranges of one bunch, out of order, are fine.
+    const adjacent = [{ bunchId: "b", startCounter: 2, count: 1, isDeleted: true }, { bunchId: "b", startCounter: 0, count: 2, isDeleted: true }];
+    assert.deepEqual(decodeSnapshot(Doc, { serverSeq: 0, data: { body: { idList: adjacent, value: "" } } }).data.body.idList, adjacent);
+  });
+
   it("streams huge Text delete ranges before rejecting unknown ids", () => {
     const server = createServer(Board);
     assert.equal(server.openClient(), "client-1");

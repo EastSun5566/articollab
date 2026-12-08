@@ -170,10 +170,18 @@ function requireObject(value: unknown, name: string): object {
   return value;
 }
 
+/**
+ * Saved id lists that wire decoding already validated, overlaps included. They are frozen, so they
+ * still hold when loaded, and `loadIdList` does not check them again.
+ */
+export const validatedIdLists = new WeakSet<readonly SavedIdRange[]>();
+
 export function loadIdList(
   ranges: readonly SavedIdRange[],
   name: string
 ): IdList {
+  // IdList.load copies each range into its own leaves; it only needs a mutable array.
+  if (validatedIdLists.has(ranges)) return IdList.load([...ranges]);
   const intervalsByBunch = new Map<
     string,
     Array<{ readonly start: number; readonly end: number }>

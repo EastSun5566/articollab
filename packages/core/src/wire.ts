@@ -8,6 +8,7 @@ import type { Cursor, CursorRange } from "./cursor.ts";
 
 import {
   ListState,
+  validatedIdLists,
   type ListSnapshotData,
   type SavedIdRange,
 } from "./list.ts";
@@ -629,44 +630,70 @@ function decodeSavedIdRange(
   });
 }
 
+const SAVED_ID_RANGE_FIELDS = ["bunchId", "startCounter", "count", "isDeleted"] as const;
+
+/**
+ * The saved id range `input` holds, when it passes every check `decodeSavedIdRange` makes, without
+ * building paths: a plain object whose own keys are exactly the four fields, each an enumerable
+ * data property. Otherwise undefined.
+ */
+function validSavedIdRange(input: unknown): SavedIdRange | undefined {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return undefined;
+  const prototype: unknown = Object.getPrototypeOf(input);
+  if (prototype !== Object.prototype && prototype !== null) return undefined;
+  if (Reflect.ownKeys(input).length !== SAVED_ID_RANGE_FIELDS.length) return undefined;
+  // Read each field once, from its descriptor, and keep the values checked: reading `input` again
+  // could give others.
+  const values: unknown[] = [];
+  for (const field of SAVED_ID_RANGE_FIELDS) {
+    const descriptor = Object.getOwnPropertyDescriptor(input, field);
+    if (descriptor === undefined || !descriptor.enumerable || !("value" in descriptor)) return undefined;
+    values.push(descriptor.value);
+  }
+  const [bunchId, startCounter, count, isDeleted] = values;
+  return typeof bunchId === "string" && bunchId.length > 0 &&
+    typeof startCounter === "number" && Number.isSafeInteger(startCounter) && startCounter >= 0 &&
+    typeof count === "number" && Number.isSafeInteger(count) && count >= 1 &&
+    startCounter <= Number.MAX_SAFE_INTEGER - count + 1 &&
+    typeof isDeleted === "boolean"
+    ? Object.freeze({ bunchId, startCounter, count, isDeleted })
+    : undefined;
+}
+
 function decodeSavedIdList(
   input: unknown,
   path: readonly PathSegment[]
 ): readonly SavedIdRange[] {
   const inputRanges = decodeDenseArray(input, path, "Saved id list");
-  const ranges = inputRanges.map((range, index) =>
-    decodeSavedIdRange(range, [...path, index])
-  );
+  // Most ranges are valid: check them without allocating paths, and let the full decoder report the
+  // first invalid one with its path.
+  const ranges = inputRanges.map((range, index) => validSavedIdRange(range) ?? decodeSavedIdRange(range, [...path, index]));
 
-  const intervalsByBunch = new Map<
-    string,
-    Array<{ readonly index: number; readonly start: number; readonly end: number }>
-  >();
+  // Ranges of one bunch must not overlap. Most bunches have one range, so only repeated bunches
+  // keep a list of their ranges' indices.
+  const first = new Map<string, number>();
+  const repeated = new Map<string, number[]>();
   for (let index = 0; index < ranges.length; index++) {
-    const range = ranges[index]!;
-    const intervals = intervalsByBunch.get(range.bunchId) ?? [];
-    intervals.push({
-      index,
-      start: range.startCounter,
-      end: range.startCounter + range.count - 1,
-    });
-    intervalsByBunch.set(range.bunchId, intervals);
+    const { bunchId } = ranges[index]!;
+    const earlier = first.get(bunchId);
+    if (earlier === undefined) { first.set(bunchId, index); continue; }
+    const indices = repeated.get(bunchId);
+    if (indices === undefined) repeated.set(bunchId, [earlier, index]);
+    else indices.push(index);
   }
-  for (const intervals of intervalsByBunch.values()) {
-    intervals.sort((left, right) => left.start - right.start);
-    for (let index = 1; index < intervals.length; index++) {
-      const previous = intervals[index - 1]!;
-      const current = intervals[index]!;
-      if (current.start <= previous.end) {
-        fail(
-          [...path, current.index, "startCounter"],
-          "saved id ranges must not overlap"
-        );
+  for (const indices of repeated.values()) {
+    indices.sort((left, right) => ranges[left]!.startCounter - ranges[right]!.startCounter);
+    for (let index = 1; index < indices.length; index++) {
+      const previous = ranges[indices[index - 1]!]!;
+      if (ranges[indices[index]!]!.startCounter <= previous.startCounter + previous.count - 1) {
+        fail([...path, indices[index]!, "startCounter"], "saved id ranges must not overlap");
       }
     }
   }
 
-  return Object.freeze(ranges);
+  const decoded = Object.freeze(ranges);
+  validatedIdLists.add(decoded);
+  return decoded;
 }
 
 function validateSnapshotCollection(

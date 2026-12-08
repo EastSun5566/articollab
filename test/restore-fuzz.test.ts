@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  counter, counterMap, createClient, createServer, defineDocument, list, map, restoreSnapshot, text, value,
+  counter, counterMap, createClient, createServer, decodeSnapshot, defineDocument, list, map, restoreSnapshot, text, value,
   type ClientBatch, type ClientDocument, type DocumentOperation,
 } from "@articollab/core";
 
@@ -88,6 +88,10 @@ function run(seed: number, steps: number) {
     randomEdits(5 + pick(30));
     const version = server.snapshot();
     const expected = visible(createClient(Board, { clientId: "version", snapshot: version, onBatch() {} }));
+    // Read back from JSON, as a store gives it, the snapshot restores the same state and saves the same snapshot.
+    const stored = createClient(Board, { clientId: "stored", snapshot: decodeSnapshot(Board, JSON.parse(JSON.stringify(version))), onBatch() {} });
+    assert.equal(visible(stored), expected, `seed ${seed} round ${round}: restored from JSON`);
+    assert.equal(JSON.stringify(stored.checkpoint().snapshot), JSON.stringify(version), `seed ${seed} round ${round}: saved again`);
     randomEdits(pick(40));
     const [a, b] = writers;
     const before = outbox.length;

@@ -5,9 +5,10 @@ import {
   type ElementId,
 } from "articulated";
 
-import { loadIdList, type SavedIdRange } from "./list.ts";
+import { loadIdList, validatedIdLists, type SavedIdRange } from "./list.ts";
 import { CollectionConflictError } from "./conflict.ts";
 import { HamtMap } from "./vendor/hamt.ts";
+import { TextValues } from "./text-values.ts";
 import { jsonArray, jsonEquals, jsonPointer, validateJsonValue, type JsonPathSegment } from "./json.ts";
 import { CollectionObservers, elementTargets } from "./observe.ts";
 import { cursorAt, cursorIndex, requireCursor, type Cursor, type CursorRange } from "./cursor.ts";
@@ -359,12 +360,12 @@ function* idsInRange(
 /** Internal persistent state for one Text collection. */
 export class TextState {
   private readonly idList: IdList;
-  private readonly valuesById: HamtMap<string>;
+  private readonly valueStore: TextValues;
   /** Formatting marks in application order. */
   readonly marks: readonly TextMark[];
   /** Paragraph attributes by `blockKey()` of the paragraph's start; only nonempty ones. */
   private readonly blockAttributes: HamtMap<TextAttributes>;
-  /** Embedded objects by element ID; their values in `valuesById` are U+FFFC. */
+  /** Embedded objects by element ID; their values in `valueStore` are U+FFFC. */
   private readonly embedsById: HamtMap<StoredEmbed>;
   /**
    * When this state came from earlier ones by paragraph attribute changes alone, each earlier state's
@@ -377,14 +378,14 @@ export class TextState {
 
   private constructor(
     idList: IdList,
-    valuesById: HamtMap<string>,
+    valueStore: TextValues,
     marks: readonly TextMark[],
     blockAttributes: HamtMap<TextAttributes>,
     embedsById: HamtMap<StoredEmbed>,
     blockRun?: readonly { readonly from: object; readonly id: Readonly<ElementId> | null }[]
   ) {
     this.idList = idList;
-    this.valuesById = valuesById;
+    this.valueStore = valueStore;
     this.marks = marks;
     this.blockAttributes = blockAttributes;
     this.embedsById = embedsById;
@@ -392,7 +393,7 @@ export class TextState {
   }
 
   static empty(): TextState {
-    return new TextState(IdList.new(), HamtMap.empty<string>(), NO_MARKS, NO_BLOCKS, NO_EMBEDS);
+    return new TextState(IdList.new(), TextValues.empty(), NO_MARKS, NO_BLOCKS, NO_EMBEDS);
   }
 
   static load(snapshot: TextSnapshotData, failBoundary: BoundaryFailure = (path, message) => {
@@ -401,14 +402,16 @@ export class TextState {
     const data = requireObject(snapshot, "Text snapshot") as Partial<
       TextSnapshotData
     >;
-    if (!Array.isArray(data.idList)) {
+    // Read once: a snapshot built by hand may hold getters.
+    const ranges = data.idList;
+    if (!Array.isArray(ranges)) {
       throw new Error("Text snapshot idList must be an array");
     }
     if (typeof data.value !== "string") {
       throw new Error("Text snapshot value must be a string");
     }
 
-    const idList = loadIdList(data.idList, "Text snapshot idList");
+    const idList = loadIdList(ranges, "Text snapshot idList");
     const values = Object.hasOwn(data, "surrogateBoundaries")
       ? snapshotElements(data.value, data.surrogateBoundaries, failBoundary)
       // oxlint-disable-next-line typescript/no-misused-spread -- Unmarked Text uses Unicode code points, not grapheme clusters.
@@ -419,10 +422,8 @@ export class TextState {
       );
     }
 
-    const valuesById = HamtMap.empty<string>().mutate((draft) => {
-      let index = 0;
-      for (const id of idList) draft.set(idKey(id), values[index++]!);
-    });
+    // A decoded list is frozen and checked; any other was copied once into the IdList, so read that.
+    const valueStore = TextValues.load(validatedIdLists.has(ranges) ? ranges : idList.save(), values);
     let marks: readonly TextMark[] = NO_MARKS;
     if (Object.hasOwn(data, "marks")) {
       if (!Array.isArray(data.marks)) throw new Error("Text snapshot marks must be an array");
@@ -437,7 +438,7 @@ export class TextState {
           const entry = requireObject(input, "Text snapshot embed") as Partial<TextEmbedEntry>;
           if (entry.id === undefined) throw new Error("Text snapshot embed id must be an element ID");
           const id = ownId(entry.id);
-          if (!idList.has(id) || valuesById.get(idKey(id)) !== EMBED_CHARACTER) {
+          if (!idList.has(id) || valueStore.get(id) !== EMBED_CHARACTER) {
             throw new Error(`Text snapshot embed must be a visible U+FFFC element: ${idKey(id)}`);
           }
           if (typeof entry.key !== "string" || entry.key.length === 0) throw new Error("Text snapshot embed key must be a nonempty string");
@@ -447,7 +448,7 @@ export class TextState {
         }
       });
     }
-    let state = new TextState(idList, valuesById, marks, NO_BLOCKS, embeds);
+    let state = new TextState(idList, valueStore, marks, NO_BLOCKS, embeds);
     if (Object.hasOwn(data, "blocks")) {
       if (!Array.isArray(data.blocks)) throw new Error("Text snapshot blocks must be an array");
       for (const input of data.blocks as readonly unknown[]) {
@@ -462,7 +463,7 @@ export class TextState {
         if (state.blockAttributes.get(key) !== undefined) throw new Error(`Duplicate Text snapshot block: ${key}`);
         let merged = NO_ATTRIBUTES;
         for (const name of Object.keys(attributes)) merged = withAttribute(merged, name, attributes[name]!);
-        if (merged !== NO_ATTRIBUTES) state = new TextState(idList, valuesById, marks, state.blockAttributes.set(key, merged), embeds);
+        if (merged !== NO_ATTRIBUTES) state = new TextState(idList, valueStore, marks, state.blockAttributes.set(key, merged), embeds);
       }
     }
     return state;
@@ -547,11 +548,7 @@ export class TextState {
       operation.id,
       values.length
     );
-    const nextValues = this.valuesById.mutate((draft) => {
-      for (let index = 0; index < ids.length; index++) {
-        draft.set(idKey(ids[index]!), values[index]!);
-      }
-    });
+    const nextValues = this.valueStore.setRun(operation.id.bunchId, operation.id.counter, values);
     return new TextState(nextIdList, nextValues, this.marks, this.blockAttributes, this.embedsById);
   }
 
@@ -562,7 +559,8 @@ export class TextState {
     }
     if (this.idList.isKnown(operation.id)) throw new CollectionConflictError(`Duplicate text element id: ${idKey(operation.id)}`);
     const key = idKey(operation.id);
-    return new TextState(this.idList.insertAfter(operation.before, operation.id, 1), this.valuesById.set(key, EMBED_CHARACTER),
+    return new TextState(this.idList.insertAfter(operation.before, operation.id, 1),
+      this.valueStore.setRun(operation.id.bunchId, operation.id.counter, [EMBED_CHARACTER]),
       this.marks, this.blockAttributes, this.embedsById.set(key, Object.freeze({ id: ownId(operation.id), key: operation.key, value: operation.value })));
   }
 
@@ -580,7 +578,7 @@ export class TextState {
       throw new CollectionConflictError(`Text embed ${idKey(id)} is a ${current.key}, not a ${operation.key}`);
     }
     if (jsonEquals(current.value, operation.value)) return this;
-    return new TextState(this.idList, this.valuesById, this.marks, this.blockAttributes,
+    return new TextState(this.idList, this.valueStore, this.marks, this.blockAttributes,
       this.embedsById.set(idKey(id), Object.freeze({ ...current, value: operation.value })));
   }
 
@@ -612,16 +610,16 @@ export class TextState {
     let nextIdList = this.idList;
     // A deleted line break takes its paragraph's attributes with it, and a deleted embed its object.
     let nextBlocks = this.blockAttributes, nextEmbeds = this.embedsById;
-    const nextValues = this.valuesById.mutate((draft) => {
-      for (const range of ranges) {
-        nextIdList = nextIdList.delete(range.start, range.count);
-        for (const id of idsInRange(range.start, range.count)) {
-          draft.delete(idKey(id));
-          if (nextBlocks.size !== 0 && nextBlocks.get(idKey(id)) !== undefined) nextBlocks = nextBlocks.delete(idKey(id));
-          if (nextEmbeds.size !== 0 && nextEmbeds.get(idKey(id)) !== undefined) nextEmbeds = nextEmbeds.delete(idKey(id));
-        }
+    let nextValues = this.valueStore;
+    for (const range of ranges) {
+      nextIdList = nextIdList.delete(range.start, range.count);
+      nextValues = nextValues.deleteRun(range.start.bunchId, range.start.counter, range.count);
+      if (nextBlocks.size === 0 && nextEmbeds.size === 0) continue;
+      for (const id of idsInRange(range.start, range.count)) {
+        if (nextBlocks.size !== 0 && nextBlocks.get(idKey(id)) !== undefined) nextBlocks = nextBlocks.delete(idKey(id));
+        if (nextEmbeds.size !== 0 && nextEmbeds.get(idKey(id)) !== undefined) nextEmbeds = nextEmbeds.delete(idKey(id));
       }
-    });
+    }
     // All targets were already tombstones; preserve identity for visible equality.
     if (nextIdList.length === this.idList.length) return this;
     return new TextState(nextIdList, nextValues, this.marks, nextBlocks, nextEmbeds);
@@ -648,7 +646,7 @@ export class TextState {
     const after = withAttribute(before, operation.key, operation.value);
     if (jsonEquals(before, after)) return this;
     const run = [...(this.blockRun ?? []), { from: this.identity, id }];
-    return new TextState(this.idList, this.valuesById, this.marks,
+    return new TextState(this.idList, this.valueStore, this.marks,
       after === NO_ATTRIBUTES ? this.blockAttributes.delete(key) : this.blockAttributes.set(key, after), this.embedsById,
       run.length > MAX_BLOCK_RUN ? undefined : run);
   }
@@ -736,7 +734,7 @@ export class TextState {
 
   /** Applies a mark; unknown anchors are a conflict, and the start must come before the end. */
   mark(operation: TextMarkOperation): TextState {
-    return new TextState(this.idList, this.valuesById, addMark(this.idList, this.marks, operation), this.blockAttributes, this.embedsById);
+    return new TextState(this.idList, this.valueStore, addMark(this.idList, this.marks, operation), this.blockAttributes, this.embedsById);
   }
 
   private attributesByKnownIndex(): TextAttributes[] {
@@ -845,7 +843,7 @@ export class TextState {
 
   /** Whether `other` has the same elements, values and embeds, so only marks can differ. */
   private sameContent(other: TextState): boolean {
-    return this.idList === other.idList && this.valuesById === other.valuesById && this.embedsById === other.embedsById;
+    return this.idList === other.idList && this.valueStore === other.valueStore && this.embedsById === other.embedsById;
   }
 
   /** Embeds in `other` that are new or hold another value than here, by their index in `other`. */
@@ -916,11 +914,15 @@ export class TextState {
   }
 
   *values(): IterableIterator<string> {
-    for (const id of this.idList) yield this.valueFor(id);
+    const valueFor = this.valueReader();
+    for (const id of this.idList) yield valueFor(id);
   }
 
   toString(): string {
-    return [...this.values()].join("");
+    const valueFor = this.valueReader();
+    let result = "";
+    for (const id of this.idList) result += valueFor(id);
+    return result;
   }
 
   /**
@@ -1068,13 +1070,13 @@ export class TextState {
     const idList = Object.freeze(
       this.idList.save().map((range) => Object.freeze({ ...range }))
     );
-    const values: string[] = [], boundaries: number[] = [];
+    const values: string[] = [], boundaries: number[] = [], valueFor = this.valueReader();
     let offset = 0, previous = NaN;
     // The saved ranges already give the visible IDs in order.
     for (const { bunchId, startCounter, count, isDeleted } of idList) {
       if (isDeleted) continue;
       for (let index = 0; index < count; index++) {
-        const element = this.valueFor({ bunchId, counter: startCounter + index });
+        const element = valueFor({ bunchId, counter: startCounter + index });
         if (isHighSurrogate(previous) && isLowSurrogate(element.charCodeAt(0))) boundaries.push(offset);
         values.push(element);
         offset += element.length;
@@ -1100,12 +1102,21 @@ export class TextState {
 
   /** The value of a visible element. */
   valueFor(id: Readonly<ElementId>): string {
-    const key = idKey(id);
-    const value = this.valuesById.get(key);
+    const value = this.valueStore.get(id);
     if (value === undefined) {
-      throw new Error(`Missing value for text element id: ${key}`);
+      throw new Error(`Missing value for text element id: ${idKey(id)}`);
     }
     return value;
+  }
+
+  /** `valueFor`, faster for elements read in list order. Valid for this state only. */
+  private valueReader(): (id: Readonly<ElementId>) => string {
+    const read = this.valueStore.reader();
+    return (id) => {
+      const value = read(id);
+      if (value === undefined) throw new Error(`Missing value for text element id: ${idKey(id)}`);
+      return value;
+    };
   }
 }
 
