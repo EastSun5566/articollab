@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [0.16.0](https://github.com/EastSun5566/articollab/compare/v0.15.0...v0.16.0) (2026-12-08)
+
+### Upgrading from 0.15
+
+* Back up matching client and server checkpoints and upgrade the server and clients together. New batches carry `baseSeq`, and server checkpoints can now include `historyBaseSeqs`. A 0.15 runtime rejects those batch and checkpoint formats.
+* Update direct calls to resolvers to pass the new `state` and `concurrent` fields. Check policies that inspect Map writes before allowing `map/update`. See the [upgrade guide](docs/upgrading.md#upgrading-from-015-to-016) for compatibility and rollback details.
+
+### Features
+
+* Use [Map field updates](docs/collections.md#change-some-fields) to change selected fields and optionally require expected values. Undo restores only the fields the edit changed.
+* Read authoritative state and concurrent commits from a [resolver](docs/server-wire.md#read-the-document-in-a-resolver). Use the [concurrent edit helpers](docs/concurrency.md#conflict-aware-edits) to delete text typed into a deleted range or keep a replacement that lost as a proposal.
+* Use [`server.write()`](docs/server-wire.md#write-from-the-server) for trusted server edits and `doc.clientId` to identify a writer. Run server edits through `host.use()` to save and broadcast their commits.
+
+### Examples
+
+* Try the [Review React template](templates/review-react/README.md) for text replacement and card move proposals that are checked again on approval.
+
 ## [0.15.0](https://github.com/EastSun5566/articollab/compare/v0.14.1...v0.15.0) (2026-12-07)
 
 ### Upgrading from 0.14
