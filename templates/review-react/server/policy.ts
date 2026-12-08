@@ -1,5 +1,5 @@
-import type { DocumentOperation, ServerResolveContext } from "@articollab/core";
-import { DOING_LIMIT, type Column, type Proposal, type Shape } from "../src/schema.ts";
+import { applyMapUpdate, type DocumentOperation, type ServerResolveContext } from "@articollab/core";
+import { DOING_LIMIT, isCard, type Card, type Proposal, type Shape } from "../src/schema.ts";
 
 type Operation = DocumentOperation<Shape>;
 
@@ -9,8 +9,8 @@ type Operation = DocumentOperation<Shape>;
  * this rule does not see, and checks its own changes.
  *
  * - Links must use http: or https:.
- * - At most two cards are in Doing, however a writer moves a card there: a direct move, or an edit
- *   made offline that arrives late.
+ * - At most two cards are in Doing, however a writer moves a card there: a direct move, an update
+ *   or a new value for the card, or an edit made offline that arrives late.
  * - A writer may propose (`pending`, as itself), revise a proposal in conflict, and withdraw its own
  *   proposal before it is applied. Only approval marks a proposal applied or in conflict.
  * - Text typed into text that another writer deleted at the same time goes with it, whichever edit
@@ -23,8 +23,9 @@ export function reviewPolicy(context: ServerResolveContext<Shape>): readonly Ope
 function keepAllowed({ batch, state }: ServerResolveContext<Shape>): readonly Operation[] {
   // Changes this batch's kept operations made, over the document before the batch.
   const present = new Set(state.order.toArray());
-  const columns = new Map<string, Column | undefined>();
-  const columnOf = (id: string) => columns.has(id) ? columns.get(id) : state.columns.get(id);
+  const cards = new Map<string, Card | undefined>();
+  const cardAt = (id: string) => cards.has(id) ? cards.get(id) : state.cards.get(id);
+  const columnOf = (id: string) => cardAt(id)?.column;
   const inDoing = () => [...present].filter((id) => columnOf(id) === "doing").length;
   const proposals = new Map<string, Proposal | undefined>();
   const proposalAt = (key: string) => proposals.has(key) ? proposals.get(key) : state.proposals.get(key);
@@ -39,10 +40,16 @@ function keepAllowed({ batch, state }: ServerResolveContext<Shape>): readonly Op
       present.add(operation.value);
       return true;
     }
-    if (operation.path === "columns" && (operation.type === "map/set" || operation.type === "map/delete")) {
-      const after = operation.type === "map/set" ? operation.value : undefined;
-      if (after === "doing" && columnOf(operation.key) !== "doing" && inDoing() >= DOING_LIMIT) return false;
-      columns.set(operation.key, after);
+    if (operation.path === "cards") {
+      const current = cardAt(operation.key);
+      const after = operation.type === "map/set" ? operation.value
+        : operation.type === "map/delete" ? undefined
+        : applyMapUpdate(current, operation);
+      // An update that does not apply, or leaves a value that is not a card, fails the whole batch on the server.
+      if (operation.type === "map/update" && !isCard(after)) return true;
+      const next = isCard(after) ? after : undefined;
+      if (next?.column === "doing" && current?.column !== "doing" && inDoing() >= DOING_LIMIT) return false;
+      cards.set(operation.key, next);
       return true;
     }
     if (operation.path === "proposals") {

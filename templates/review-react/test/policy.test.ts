@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createClient, createServer, type ClientBatch, type ClientDocument, type DocumentOperation } from "@articollab/core";
 import { reviewPolicy } from "../server/policy.ts";
+import { addCard, cardsIn, moveCard } from "../src/board.ts";
 import { Review, type Shape } from "../src/schema.ts";
 
 type Doc = ClientDocument<Shape>;
@@ -57,4 +58,39 @@ test("text typed into a sentence another writer deletes goes with it, whichever 
     deliver(...(first === "a" ? [a, b] : [b, a]));
     for (const doc of [read(), a, b]) assert.equal(doc.state.body.toString(), "Keep this. End.", `${first} first`);
   }
+});
+
+test("a card renamed and moved at the same time keeps both changes, whichever arrives first", () => {
+  for (const first of ["a", "b"] as const) {
+    const { writer, deliver, read } = board();
+    const seed = writer();
+    const card = addCard(seed, "Write");
+    deliver(seed);
+    const a = writer(), b = writer();
+    a.state.cards.update(card, { title: "Write the plan" });
+    moveCard(b, card, "done");
+    deliver(...(first === "a" ? [a, b] : [b, a]));
+    for (const doc of [read(), a, b]) assert.deepEqual(doc.state.cards.get(card), { title: "Write the plan", column: "done" }, `${first} first`);
+  }
+});
+
+test("a third card in Doing is dropped, whether moved, updated or set", () => {
+  const { writer, deliver, read } = board();
+  const a = writer();
+  const [one, two, three] = ["One", "Two", "Three"].map((title) => addCard(a, title)) as [string, string, string];
+  moveCard(a, one, "doing");
+  moveCard(a, two, "doing");
+  deliver(a);
+  a.state.cards.update(three, { column: "doing" });
+  deliver(a);
+  a.state.cards.set(three, { title: "Three", column: "doing" });
+  deliver(a);
+  moveCard(a, three, "doing");
+  deliver(a);
+  assert.deepEqual(cardsIn(read().state, "doing"), [one, two]);
+  assert.deepEqual(read().state.cards.get(three), { title: "Three", column: "todo" });
+  // Another update to a card in Doing, such as a new title, stays.
+  a.state.cards.update(one, { title: "One, renamed" });
+  deliver(a);
+  assert.equal(read().state.cards.get(one)?.title, "One, renamed");
 });

@@ -107,7 +107,7 @@ function checkReplace(state: DocumentState<Shape>, { start, end, original, repla
 
 /** Whether the card is still where the proposal saw it, and its new column has room. */
 function checkMove(state: DocumentState<Shape>, { cardId, fromColumn, toColumn }: Move): Check {
-  const current = state.order.toArray().includes(cardId) ? state.columns.get(cardId) ?? null : null;
+  const current = state.order.toArray().includes(cardId) ? state.cards.get(cardId)?.column ?? null : null;
   if (current === null) return { reason: "The card is no longer on the board.", current };
   if (current !== fromColumn) return { reason: "The card has moved to another column.", current };
   if (toColumn === "doing" && cardsIn(state, "doing").length >= DOING_LIMIT) {

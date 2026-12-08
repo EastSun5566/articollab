@@ -8,7 +8,7 @@ type State = DocumentState<Shape>;
 
 /** The card IDs a column shows, in board order. */
 export function cardsIn(state: State, column: Column): string[] {
-  return state.order.toArray().filter((id) => state.columns.get(id) === column);
+  return state.order.toArray().filter((id) => state.cards.get(id)?.column === column);
 }
 
 /** Adds a card at the end of To do. */
@@ -16,8 +16,7 @@ export function addCard(doc: Doc, title: string): string {
   const id = crypto.randomUUID();
   doc.transact(() => {
     doc.state.order.push(id);
-    doc.state.titles.set(id, title);
-    doc.state.columns.set(id, "todo");
+    doc.state.cards.set(id, { title, column: "todo" });
   });
   return id;
 }
@@ -34,8 +33,9 @@ export function placeCard(state: State, cardId: string, toColumn: Column): void 
   if (at === -1) throw new RangeError(`No card ${cardId}`);
   // Where the card ends in `order`: right after the column's last other card, else at the end.
   const rest = cards.filter((id) => id !== cardId);
-  const last = rest.findLast((id) => state.columns.get(id) === toColumn);
+  const last = rest.findLast((id) => state.cards.get(id)?.column === toColumn);
   const to = last === undefined ? rest.length : rest.indexOf(last) + 1;
   if (to !== at) state.order.move(at, to);
-  state.columns.set(cardId, toColumn);
+  // Only the column: a title edited at the same time is kept.
+  state.cards.update(cardId, { column: toColumn });
 }

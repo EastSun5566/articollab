@@ -11,6 +11,9 @@ export const MAX_REPLACEMENT = 512;
 const MAX_ID = 100;
 const MAX_REASON = 200;
 
+/** A card on the board. A move changes `column` with a Map update, so an edit to `title` at the same time also lands. */
+export type Card = { readonly title: string; readonly column: Column };
+
 /**
  * A proposal waits for someone else to approve it. `by` is the writer that proposed it, which the
  * server checks. Only the server sets `applied` or `conflict`; a conflict says why and what is there now.
@@ -44,6 +47,11 @@ function isCursor(input: unknown): input is Cursor {
 function hasExactly(input: object, keys: readonly string[]): boolean {
   const own = Object.keys(input);
   return own.length === keys.length && keys.every((key) => Object.hasOwn(input, key));
+}
+
+export function isCard(input: unknown): input is Card {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return false;
+  return hasExactly(input, ["title", "column"]) && "title" in input && isTitle(input.title) && "column" in input && isColumn(input.column);
 }
 
 function isProposal(input: unknown): input is Proposal {
@@ -83,8 +91,8 @@ export const Review = defineDocument({
   }),
   // `order` lists every card; each column shows its cards in that order.
   order: list(standardSchema(isId, "A card ID needs 1–100 characters")),
-  columns: map(standardSchema(isColumn, `A column is one of ${COLUMNS.join(", ")}`)),
-  titles: map(standardSchema(isTitle, `A card title needs 1–${MAX_TITLE} characters, without surrounding spaces`)),
+  cards: map(standardSchema(isCard,
+    `A card has a title of 1–${MAX_TITLE} characters, without surrounding spaces, and a column: one of ${COLUMNS.join(", ")}`)),
   proposals: map(standardSchema(isProposal, "Not a valid proposal")),
 }, { version: 1 });
 

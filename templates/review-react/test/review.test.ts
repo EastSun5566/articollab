@@ -227,13 +227,13 @@ test("the server keeps writers from approving, impersonating or rewriting propos
   moveCard(a.doc, cards[1], "doing");
   const third = a.doc.track(() => { moveCard(a.doc, cards[2], "doing"); });
   assert.equal((await third.settled)?.status, "transformed");
-  assert.equal(a.doc.state.columns.get(cards[2]), "todo");
+  assert.equal(a.doc.state.cards.get(cards[2])?.column, "todo");
   // Nor can a batch put cards in Doing before adding them to the board.
   moveCard(a.doc, cards[1], "todo");
   const ghosts = ["g1", "g2"];
   await a.doc.track(() => {
-    for (const id of ghosts) a.doc.state.columns.set(id, "doing");
-    for (const id of ghosts) { a.doc.state.titles.set(id, id); a.doc.state.order.push(id); }
+    for (const id of ghosts) a.doc.state.cards.set(id, { title: id, column: "doing" });
+    for (const id of ghosts) a.doc.state.order.push(id);
   }).settled;
   await b.sync();
   assert.deepEqual(cardsIn(b.doc.state, "doing"), [cards[0], "g1"]);
@@ -334,9 +334,9 @@ test("offline: a proposal waits for the connection, and edits that arrive after 
   moveCard(a.doc, todo, "done");
   moveCard(a.doc, other, "doing");
   assert.equal(statusOf(await approveAs(url, carol, move)), "applied");
-  await until(() => b.doc.state.columns.get(todo) === "doing", "the approved move");
+  await until(() => b.doc.state.cards.get(todo)?.column === "doing", "the approved move");
   network.offline = false;
-  await until(() => a.status === "idle" && b.doc.state.columns.get(todo) === "done", "the late move to win");
+  await until(() => a.status === "idle" && b.doc.state.cards.get(todo)?.column === "done", "the late move to win");
   assert.equal(proposal(b.doc, move)?.status, "applied", "the proposal still reads as applied");
-  assert.equal(b.doc.state.columns.get(other), "doing");
+  assert.equal(b.doc.state.cards.get(other)?.column, "doing");
 });

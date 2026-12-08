@@ -51,12 +51,13 @@ export function proposeReplacement(doc: Doc, range: Range, replacement: string, 
 
 /** Proposes moving a card; `replaces` revises the proposal in conflict with that key. Returns the key. */
 export function proposeMove(doc: Doc, cardId: string, toColumn: Column, replaces?: string): string {
-  const fromColumn = doc.state.columns.get(cardId);
-  if (fromColumn === undefined || !doc.state.order.toArray().includes(cardId)) throw new RangeError("The card is not on the board.");
+  const card = doc.state.cards.get(cardId);
+  if (card === undefined || !doc.state.order.toArray().includes(cardId)) throw new RangeError("The card is not on the board.");
+  const fromColumn = card.column;
   if (fromColumn === toColumn) throw new RangeError("Choose another column.");
   const key = replaces ?? crypto.randomUUID();
   doc.state.proposals.set(key, {
-    kind: "move", cardId, title: doc.state.titles.get(cardId) ?? "", fromColumn, toColumn, by: writerOf(doc), status: "pending",
+    kind: "move", cardId, title: card.title, fromColumn, toColumn, by: writerOf(doc), status: "pending",
   });
   return key;
 }
