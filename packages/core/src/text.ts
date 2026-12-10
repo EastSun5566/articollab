@@ -86,10 +86,15 @@ function snapshotElements(value: string, input: unknown, fail: BoundaryFailure):
 /**
  * Inserted elements that copy others: code points `offset` to `offset + count - 1` of the inserted
  * value copy the elements of `start`'s bunch from `start.counter` on.
+ *
+ * A `null` start, with a count of 1, marks a new line break that takes the place of the text's
+ * start: what started the text, the first paragraph, now starts after it. The one element the same
+ * commit deletes without copying, the line break of the paragraph that now comes first, takes the
+ * text start's place in turn.
  */
 export interface TextCopyRange {
   readonly offset: number;
-  readonly start: Readonly<ElementId>;
+  readonly start: Readonly<ElementId> | null;
   readonly count: number;
 }
 
@@ -1167,11 +1172,13 @@ function ownCopyOf(copyOf: readonly TextCopyRange[] | undefined, length: number)
     const { offset, start, count } = range;
     if (!Number.isSafeInteger(offset) || offset < end) throw new RangeError("Text copyOf offsets must increase without overlapping");
     if (!Number.isSafeInteger(count) || count < 1 || count > length - offset) throw new RangeError("Text copyOf ranges must lie within the insertion");
-    if (!Number.isSafeInteger(start.counter) || start.counter < 0 || start.counter > Number.MAX_SAFE_INTEGER - count + 1) {
+    if (start === null) {
+      if (count !== 1) throw new RangeError("A Text copyOf range of the text start must have a count of 1");
+    } else if (!Number.isSafeInteger(start.counter) || start.counter < 0 || start.counter > Number.MAX_SAFE_INTEGER - count + 1) {
       throw new RangeError("Text copyOf range end must be a safe integer");
     }
     end = offset + count;
-    return Object.freeze({ offset, start: ownId(start), count });
+    return Object.freeze({ offset, start: start === null ? null : ownId(start), count });
   });
   return { copyOf: Object.freeze(ranges) };
 }
@@ -1614,9 +1621,10 @@ export class RuntimeText implements Text<MarkShape, BlockShape, EmbedShape> {
         const value = run.map((piece) => "source" in piece ? state.valueFor(piece.source) : "\n").join("");
         const copyOf: TextCopyRange[] = [];
         run.forEach((piece, offset) => {
-          if (!("source" in piece)) return;
+          // A new line break takes the place of the text start.
+          if (!("source" in piece)) { copyOf.push({ offset, start: null, count: 1 }); return; }
           const last = copyOf.at(-1);
-          if (last !== undefined && last.start.bunchId === piece.source.bunchId &&
+          if (last !== undefined && last.start !== null && last.start.bunchId === piece.source.bunchId &&
             last.start.counter + last.count === piece.source.counter && last.offset + last.count === offset) {
             copyOf[copyOf.length - 1] = { ...last, count: last.count + 1 };
           } else {

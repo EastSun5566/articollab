@@ -42,7 +42,7 @@ function moved() {
 
 describe("copyOf on the wire", () => {
   it("decodes on text inserts and embeds, and is left out when absent", () => {
-    const copyOf = [{ offset: 0, start: id(4), count: 1 }, { offset: 2, start: id(7), count: 1 }];
+    const copyOf = [{ offset: 0, start: id(4), count: 1 }, { offset: 1, start: null, count: 1 }, { offset: 2, start: id(7), count: 1 }];
     const decoded = decodeClientBatch(Doc, batch(insert(copyOf), { type: "text/embed", path: "body", before: null, id: id(9, "x"),
       key: "image", value: { src: "x.png" }, copyOf: [{ offset: 0, start: id(1), count: 1 }] }, insert()));
     assert.deepEqual(decoded.operations.map((operation) => "copyOf" in operation ? operation.copyOf : undefined),
@@ -64,6 +64,7 @@ describe("copyOf on the wire", () => {
     rejects(batch(insert([{ offset: 0, start: id(0), count: 2 }, { offset: 1, start: id(5), count: 1 }])),
       `${at}/1/offset`, "must increase without overlapping");
     rejects(batch(insert([{ offset: 0, start: { bunchId: "", counter: 0 }, count: 1 }])), `${at}/0/start/bunchId`, "must not be empty");
+    rejects(batch(insert([{ offset: 0, start: null, count: 2 }])), `${at}/0/count`, "Text copy of the text start must have a count of 1");
     rejects(batch(insert([{ offset: 0, start: id(Number.MAX_SAFE_INTEGER), count: 2 }], "ab")), `${at}/0/count`, "range end must be a safe integer");
     // An embed is one element.
     rejects(batch({ type: "text/embed", path: "body", before: null, id: id(0, "x"), key: "image", value: {},
@@ -92,7 +93,8 @@ describe("Copies on the server", () => {
     const expected = sent.operations.flatMap((operation) =>
       (operation.type === "text/insert" || operation.type === "text/embed") && operation.copyOf !== undefined
         ? [{ path: operation.path, id: operation.id, copyOf: operation.copyOf }] : []);
-    assert.equal(expected.length, 2);
+    // "cd", the image, and the new line break that takes the place of the text start.
+    assert.equal(expected.length, 3);
     assert.deepEqual(last.type === "batch" ? last.copies : undefined, expected);
     assert.ok(log.slice(0, -1).every((entry) => !("copies" in entry)));
     const saved = server.checkpoint();

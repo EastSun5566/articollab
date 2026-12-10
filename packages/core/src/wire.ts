@@ -254,10 +254,11 @@ function decodeTextCopyOf(
     requireExactFields(record, rangePath, ["offset", "start", "count"]);
     const offset = decodeSafeInteger(record.offset, [...rangePath, "offset"], "Text copy offset", 0);
     if (offset < end) fail([...rangePath, "offset"], "Text copy offsets must increase without overlapping");
-    const start = decodeElementId(record.start, [...rangePath, "start"]);
+    const start = decodeOptionalElementId(record.start, [...rangePath, "start"]);
     const count = decodeSafeInteger(record.count, [...rangePath, "count"], "Text copy count", 1);
     if (count > length - offset) fail([...rangePath, "count"], "Text copy range must lie within the insertion");
-    assertSafeRangeEnd(start.counter, count, [...rangePath, "count"]);
+    if (start === null && count !== 1) fail([...rangePath, "count"], "Text copy of the text start must have a count of 1");
+    if (start !== null) assertSafeRangeEnd(start.counter, count, [...rangePath, "count"]);
     end = offset + count;
     return Object.freeze({ offset, start, count });
   }));

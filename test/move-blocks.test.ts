@@ -95,15 +95,16 @@ describe("Text moveBlocks", () => {
     assert.equal(batches.length, sent + 1);
     const operations = batches.at(-1)!.operations;
     assert.equal(operations[0]!.type, "text/delete");
-    // Each copied element names the element at the same place in the moved paragraph.
+    // Each copied element names the element at the same place in the moved paragraph. The new line
+    // break after it, before the old first paragraph, takes the place of the text start.
     const copies = operations.flatMap((operation) => operation.type === "text/insert" || operation.type === "text/embed"
       ? (operation.copyOf ?? []).flatMap((range: TextCopyRange) => Array.from({ length: range.count }, (_, offset) =>
         [{ bunchId: operation.id.bunchId, counter: operation.id.counter + range.offset + offset },
-          { bunchId: range.start.bunchId, counter: range.start.counter + offset }] as const))
+          range.start === null ? null : { bunchId: range.start.bunchId, counter: range.start.counter + offset }] as const))
       : []);
     const lastStart = old.lastIndexOf("\n") + 1;
-    assert.deepEqual(copies.map(([, source]) => source), oldIds.slice(lastStart));
-    assert.deepEqual(copies.map(([copy]) => body.cursorIndex({ anchor: copy, bind: "left" })! - 1), [0, 1, 2, 3]);
+    assert.deepEqual(copies.map(([, source]) => source), [...oldIds.slice(lastStart), null]);
+    assert.deepEqual(copies.map(([copy]) => body.cursorIndex({ anchor: copy, bind: "left" })! - 1), [0, 1, 2, 3, 4]);
     assert.equal(body.toString(), `last\n${old.slice(0, lastStart - 1).join("")}`);
   });
 
