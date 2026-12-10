@@ -12,7 +12,7 @@ type Api = typeof import("@articollab/core");
 type Shape = { body: TextSchema };
 type Batch = ClientBatch<DocumentOperation<Shape>>;
 
-export const concurrentScenarios = ["receive-baseline", "inside-typing", "inside-deletion", "lost-replacement"] as const;
+export const concurrentScenarios = ["receive-baseline", "inside-typing", "inside-deletion", "lost-replacement", "follow-moves"] as const;
 export type ConcurrentScenario = typeof concurrentScenarios[number];
 
 export interface ConcurrentResult {
@@ -24,7 +24,7 @@ export interface ConcurrentResult {
   readonly median: number;
   readonly min: number;
   readonly max: number;
-  /** What the helper found in the measured batch: element IDs or runs; 0 for the baseline. */
+  /** What the helper found in the measured batch: element IDs, runs or operations added; 0 for the baseline. */
   readonly found: number;
   readonly checkpointBytes: number;
 }
@@ -54,6 +54,10 @@ function fixture(api: Api, size: number, commits: number) {
     for (const position of group) author.state.body.delete(position);
   }));
   assert.equal(author.state.body.toString(), value);
+  // The edited region is a paragraph of its own, for a move to take along what is typed in it.
+  const { edited: start } = regions(size);
+  author.state.body.insert(Math.min(start + 150, author.state.body.length), "\n");
+  author.state.body.insert(start, "\n");
 
   const server = api.createServer(schema, { maxHistory: commits + 1, checkpoint: seed.checkpoint() });
   const original = server.snapshot();
@@ -70,7 +74,7 @@ function fixture(api: Api, size: number, commits: number) {
       writer.seen = commit.serverSeq;
     }
   };
-  const { replaced, pair, edited } = regions(size);
+  const { replaced, pair } = regions(size), edited = start + 1;
   // The setup commit: replace a word, and delete two neighbouring characters.
   first.doc.transact(() => {
     first.doc.state.body.delete(replaced, 5);
@@ -109,6 +113,8 @@ function fixture(api: Api, size: number, commits: number) {
     "inside-deletion": deletion,
     "inside-typing": batch((body) => { body.insert(pair + 1, "u"); }),
     "lost-replacement": batch((body) => { body.delete(replaced, 5); body.insert(replaced, "VWXYZ"); }),
+    // The edited paragraph to the top: what the other writers typed in it is typed again in its copy.
+    "follow-moves": batch((body) => { body.moveBlocks(1, 1, 0); }),
   };
   assert.equal(server.checkpoint().history.length, commits);
   return { schema, checkpointJson: JSON.stringify(server.checkpoint()), batches };
@@ -121,7 +127,9 @@ function resolver(scenario: ConcurrentScenario, commits: number, found: { count:
     assert.equal(concurrent?.commits.length, commits);
     found.count = scenario === "lost-replacement"
       ? concurrent.lostReplacements("body", batch.operations).length
-      : concurrent.textInsideDeletions("body", batch.operations).length;
+      : scenario === "follow-moves"
+        ? concurrent.followMoves("body", batch.operations).length - batch.operations.length
+        : concurrent.textInsideDeletions("body", batch.operations).length;
     return batch.operations;
   };
 }
