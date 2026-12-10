@@ -88,3 +88,126 @@ describe("text policies on concurrent edits, under random edits", () => {
     assert.ok(acted.proposals > 0, `replacements became proposals (${acted.proposals} batches)`);
   });
 });
+
+interface MoveMode {
+  /** Who moves paragraphs: the first writer only, or every writer. */
+  readonly movers: "one" | "every";
+  /**
+   * Whether a writer sends and receives everything before it moves, so it moves the paragraphs
+   * the server has. Otherwise it may move with earlier batches pending, among them moves the
+   * server took back, and see paragraphs the server does not have.
+   */
+  readonly current: boolean;
+}
+
+/**
+ * Three writers type in, delete from and move paragraphs at random, under `followMoves` chained with
+ * the other policies. Each paragraph starts with its own capital letter, and writers type the
+ * lowercase of the letter before them, so typing follows the text it was typed after: a letter in
+ * another paragraph is typing left behind by a move. Checked after every commit.
+ */
+function runMoves(seed: number, steps: number, mode: MoveMode) {
+  let state = seed >>> 0;
+  const pick = (n: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state % n; };
+  let followed = 0;
+  const resolve: ServerResolver<Shape> = (context) => {
+    const operations = context.concurrent?.followMoves("body", context.batch.operations) ?? context.batch.operations;
+    if (JSON.stringify(operations) !== JSON.stringify(context.batch.operations)) followed++;
+    return resolveConcurrent({ ...context, batch: { ...context.batch, operations } });
+  };
+  const server = createServer(Draft, { resolve });
+  const labels = "ABCDE";
+  const check = () => {
+    const reader = createClient(Draft, { clientId: "check", snapshot: server.snapshot(), onBatch() {} });
+    const paragraphs = reader.state.body.toString().split("\n");
+    const at = `seed ${seed} at ${server.snapshot().serverSeq}: ${JSON.stringify(paragraphs)}`;
+    // Moved from a copy that differs from the server's, paragraphs may split or join, but their
+    // text is neither lost nor doubled.
+    assert.deepEqual(Array.from(paragraphs.join("").replace(/[a-e]/g, "")).sort(), Array.from(labels), `${at}: every paragraph's text once`);
+    if (!mode.current) return;
+    assert.deepEqual(paragraphs.map((paragraph) => paragraph.replace(/[a-e]/g, "")).sort(), Array.from(labels), `${at}: every paragraph once`);
+    for (const paragraph of paragraphs) {
+      assert.match(paragraph, new RegExp(`^${paragraph[0]}${paragraph[0]!.toLowerCase()}*$`), `${at}: typing stays in its paragraph`);
+    }
+  };
+  const writers = ["ann", "bo", "cy"].map((name) => {
+    const outbox: ClientBatch<DocumentOperation<Shape>>[] = [];
+    const doc = createClient(Draft, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { outbox.push(batch); } });
+    return {
+      name, doc, outbox, online: true,
+      receive() { for (const commit of server.commitsSince(doc.checkpoint().snapshot.serverSeq)!) doc.receive(commit); },
+      send() {
+        for (const batch of outbox.splice(0, 1 + pick(outbox.length))) { this.receive(); server.receive(batch); check(); }
+      },
+    };
+  });
+  const seed0 = writers[0]!;
+  seed0.doc.state.body.insert(0, Array.from(labels, (label) => `${label}${label.toLowerCase().repeat(2)}`).join("\n"));
+  seed0.send();
+  for (const writer of writers) writer.receive();
+
+  for (let step = 0; step < steps; step++) {
+    const writer = writers[pick(writers.length)]!;
+    const body = writer.doc.state.body;
+    const blocks = body.blocks();
+    const block = blocks[pick(blocks.length)]!;
+    const text = body.toString();
+    const label = text[block.index] ?? "";
+    // After the label, inside the paragraph.
+    const index = block.index + 1 + pick(block.length);
+    switch (pick(7)) {
+      case 0: case 1: case 2: {
+        const before = text[index - 1] ?? "";
+        if (/[A-E]/.test(label)) body.insert(index, (/[A-Ea-e]/.test(before) ? before : label).toLowerCase());
+        break;
+      }
+      case 3: if (/[a-e]/.test(text[index] ?? "")) body.delete(index, 1); break;
+      case 4: case 5: {
+        if (mode.movers === "one" && writer !== seed0) break;
+        if (mode.current) {
+          if (!writer.online) break;
+          while (writer.outbox.length > 0) writer.send();
+          writer.receive();
+        }
+        const current = body.blocks();
+        const from = pick(current.length), moved = 1 + pick(Math.min(2, current.length - from));
+        body.moveBlocks(from, moved, pick(current.length + 1));
+        break;
+      }
+      default: writer.online = !writer.online; break;
+    }
+    assert.equal(writer.doc.replayConflict, null, `seed ${seed}: ${writer.name} is never blocked`);
+    for (const each of writers) {
+      if (each.online && pick(3) === 0) { each.send(); each.receive(); }
+    }
+  }
+  for (let round = 0; round < 2; round++) {
+    for (const writer of writers) { while (writer.outbox.length > 0) writer.send(); writer.receive(); }
+  }
+  const reader = createClient(Draft, { clientId: "check", snapshot: server.snapshot(), onBatch() {} });
+  for (const writer of writers) {
+    assert.equal(visible(writer.doc), visible(reader), `seed ${seed}: ${writer.name} converges`);
+    assert.equal(writer.doc.checkpoint().pendingBatches.length, 0, `seed ${seed}: ${writer.name} has nothing pending`);
+  }
+  return followed;
+}
+
+describe("followMoves on concurrent edits, under random edits and moves", () => {
+  const runAll = (mode: MoveMode) => {
+    let followed = 0;
+    for (const seed of seeds) followed += runMoves(seed, 300, mode);
+    assert.ok(followed > 0, `moves were followed (${followed} batches)`);
+  };
+
+  it("keeps typing in its paragraph while one writer moves paragraphs, converging every writer", () => {
+    runAll({ movers: "one", current: true });
+  });
+
+  it("keeps typing in its paragraph and every paragraph once while every writer moves", () => {
+    runAll({ movers: "every", current: true });
+  });
+
+  it("keeps every paragraph's text once, converging every writer, when writers move with batches pending", () => {
+    runAll({ movers: "every", current: false });
+  });
+});

@@ -1849,6 +1849,7 @@ export class ServerDocument<S extends SchemaShape> {
       commits: Object.freeze(later.filter((commit) => commit.serverSeq <= watermark && commit.source.clientId !== batch.clientId)),
       clientId: batch.clientId, baseSeq: batch.baseSeq, states,
       retained: (from) => this.retainedAfter(from, watermark),
+      serverSeq: watermark + 1,
     });
   }
 
