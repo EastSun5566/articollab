@@ -44,6 +44,7 @@ Import from `"@articollab/core"`; internal modules and example helpers are not p
 | `insertEmbed(index, key, value)`, `setEmbed(index, value)`, `embedAt(index)` on Text | Insert one element that holds an object; give an embed a new value; read the embed at an index, or `undefined` for a character. |
 | `EMBED_CHARACTER` | `"\uFFFC"`, what an embed reads as in a Text's string and change events. |
 | `formatBlocks(index, count, key, value)`, `blockAt(index)`, `blocks(index?, count?)` on Text | Set or remove a paragraph attribute on the paragraphs a range touches; read one paragraph's attributes; list every paragraph, or those a range touches. |
+| `moveBlocks(index, count, to)` on Text | Move paragraphs, with their marks, embeds and attributes, to right before another paragraph or to the end. |
 | `doc.state.items.observe(listener)` | Opt-in visible List moves, splices and in-place sets; returns an unsubscribe function. |
 | `doc.state.settings.observe(listener)` | Opt-in visible Map sets and deletes, with previous values; returns an unsubscribe function. |
 | `doc.state.votes.observe(listener)` | Opt-in visible `counterMap()` changes, each key's new and previous count; returns an unsubscribe function. |
@@ -101,7 +102,7 @@ The entrypoint also exports these types, grouped by role rather than implementat
 | --- | --- | --- |
 | `Value<T>` | `.value` | `.value = next` or `.set(next)`; replace the whole JSON value. |
 | `List<T>` | `.length`, `.get(index)`, `.values()`, `.toArray()`, iteration | `.insert(index, value)`, `.push(value)`, `.delete(index)`; `.set(index, value)` updates one element and `.move(from, to)` repositions it, both without changing its ID. |
-| `Text` | `.length`, `.values()`, `.toString()`, iteration, `.attributesAt(index)`, `.toDelta(index?, count?)`, `.blockAt(index)`, `.blocks(index?, count?)` | `.insert(index, string)`, `.delete(index, count = 1)`, `.format(index, count, key, value)`, `.formatBlocks(index, count, key, value)`; Unicode code points. |
+| `Text` | `.length`, `.values()`, `.toString()`, iteration, `.attributesAt(index)`, `.toDelta(index?, count?)`, `.blockAt(index)`, `.blocks(index?, count?)` | `.insert(index, string)`, `.delete(index, count = 1)`, `.format(index, count, key, value)`, `.formatBlocks(index, count, key, value)`, `.moveBlocks(index, count, to)`; Unicode code points. |
 | `MapCollection<T>` | `.size`, `.get(key)`, `.has(key)`, `.keys()`, `.values()`, `.entries()`, `.toObject()`, iteration of `[key, value]` | `.set(key, value)`, `.update(key, fields, { expect })`, `.delete(key)`, `.clear()`; each key holds one JSON value, and `update` changes some top-level fields of an object value. |
 | `Counter` | `.value` | `.add(delta)`; a safe integer. |
 | `CounterMap` | `.size`, `.get(key)`, `.has(key)`, `.keys()`, `.values()`, `.entries()`, `.toObject()`, iteration of `[key, count]` | `.add(key, delta)`, `.delete(key)`, `.clear()`; one safe integer per key, 0 when absent. |
@@ -194,6 +195,10 @@ The entrypoint also exports these types, grouped by role rather than implementat
 - `blockAt()` and `blocks()` return frozen objects. A `blocks()` entry is `{ index, length, attributes }`: its first element and its length, not counting the `"\n"` on either side.
 - `blocks(index, count)` returns the paragraphs `formatBlocks(index, count, …)` would set, whole: with `count` 0 the one holding gap `index`, otherwise the one holding `index` and each one a `"\n"` among the first `count - 1` elements starts. Without `count` it reads to the end. The range follows the Text deletion bounds rules.
 - Snapshots save `blocks: [{ id, attributes }]` for paragraphs that have attributes, in document order, and leave the field out when none do.
+- `moveBlocks(index, count, to)` takes paragraph numbers as `blocks()` gives them: `count` paragraphs from `index`, moved to right before paragraph `to`, or to the end with `to` equal to the number of paragraphs. Each is a safe integer in bounds, or it throws `RangeError`; a move next to the paragraphs themselves, or of none, records nothing. The rest form one batch: a `text/delete` of the paragraphs, with the `"\n"` that starts each, and a `text/insert` of a copy, plus the `text/embed`, `text/mark` and `text/block` operations that give the copy their embeds, marks and attributes.
+- The first paragraph has no `"\n"`: moved away, the `"\n"` before the next paragraph goes with it, and a new one ends the copy; moved down, a new `"\n"` starts the copy. Each paragraph keeps its attributes.
+- Each `text/insert` and `text/embed` of a copy carries `copyOf: [{ offset, start, count }]`: the elements `offset` to `offset + count - 1` of the insertion copy the `count` elements of `start`'s bunch from `start` on. `start` is `null` for a new `"\n"`, with `count` 1. Ranges are in increasing `offset`, do not overlap and stay within the insertion. `decodeClientBatch` checks each, with its path.
+- The server takes `copyOf` out of the operations it commits, and keeps it with the commit as `copies: [{ path, id, copyOf }]`, `id` being the insertion's first element, in history, [log entries](#server-log) and [checkpoints](#server-checkpoints), for [`concurrent.followMoves()`](#concurrent-changes). Commits, snapshots and client checkpoints never hold it. A server before 0.17 rejects a batch that carries it.
 
 #### Text embeds
 
@@ -592,6 +597,8 @@ An operation that is well formed but cannot apply to the current state is a coll
 - `keys(path)` is the set of Map or CounterMap keys those commits set, updated, deleted or added to. `inserted(path, id)` and `deleted(path, id)` say whether they inserted or deleted a List or Text element.
 - `textInsideDeletions(path, operations)`, for a Text path, returns the element IDs that, once `operations` apply to the document before the batch, sit between two elements that a deletion they were concurrent with removed, both next to each other for the writer who deleted them: text the batch typed into what those commits deleted, and text those commits typed into what `operations` delete. Text typed right before or after deleted text is not inside it. Each deletion is judged as its writer saw the text: by the `baseSeq` of that commit's batch, which the server keeps with its history. For a commit restored from a checkpoint or log before 0.16, the server takes it to have seen everything before it. Pass the writer's operations, before adding deletions of your own: those count as the batch's. It throws `TypeError` for a path that is not Text.
 - `lostReplacements(path, operations)`, for a Text path, returns the text the batch typed in place of text a concurrent commit had already deleted, as runs `{ at, text, ranges }`: a run's first or last character sits, as the batch's writer saw the text, right after or before an element both the batch and a concurrent commit deleted. `at` is a Cursor right after the element the run was typed after, and `ranges` are its elements, ready for a `text/delete`. Typing elsewhere in the batch is not in it. It throws `TypeError` for a path that is not Text.
+- `followMoves(path, operations)`, for a Text path, returns `operations` with concurrent paragraph moves from `moveBlocks()` followed, in either order. Edits of text a concurrent commit moved apply to its last copy: insertions go after the copy of what they were typed after, and deletions, marks, paragraph attributes and embed values follow. When `operations` move paragraphs, it appends the operations that type again in the copy what concurrent commits typed in them, after the copy of what its writer saw before it, with new IDs that no writer can make and their own `copyOf`, and that carry over their deletions, marks, paragraph attributes and embed values. A copy that starts with a `"\n"` goes at the end of the paragraph it follows. The move is taken back as a whole, its copy deleted and what it moved kept, when a concurrent commit moved or joined away one of its paragraphs first, when both move paragraphs to or from the top, or when the paragraphs it takes hold text its writer saw that it does not move. Pass the writer's operations; chain `textInsideDeletions` and `lostReplacements` after it. It throws `TypeError` for a path that is not Text.
+- `textInsideDeletions` and `lostReplacements` tell moves by `copyOf` and the commits' copies: what a move deleted and copied is not deleted text for them, and a copy is not typed text.
 - `baseSeq` is the writer's own claim. Use `concurrent` to merge edits, not to grant permissions.
 
 #### `reject()`
@@ -711,7 +718,8 @@ An operation that is well formed but cannot apply to the current state is a coll
 
 #### Server checkpoints
 
-- `server.checkpoint()` is `{ snapshot, lastClientNumber, clients, history }`, plus `historyBaseSeqs` when known.
+- `server.checkpoint()` is `{ snapshot, lastClientNumber, clients, history }`, plus `historyBaseSeqs` when known and `historyCopies` when a history commit has copies.
+- `historyCopies` lists `[serverSeq, copies]` for the history commits made by `moveBlocks()` or `followMoves()`, in ascending `serverSeq`: each `copies` is the commit's non-empty `[{ path, id, copyOf }]`, naming its own `text/insert` and `text/embed` operations at Text paths, each once. Restore ignores pairs for commits not in `history`.
 - `historyBaseSeqs` lists `[serverSeq, baseSeq]` for the history commits whose batch's `baseSeq` is known, in ascending `serverSeq`, each `baseSeq` below its `serverSeq`. It is absent when none is known. Restore ignores pairs for commits not in `history`, so a checkpoint with its history replaced still restores. For a commit without a pair, `concurrent` takes it to have seen everything before it.
 - Each open client entry is `{ clientId, replay }`. `replay` is `null` until the first successful batch, then `{ batch, commit }`.
 - `lastClientNumber` is a non-negative safe integer. Entries must be unique canonical issued IDs no greater than it. Closed sessions are absent.
@@ -732,6 +740,8 @@ An operation that is well formed but cannot apply to the current state is a coll
 | `{ type: "close", clientId }` | `closeClient()` closes an open session |
 | `{ type: "batch", batch, commit }` | `receive()` or `reject()` processes a new batch, accepted, transformed or rejected |
 | `{ type: "write", clientId, commit }` | `write()` allocates a writer ID. `commit` is `null` when no batch was committed |
+
+A `batch` or `write` entry whose commit has copies also has `copies`, as in [`historyCopies`](#server-checkpoints).
 
 - Retrying or failing to process a client batch and closing a closed session record nothing.
 - A listener throw propagates from that call after the change is made, skips later listeners and undoes nothing.

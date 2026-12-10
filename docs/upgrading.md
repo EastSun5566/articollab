@@ -11,6 +11,14 @@ New operation types are different: a runtime that does not know an operation rej
 
 Keep the original checkpoints until you no longer need to roll back. Once saved data contains a new operation, rolling back means restoring those backups, not just installing the old package.
 
+## Upgrading from 0.16 to 0.17
+
+### Moving paragraphs
+
+[`moveBlocks()`](collections.md#move-paragraphs) sends `text/insert` and `text/embed` operations with a new `copyOf` field, so follow the order above: a 0.16 server refuses such a batch as invalid. Other batches are unchanged, and commits never carry the field, so 0.16 clients that do not move paragraphs keep working with a 0.17 server.
+
+Server checkpoints gain `historyCopies`, and log entries `copies`, once history holds a commit with copies. A 0.16 server cannot restore them: roll back from your backups.
+
 ## Upgrading from 0.15 to 0.16
 
 ### Calling a resolver yourself

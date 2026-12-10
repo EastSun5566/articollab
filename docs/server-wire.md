@@ -83,7 +83,7 @@ const server = createServer(Notes, {
 
 ### See what the writer had not seen
 
-Every batch carries `baseSeq`, the last commit its writer had applied when it made the batch. `concurrent` holds the commits other writers made after it: edits made at the same time, which the writer could not take into account. A policy uses it to treat edits the same whichever arrives first. [Concurrent edits](concurrency.md#conflict-aware-edits) builds two such policies.
+Every batch carries `baseSeq`, the last commit its writer had applied when it made the batch. `concurrent` holds the commits other writers made after it: edits made at the same time, which the writer could not take into account. A policy uses it to treat edits the same whichever arrives first. [Concurrent edits](concurrency.md#conflict-aware-edits) builds three such policies, among them one that [keeps typing in a moved paragraph](concurrency.md#keep-typing-in-a-moved-paragraph).
 
 ```ts
 const server = createServer(Board, {

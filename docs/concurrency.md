@@ -29,9 +29,10 @@ The design follows the paper [Text Editing with Character IDs: Collaboration Mad
 | One bolds a word, another types inside it or right after it | Typed text joins the mark inside it, and after it only if the mark [expands](collections.md#format-text) there | Choose each mark's `expand` |
 | One bolds, another unbolds, overlapping | The later wins where they overlap | Nothing to do |
 | One deletes a comment's text, another types inside it | The comment covers only what was typed; with nothing typed, it is empty | Show the thread's quote, as in [Comments](comments.md#limits) |
-| One moves a paragraph, another types in it | Text has no paragraph move: the moved copy has new IDs, so the typing stays at the old place, at the end of the paragraph before it, and comments on the paragraph become empty | Nothing yet: the paper leaves moving paragraphs and other blocks as an open problem |
+| One moves a paragraph, another types in it | The moved copy has new IDs, so the typing stays at the old place, at the end of the paragraph before it, and comments on the paragraph become empty | [Keep typing in a moved paragraph](#keep-typing-in-a-moved-paragraph): move with `moveBlocks()`, and the typing lands in the copy, in either order |
+| Both move the same paragraph | Without the policy, the paragraph appears twice | With [the policy](#keep-typing-in-a-moved-paragraph), the first move to arrive wins |
 
-Moving a paragraph means deleting it and inserting a copy. Delete the line break before the paragraph with it, not the one after: paragraph attributes such as a heading belong to the line break that starts the paragraph, so deleting the one after hands them to the next paragraph.
+Text has no paragraph move: [`moveBlocks()`](collections.md#move-paragraphs) deletes the paragraphs and inserts a copy, and marks each copied character with the one it copies, so a server policy can tell a move from a deletion.
 
 ## Conflict-aware edits
 
@@ -89,6 +90,44 @@ const server = createServer(Draft, {
 A run is lost when the character before it or after it, as its writer saw the text, was deleted by both this batch and a concurrent commit. The rest of the batch lands as it is: typing elsewhere, other deletions and formatting.
 
 The writer whose replacement lost sees its text go and the proposal appear; an app can show it next to the word, with a button that applies it.
+
+### Keep typing in a moved paragraph
+
+Move paragraphs with [`moveBlocks()`](collections.md#move-paragraphs), and follow the moves on the server:
+
+```ts
+const followMoves: Policy = ({ batch, concurrent }) => concurrent?.followMoves("body", batch.operations) ?? batch.operations;
+```
+
+`followMoves` returns the batch's operations with concurrent moves taken into account, in either order:
+
+- **The move arrived first.** What this batch typed, deleted, formatted or set in a paragraph that a concurrent commit moved applies to the copy. A paragraph moved twice is followed to its last copy.
+- **The typing arrived first.** When this batch moves paragraphs, what concurrent commits typed in them is typed again in the copy, after the copy of what its writer saw before it. Their deletions, paragraph attributes, marks and embed values carry over too. The text typed again marks what it copies, so the writer's later typing after it follows it as well.
+- **Two writers move the same paragraphs, or both move paragraphs to or from the top.** The first move to arrive wins, and the later one is taken back as a whole: what it moved stays, its copy goes, and the writer's later typing in its copy follows back. Every paragraph appears once.
+
+A copy goes between paragraphs: at the end of the paragraph its writer put it after, after anything typed there meanwhile.
+
+Chain it before the other policies, so they see where the moved text went:
+
+```ts
+const withMoves = createServer(Draft, {
+  resolve: (context) => {
+    const moved = { ...context, batch: { ...context.batch, operations: followMoves(context) } };
+    return proposeReplacements({ ...moved, batch: { ...moved.batch, operations: dropStranded(moved) } });
+  },
+});
+```
+
+`textInsideDeletions` and `lostReplacements` take a move for a move: what a move deleted and copied is not deleted text, and its copy is not typed text.
+
+The server needs to keep what each commit copies, so it records it with each commit in memory, in [log entries and checkpoints](reference.md#server-checkpoints), and leaves it out of the commits it sends: clients before 0.17 never see it. Upgrade servers first: a server before 0.17 rejects a batch from `moveBlocks()`, and a checkpoint or log that holds copies.
+
+What it does not cover:
+
+- A writer that moves paragraphs while its earlier batches are still pending moves them as its copy shows them. When its copy differs from the server's, for example because the server took back its earlier move, the move can split or join paragraphs, or leave typing at the old place. The move loses as a whole when the paragraphs it takes hold other text its writer saw. Every writer still converges.
+- Comments and cursors on a moved paragraph still become empty.
+- Only whole paragraphs move: `moveBlocks()` has no form for an arbitrary range.
+- The ProseMirror, Tiptap and CodeMirror bindings do not call `moveBlocks()` on drag and drop yet.
 
 ### What they guarantee
 
