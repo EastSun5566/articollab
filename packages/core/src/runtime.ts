@@ -17,6 +17,7 @@ import {
   RuntimeText,
   TextState,
   type Text,
+  type TextCopy,
   type TextDeleteOperation,
   type TextInsertOperation,
   type TextBlockOperation,
@@ -293,20 +294,33 @@ export interface ServerCheckpoint<
    * for commits not in `history` are ignored. Absent when none is known, and before 0.16.
    */
   readonly historyBaseSeqs?: readonly (readonly [serverSeq: number, baseSeq: number])[];
+  /**
+   * `[serverSeq, copies]` for the history commits whose insertions copy other elements, in order:
+   * what `text.moveBlocks()` marked. Pairs for commits not in `history` are ignored. Absent when
+   * there are none, and before 0.17.
+   */
+  readonly historyCopies?: readonly (readonly [serverSeq: number, copies: readonly TextCopy[]])[];
 }
 
 /**
  * One change to a server, for a store that records them instead of saving whole checkpoints: a
  * writer session opened or closed, a new batch processed with its commit, or a server write.
+ * `copies`, when present, are what the commit's insertions copy, kept out of the commit.
  */
 export type ServerLogEntry<S extends SchemaShape = SchemaShape> =
   | { readonly type: "open"; readonly clientId: string }
   | { readonly type: "close"; readonly clientId: string }
-  | { readonly type: "write"; readonly clientId: string; readonly commit: ServerCommit<DocumentOperation<S>> | null }
+  | {
+    readonly type: "write";
+    readonly clientId: string;
+    readonly commit: ServerCommit<DocumentOperation<S>> | null;
+    readonly copies?: readonly TextCopy[];
+  }
   | {
     readonly type: "batch";
     readonly batch: ClientBatch<DocumentOperation<S>>;
     readonly commit: ServerCommit<DocumentOperation<S>>;
+    readonly copies?: readonly TextCopy[];
   };
 
 export interface ClientCheckpoint<S extends SchemaShape = SchemaShape> {
@@ -443,6 +457,7 @@ function restoreServerCheckpoint<S extends SchemaShape>(
   readonly lastClientNumber: number;
   readonly history: readonly ServerCommit<DocumentOperation<S>>[];
   readonly baseSeqs: Map<number, number>;
+  readonly copies: Map<number, readonly TextCopy[]>;
   readonly nextServerSeq: number;
 } {
   // Use the same structural and cross-entry validation at both restore boundaries.
@@ -450,12 +465,14 @@ function restoreServerCheckpoint<S extends SchemaShape>(
   // Only the history's own commits: a pair for a later sequence would outlive a new commit there.
   const kept = new Set(owned.history.map((commit) => commit.serverSeq));
   const baseSeqs = new Map((owned.historyBaseSeqs ?? []).filter(([serverSeq]) => kept.has(serverSeq)));
+  const copies = new Map((owned.historyCopies ?? []).filter(([serverSeq]) => kept.has(serverSeq)));
   return {
     states: initialStates(schema, owned.snapshot),
     clients: new Map(owned.clients.map((entry) => [entry.clientId, entry.replay])),
     lastClientNumber: owned.lastClientNumber,
     history: owned.history,
     baseSeqs,
+    copies,
     nextServerSeq: owned.snapshot.serverSeq + 1,
   };
 }
@@ -679,6 +696,27 @@ function freezeOperations<TOperation extends Operation>(
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Copying/freezing preserves the input operation discriminator, path and payload.
     operations.map((operation) => freezeOperation(operation) as TOperation)
   );
+}
+
+/** The operations without `copyOf`, and what each insertion that had it copies. */
+function withoutCopies<TOperation extends Operation>(
+  operations: readonly TOperation[]
+): { readonly operations: readonly TOperation[]; readonly copies: readonly TextCopy[] } {
+  if (!operations.some((operation) => "copyOf" in operation)) return { operations, copies: [] };
+  const copies: TextCopy[] = [];
+  const plain = operations.map((operation) => {
+    if ((operation.type !== "text/insert" && operation.type !== "text/embed") || !("copyOf" in operation)) return operation;
+    const { copyOf, ...rest } = operation;
+    copies.push(Object.freeze({ path: operation.path, id: operation.id, copyOf }));
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Dropping an optional field keeps the operation's type.
+    return Object.freeze(rest) as TOperation;
+  });
+  return { operations: Object.freeze(plain), copies: Object.freeze(copies) };
+}
+
+/** `copies` as a field to spread, when there are any. */
+function copiesField(copies: readonly TextCopy[]): { readonly copies?: readonly TextCopy[] } {
+  return copies.length === 0 ? {} : { copies };
 }
 
 type DocumentCollection<D> =
@@ -1570,6 +1608,8 @@ export class ServerDocument<S extends SchemaShape> {
   private historyStart = 0;
   /** The `baseSeq` of each retained commit's batch, by server sequence, where it is known. */
   private readonly baseSeqs: Map<number, number>;
+  /** What each retained commit's insertions copy, by server sequence, when any do. */
+  private readonly copies: Map<number, readonly TextCopy[]>;
   private readonly resolve: ServerResolver<S> | undefined;
   private readonly schema: DocumentSchema<S>;
   private readonly definition: Readonly<S>;
@@ -1617,6 +1657,7 @@ export class ServerDocument<S extends SchemaShape> {
       maxHistory === 0 ? [] : (restored?.history ?? []).slice(-maxHistory);
     const firstKept = this.history[0]?.serverSeq ?? Infinity;
     this.baseSeqs = new Map([...restored?.baseSeqs ?? []].filter(([serverSeq]) => serverSeq >= firstKept));
+    this.copies = new Map([...restored?.copies ?? []].filter(([serverSeq]) => serverSeq >= firstKept));
     this.nextServerSeq = restored?.nextServerSeq ?? 1;
     this.resolve = options.resolve;
     if (options.log !== undefined) this.applyLog(schema, options.log);
@@ -1652,7 +1693,7 @@ export class ServerDocument<S extends SchemaShape> {
         applyOperations(next, commit.operations);
         this.authoritativeStates = next;
         if (entry.type === "batch") this.clients.set(entry.batch.clientId, Object.freeze({ batch: entry.batch, commit }));
-        this.retain(commit, entry.type === "batch" ? entry.batch.baseSeq : commit.serverSeq - 1);
+        this.retain(commit, entry.type === "batch" ? entry.batch.baseSeq : commit.serverSeq - 1, entry.copies ?? []);
         this.nextServerSeq++;
       }
     }
@@ -1722,6 +1763,7 @@ export class ServerDocument<S extends SchemaShape> {
     this.receiving = true;
     let batch: ClientBatch<DocumentOperation<S>> | undefined;
     let commit: ServerCommit<DocumentOperation<S>> | undefined;
+    let copies: readonly TextCopy[] = [];
     try {
       const writer = serverClient(this.schema, clientId, this.authoritativeStates, this.nextServerSeq - 1, false,
         (change) => { batch = change; });
@@ -1735,12 +1777,12 @@ export class ServerDocument<S extends SchemaShape> {
         return result;
       });
       this.receiving = false;
-      if (batch !== undefined) commit = this.processNewBatch(batch, false, true).commit;
+      if (batch !== undefined) ({ receipt: { commit }, copies } = this.processNewBatch(batch, false, true));
       return Object.freeze({ value, commit });
     } finally {
       this.receiving = false;
       // Save the allocation and commit together, including allocations whose edit did not commit.
-      this.record(Object.freeze({ type: "write", clientId, commit: commit ?? null }));
+      this.record(Object.freeze({ type: "write", clientId, commit: commit ?? null, ...copiesField(copies) }));
     }
   }
 
@@ -1775,7 +1817,16 @@ export class ServerDocument<S extends SchemaShape> {
       ),
       history: Object.freeze(this.history.slice(this.historyStart)),
       ...this.historyBaseSeqs(),
+      ...this.historyCopies(),
     });
+  }
+
+  private historyCopies(): Pick<ServerCheckpoint<S>, "historyCopies"> {
+    const pairs = this.history.slice(this.historyStart).flatMap((commit) => {
+      const copies = this.copies.get(commit.serverSeq);
+      return copies === undefined ? [] : [Object.freeze([commit.serverSeq, copies] as const)];
+    });
+    return pairs.length === 0 ? {} : { historyCopies: Object.freeze(pairs) };
   }
 
   private historyBaseSeqs(): Pick<ServerCheckpoint<S>, "historyBaseSeqs"> {
@@ -1810,7 +1861,10 @@ export class ServerDocument<S extends SchemaShape> {
     for (let index = this.historyStart + start - first.serverSeq + 1; index < this.history.length; index++) {
       const commit = this.history[index]!;
       if (commit.serverSeq > watermark) break;
-      commits.push({ commit, baseSeq: this.baseSeqs.get(commit.serverSeq) ?? commit.serverSeq - 1 });
+      const copies = this.copies.get(commit.serverSeq);
+      commits.push({
+        commit, baseSeq: this.baseSeqs.get(commit.serverSeq) ?? commit.serverSeq - 1, ...copiesField(copies ?? []),
+      });
     }
     return { from: start, commits };
   }
@@ -1832,12 +1886,17 @@ export class ServerDocument<S extends SchemaShape> {
   }
 
   /** Appends to retained history in amortized O(1); runs only after the commit is fully applied. */
-  private retain(commit: ServerCommit<DocumentOperation<S>>, baseSeq: number | undefined): void {
+  private retain(
+    commit: ServerCommit<DocumentOperation<S>>, baseSeq: number | undefined, copies: readonly TextCopy[]
+  ): void {
     if (this.maxHistory === 0) return;
     this.history.push(commit);
     if (baseSeq !== undefined) this.baseSeqs.set(commit.serverSeq, baseSeq);
+    if (copies.length > 0) this.copies.set(commit.serverSeq, copies);
     if (this.history.length - this.historyStart > this.maxHistory) {
-      this.baseSeqs.delete(this.history[this.historyStart]!.serverSeq);
+      const evicted = this.history[this.historyStart]!.serverSeq;
+      this.baseSeqs.delete(evicted);
+      this.copies.delete(evicted);
       this.historyStart++;
     }
     // Compact once the evicted prefix is at least as long as the retained window.
@@ -1865,10 +1924,10 @@ export class ServerDocument<S extends SchemaShape> {
     batch: ClientBatch<DocumentOperation<S>>,
     reject: boolean
   ): ServerReceipt<DocumentOperation<S>> {
-    const receipt = this.processNewBatch(batch, reject, false);
+    const { receipt, copies } = this.processNewBatch(batch, reject, false);
     if (!receipt.replayed) {
       const replay = this.clients.get(receipt.commit.source.clientId)!;
-      this.record(Object.freeze({ type: "batch", batch: replay.batch, commit: receipt.commit }));
+      this.record(Object.freeze({ type: "batch", batch: replay.batch, commit: receipt.commit, ...copiesField(copies) }));
     }
     return receipt;
   }
@@ -1877,7 +1936,7 @@ export class ServerDocument<S extends SchemaShape> {
     batch: ClientBatch<DocumentOperation<S>>,
     reject: boolean,
     trusted: boolean
-  ): ServerReceipt<DocumentOperation<S>> {
+  ): { readonly receipt: ServerReceipt<DocumentOperation<S>>; readonly copies: readonly TextCopy[] } {
     if (this.receiving) {
       throw new Error(`Cannot call server.${reject ? "reject" : "receive"}() reentrantly`);
     }
@@ -1893,7 +1952,7 @@ export class ServerDocument<S extends SchemaShape> {
             `Retry batch differs from the saved batch for ${batch.clientId} sequence ${batch.seq}`
           );
         }
-        return Object.freeze({ commit: previous.commit, replayed: true });
+        return { receipt: Object.freeze({ commit: previous.commit, replayed: true }), copies: [] };
       }
       if (batch.seq !== expectedClientSeq) {
         throw new Error(
@@ -1957,7 +2016,8 @@ export class ServerDocument<S extends SchemaShape> {
         throw new Error("Server resolver must return an array of operations");
       }
 
-      let operations = freezeOperations<DocumentOperation<S>>(resolvedOperations);
+      // Commits keep their format for writers before 0.17: what insertions copy is kept beside them.
+      let { operations, copies } = withoutCopies(freezeOperations<DocumentOperation<S>>(resolvedOperations));
       checkOperationPayloads(this.definition, operations);
       let nextAuthoritativeStates = new Map(this.authoritativeStates);
       // A Map update applies to the value the server has. If it no longer applies, or leaves a value
@@ -1965,6 +2025,7 @@ export class ServerDocument<S extends SchemaShape> {
       if (!applyOperations(nextAuthoritativeStates, operations) ||
         !updatedValuesValid(this.definition, nextAuthoritativeStates, operations)) {
         operations = Object.freeze([]);
+        copies = [];
         nextAuthoritativeStates = new Map(this.authoritativeStates);
       }
 
@@ -1975,9 +2036,9 @@ export class ServerDocument<S extends SchemaShape> {
       });
       this.authoritativeStates = nextAuthoritativeStates;
       if (!trusted) this.clients.set(ownedBatch.clientId, Object.freeze({ batch: ownedBatch, commit }));
-      this.retain(commit, ownedBatch.baseSeq);
+      this.retain(commit, ownedBatch.baseSeq, copies);
       this.nextServerSeq++;
-      return Object.freeze({ commit, replayed: false });
+      return { receipt: Object.freeze({ commit, replayed: false }), copies };
     } finally {
       this.receiving = false;
     }

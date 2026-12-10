@@ -4,7 +4,7 @@ import type { SchemaShape, TextSchema } from "./schema.ts";
 import type { CollectionState } from "./state.ts";
 import type { DocumentOperation, ServerCommit } from "./runtime.ts";
 import { applyOperations } from "./state.ts";
-import { TextState, type TextIdRange } from "./text.ts";
+import { TextState, type TextCopy, type TextIdRange } from "./text.ts";
 
 type TextPath<S extends SchemaShape> = { [K in keyof S]: S[K] extends TextSchema ? K : never }[keyof S] & string;
 
@@ -51,6 +51,8 @@ export interface ConcurrentChanges<S extends SchemaShape> {
 export interface RetainedCommit {
   readonly commit: ServerCommit;
   readonly baseSeq: number;
+  /** What the commit's insertions copy, when any do. */
+  readonly copies?: readonly TextCopy[];
 }
 
 /** What the server tells `concurrentChanges` about a batch and its history. */

@@ -93,6 +93,17 @@ export interface TextCopyRange {
   readonly count: number;
 }
 
+/**
+ * What one committed insertion copies, as the server keeps it: its commit carries the insertion
+ * without `copyOf`, so writers before 0.17 can read it.
+ */
+export interface TextCopy {
+  readonly path: string;
+  /** The insertion's first element. */
+  readonly id: Readonly<ElementId>;
+  readonly copyOf: readonly TextCopyRange[];
+}
+
 export interface TextInsertOperation<Path extends string = string> {
   readonly type: "text/insert";
   readonly path: Path;

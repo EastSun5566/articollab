@@ -23,6 +23,8 @@ import { CounterMapState, type CounterMapSnapshotData } from "./counter.ts";
 import {
   TextState,
   type EmbedJson,
+  type TextCopy,
+  type TextCopyRange,
   type TextIdRange,
   type TextSnapshotData,
 } from "./text.ts";
@@ -237,6 +239,39 @@ function decodeTextRange(
   return Object.freeze({ start, count });
 }
 
+/** The elements an insertion of `length` elements copies: ranges in order, apart, within it. */
+function decodeTextCopyOf(
+  input: unknown,
+  path: readonly PathSegment[],
+  length: number
+): readonly TextCopyRange[] {
+  const inputs = decodeDenseArray(input, path, "Text copyOf");
+  if (inputs.length === 0) fail(path, "Text copyOf must not be empty");
+  let end = 0;
+  return Object.freeze(inputs.map((inputRange, index) => {
+    const rangePath = [...path, index];
+    const record = decodeRecord(inputRange, rangePath, "Text copy range");
+    requireExactFields(record, rangePath, ["offset", "start", "count"]);
+    const offset = decodeSafeInteger(record.offset, [...rangePath, "offset"], "Text copy offset", 0);
+    if (offset < end) fail([...rangePath, "offset"], "Text copy offsets must increase without overlapping");
+    const start = decodeElementId(record.start, [...rangePath, "start"]);
+    const count = decodeSafeInteger(record.count, [...rangePath, "count"], "Text copy count", 1);
+    if (count > length - offset) fail([...rangePath, "count"], "Text copy range must lie within the insertion");
+    assertSafeRangeEnd(start.counter, count, [...rangePath, "count"]);
+    end = offset + count;
+    return Object.freeze({ offset, start, count });
+  }));
+}
+
+/** `copyOf` as a field to spread, when present. */
+function decodeOptionalTextCopyOf(
+  record: WireRecord,
+  path: readonly PathSegment[],
+  length: number
+): { readonly copyOf?: readonly TextCopyRange[] } {
+  return record.copyOf === undefined ? {} : { copyOf: decodeTextCopyOf(record.copyOf, [...path, "copyOf"], length) };
+}
+
 function descriptorForPath<S extends SchemaShape>(
   schema: DocumentSchema<S>,
   pathValue: unknown,
@@ -374,13 +409,7 @@ function decodeOperation<S extends SchemaShape>(
       }) as DocumentOperation<S>; // oxlint-disable-line typescript/no-unsafe-type-assertion -- Path and collection kind were checked above; business payload T remains the caller’s responsibility.
     }
     case "text/insert": {
-      requireExactFields(record, path, [
-        "type",
-        "path",
-        "before",
-        "id",
-        "value",
-      ]);
+      requireFields(record, path, ["type", "path", "before", "id", "value"], ["copyOf"]);
       requireKind(descriptor.kind, "text", [...path, "path"]);
       const id = decodeElementId(record.id, [...path, "id"]);
       const value = decodeString(
@@ -389,18 +418,16 @@ function decodeOperation<S extends SchemaShape>(
         "Text insert value",
         true
       );
-      assertSafeRangeEnd(
-        id.counter,
-        // oxlint-disable-next-line typescript/no-misused-spread -- Text deliberately uses Unicode code points, not grapheme clusters.
-        [...value].length,
-        [...path, "id", "counter"]
-      );
+      // oxlint-disable-next-line typescript/no-misused-spread -- Text deliberately uses Unicode code points, not grapheme clusters.
+      const length = [...value].length;
+      assertSafeRangeEnd(id.counter, length, [...path, "id", "counter"]);
       return Object.freeze({
         type,
         path: descriptor.path,
         before: decodeOptionalElementId(record.before, [...path, "before"]),
         id,
         value,
+        ...decodeOptionalTextCopyOf(record, path, length),
       }) as DocumentOperation<S>; // oxlint-disable-line typescript/no-unsafe-type-assertion -- Path and collection kind were checked above; business payload T remains the caller’s responsibility.
     }
     case "text/delete": {
@@ -446,7 +473,7 @@ function decodeOperation<S extends SchemaShape>(
       }) as DocumentOperation<S>; // oxlint-disable-line typescript/no-unsafe-type-assertion -- Path, collection kind and block key were checked above.
     }
     case "text/embed": {
-      requireExactFields(record, path, ["type", "path", "before", "id", "key", "value"]);
+      requireFields(record, path, ["type", "path", "before", "id", "key", "value"], ["copyOf"]);
       requireKind(descriptor.kind, "text", [...path, "path"]);
       return Object.freeze({
         type,
@@ -455,6 +482,7 @@ function decodeOperation<S extends SchemaShape>(
         id: decodeElementId(record.id, [...path, "id"]),
         key: decodeEmbedKey(record.key, descriptor.descriptor, [...path, "key"]),
         value: decodeEmbedValue(record.value, [...path, "value"]),
+        ...decodeOptionalTextCopyOf(record, path, 1),
       }) as DocumentOperation<S>; // oxlint-disable-line typescript/no-unsafe-type-assertion -- Path, collection kind and embed key were checked above.
     }
     case "text/set": {
@@ -1095,6 +1123,53 @@ export function decodeClientCheckpoint<S extends SchemaShape>(
   });
 }
 
+/**
+ * What a commit's insertions copy: each names one insertion, at most once. With the commit, each
+ * must name one of its Text insertions and fit its length.
+ */
+function decodeTextCopies<S extends SchemaShape>(
+  schema: DocumentSchema<S>,
+  input: unknown,
+  path: readonly PathSegment[],
+  commit: ServerCommit<DocumentOperation<S>> | null | undefined
+): readonly TextCopy[] {
+  const inputs = decodeDenseArray(input, path, "Text copies");
+  if (inputs.length === 0) fail(path, "Text copies must not be empty");
+  if (commit === null) fail(path, "Text copies need a commit");
+  const named = new Set<string>();
+  return Object.freeze(inputs.map((inputCopy, index) => {
+    const copyPath = [...path, index];
+    const record = decodeRecord(inputCopy, copyPath, "Text copy");
+    requireExactFields(record, copyPath, ["path", "id", "copyOf"]);
+    const descriptor = descriptorForPath(schema, record.path, [...copyPath, "path"]);
+    requireKind(descriptor.kind, "text", [...copyPath, "path"]);
+    const id = decodeElementId(record.id, [...copyPath, "id"]);
+    const key = JSON.stringify([descriptor.path, id.bunchId, id.counter]);
+    if (named.has(key)) fail([...copyPath, "id"], "Text copies must name each insertion once");
+    named.add(key);
+    let length = Number.MAX_SAFE_INTEGER;
+    if (commit !== undefined) {
+      const insertion = commit.operations.find((operation) =>
+        (operation.type === "text/insert" || operation.type === "text/embed") && operation.path === descriptor.path &&
+        operation.id.bunchId === id.bunchId && operation.id.counter === id.counter);
+      if (insertion === undefined) fail([...copyPath, "id"], "must name an insertion of its commit");
+      // oxlint-disable-next-line typescript/no-misused-spread -- Text deliberately uses Unicode code points, not grapheme clusters.
+      length = insertion.type === "text/insert" ? [...insertion.value].length : 1;
+    }
+    const copyOf = decodeTextCopyOf(record.copyOf, [...copyPath, "copyOf"], length);
+    return Object.freeze({ path: descriptor.path, id, copyOf });
+  }));
+}
+
+/** `copies` as a field to spread, when present. */
+function decodeOptionalTextCopies<S extends SchemaShape>(
+  schema: DocumentSchema<S>,
+  record: WireRecord,
+  commit: ServerCommit<DocumentOperation<S>> | null
+): { readonly copies?: readonly TextCopy[] } {
+  return record.copies === undefined ? {} : { copies: decodeTextCopies(schema, record.copies, ["copies"], commit) };
+}
+
 /** Decodes one parsed server log entry, as a server store saved it. */
 export function decodeServerLogEntry<S extends SchemaShape>(
   schema: DocumentSchema<S>,
@@ -1103,7 +1178,8 @@ export function decodeServerLogEntry<S extends SchemaShape>(
   const record = decodeRecord(input, [], "Server log entry");
   const { type } = record;
   if (type === "open" || type === "close" || type === "write") {
-    requireExactFields(record, [], type === "write" ? ["type", "clientId", "commit"] : ["type", "clientId"]);
+    if (type === "write") requireFields(record, [], ["type", "clientId", "commit"], ["copies"]);
+    else requireExactFields(record, [], ["type", "clientId"]);
     const clientId = decodeString(record.clientId, ["clientId"], "Client ID", true);
     if (clientNumber(clientId) === undefined) fail(["clientId"], "client ID must be an issued ID");
     if (type === "write") {
@@ -1111,18 +1187,18 @@ export function decodeServerLogEntry<S extends SchemaShape>(
       if (commit !== null && (commit.source.clientId !== clientId || commit.source.seq !== 1)) {
         fail(["commit", "source"], "source must match the writer ID and have sequence 1");
       }
-      return Object.freeze({ type, clientId, commit });
+      return Object.freeze({ type, clientId, commit, ...decodeOptionalTextCopies(schema, record, commit) });
     }
     return Object.freeze({ type, clientId });
   }
   if (type !== "batch") fail(["type"], 'type must be "open", "close", "batch" or "write"');
-  requireExactFields(record, [], ["type", "batch", "commit"]);
+  requireFields(record, [], ["type", "batch", "commit"], ["copies"]);
   const batch = decodeClientBatchAt(schema, record.batch, ["batch"]);
   const commit = decodeServerCommitAt(schema, record.commit, ["commit"]);
   if (commit.source.clientId !== batch.clientId || commit.source.seq !== batch.seq) {
     fail(["commit", "source"], "source must match the batch");
   }
-  return Object.freeze({ type, batch, commit });
+  return Object.freeze({ type, batch, commit, ...decodeOptionalTextCopies(schema, record, commit) });
 }
 
 /** Decodes parsed state used to restore an authoritative server. */
@@ -1131,7 +1207,7 @@ export function decodeServerCheckpoint<S extends SchemaShape>(
   input: unknown
 ): ServerCheckpoint<S> {
   const record = decodeRecord(input, [], "Server checkpoint");
-  requireFields(record, [], ["snapshot", "lastClientNumber", "clients", "history"], ["historyBaseSeqs"]);
+  requireFields(record, [], ["snapshot", "lastClientNumber", "clients", "history"], ["historyBaseSeqs", "historyCopies"]);
   const snapshot = decodeSnapshotAt(schema, record.snapshot, ["snapshot"]);
   const lastClientNumber = decodeSafeInteger(
     record.lastClientNumber, ["lastClientNumber"], "Client allocation counter", 0
@@ -1227,7 +1303,15 @@ export function decodeServerCheckpoint<S extends SchemaShape>(
       }
     }
   }
-  if (record.historyBaseSeqs === undefined) return Object.freeze({ snapshot, lastClientNumber, clients, history });
+  return Object.freeze({
+    snapshot, lastClientNumber, clients, history,
+    ...decodeHistoryBaseSeqs(record),
+    ...decodeHistoryCopies(schema, record, history),
+  });
+}
+
+function decodeHistoryBaseSeqs(record: WireRecord): Pick<ServerCheckpoint, "historyBaseSeqs"> {
+  if (record.historyBaseSeqs === undefined) return {};
   let previous = 0;
   const historyBaseSeqs = Object.freeze(decodeDenseArray(record.historyBaseSeqs, ["historyBaseSeqs"], "History base sequences").map((entry, index) => {
     const path = ["historyBaseSeqs", index];
@@ -1240,5 +1324,27 @@ export function decodeServerCheckpoint<S extends SchemaShape>(
     previous = serverSeq;
     return Object.freeze([serverSeq, baseSeq] as const);
   }));
-  return Object.freeze({ snapshot, lastClientNumber, clients, history, historyBaseSeqs });
+  return { historyBaseSeqs };
+}
+
+/** `[serverSeq, copies]` in increasing order; copies of a commit in `history` must fit it. */
+function decodeHistoryCopies<S extends SchemaShape>(
+  schema: DocumentSchema<S>,
+  record: WireRecord,
+  history: readonly ServerCommit<DocumentOperation<S>>[]
+): Pick<ServerCheckpoint<S>, "historyCopies"> {
+  if (record.historyCopies === undefined) return {};
+  const firstSeq = history[0]?.serverSeq ?? 0;
+  let previous = 0;
+  const historyCopies = Object.freeze(decodeDenseArray(record.historyCopies, ["historyCopies"], "History copies").map((entry, index) => {
+    const path = ["historyCopies", index];
+    const pair = decodeDenseArray(entry, path, "History copy");
+    if (pair.length !== 2) fail(path, "must be [serverSeq, copies]");
+    const serverSeq = decodeSafeInteger(pair[0], [...path, 0], "Server sequence", 1);
+    if (serverSeq <= previous) fail([...path, 0], "must follow the previous pair's");
+    previous = serverSeq;
+    const copies = decodeTextCopies(schema, pair[1], [...path, 1], history[serverSeq - firstSeq]);
+    return Object.freeze([serverSeq, copies] as const);
+  }));
+  return { historyCopies };
 }
