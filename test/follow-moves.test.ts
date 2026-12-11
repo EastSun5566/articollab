@@ -415,6 +415,27 @@ describe("concurrent.followMoves()", () => {
       assert.deepEqual(settled(view), { text: "Three\nOne\nTwo", headings: [null, null, 2] });
     });
 
+    it("and leaves the text typed in its copy since where the undo put it", () => {
+      const { a, b, send, deliver, settled } = writers(Rich, follow, setup);
+      b.doc.state.body.moveBlocks(2, 1, 0);
+      send(b);
+      moveTwoUp(a.doc);
+      send(a);
+      a.doc.state.body.moveBlocks(0, 1, 3);
+      assert.equal(a.history.undo(), true);
+      deliver(a);
+      a.history.ignore(() => { a.doc.state.body.insert(9, "Y"); });
+      assert.equal(a.doc.state.body.toString(), "Three\nTwoY\nOne\nTwo");
+      assert.equal(a.history.undo(), true);
+      assert.equal(a.doc.state.body.toString(), "Three\nOne\nTwoY");
+      assert.equal(a.history.redo(), false);
+      assert.equal(a.doc.state.body.toString(), "Three\nOne\nTwoY");
+      // Typed in a copy the server never had, the text stays at its old place there
+      // (docs/concurrency.md), but appears once, and every writer converges.
+      const body = settled((doc) => doc.state.body.toString());
+      assert.deepEqual([body.replace("Y", ""), body.split("Y").length - 1], ["Three\nOne\nTwo", 1]);
+    });
+
     it("chained with the other policies", () => {
       const chained: ServerResolver<typeof Draft.definition> = (context) => resolveConcurrent({ ...context, batch: {
         ...context.batch, operations: context.concurrent?.followMoves("body", context.batch.operations) ?? context.batch.operations,
