@@ -1463,8 +1463,10 @@ export class RuntimeText implements Text<MarkShape, BlockShape, EmbedShape> {
     checkPayload(config.payload, value, [this.path, key]);
   }
 
-  private writeEmbed(before: Readonly<ElementId> | null, id: Readonly<ElementId>, key: string, value: EmbedJson): void {
-    const operation = freezeTextOperation({ type: "text/embed", path: this.path, before, id, key, value });
+  private writeEmbed(
+    before: Readonly<ElementId> | null, id: Readonly<ElementId>, key: string, value: EmbedJson, copyOf?: readonly TextCopyRange[]
+  ): void {
+    const operation = freezeTextOperation({ type: "text/embed", path: this.path, before, id, key, value, ...(copyOf === undefined ? {} : { copyOf }) });
     this.current = this.current.embed(operation);
     this.mutate(operation);
   }
@@ -1700,21 +1702,26 @@ export class RuntimeText implements Text<MarkShape, BlockShape, EmbedShape> {
   /** ID-targeted writes for the undo manager; each records one operation like the index-based API. */
   [historyWriter]() {
     return {
-      /** Inserts `value` right after the `before` element, which may be a tombstone; returns the first new ID. */
-      insertAfter: (before: Readonly<ElementId> | null, value: string): Readonly<ElementId> => {
+      /**
+       * Inserts `value` right after the `before` element, which may be a tombstone, marking what it
+       * copies when it moves text; returns the first new ID.
+       */
+      insertAfter: (before: Readonly<ElementId> | null, value: string, copyOf?: readonly TextCopyRange[]): Readonly<ElementId> => {
         this.beforeMutation();
         const operation = freezeTextOperation({ type: "text/insert", path: this.path, before,
           // oxlint-disable-next-line typescript/no-misused-spread -- Text deliberately uses Unicode code points, not grapheme clusters.
-          id: this.idGenerator.generateAfter(before, [...value].length), value });
+          id: this.idGenerator.generateAfter(before, [...value].length), value, ...(copyOf === undefined ? {} : { copyOf }) });
         this.current = this.current.insert(operation);
         this.mutate(operation);
         return operation.id;
       },
       /** Inserts an embed right after the `before` element, which may be a tombstone; returns its ID. */
-      insertEmbedAfter: (before: Readonly<ElementId> | null, key: string, value: EmbedJson): Readonly<ElementId> => {
+      insertEmbedAfter: (
+        before: Readonly<ElementId> | null, key: string, value: EmbedJson, copyOf?: readonly TextCopyRange[]
+      ): Readonly<ElementId> => {
         this.beforeMutation();
         const id = this.idGenerator.generateAfter(before, 1);
-        this.writeEmbed(before, id, key, value);
+        this.writeEmbed(before, id, key, value, copyOf);
         return id;
       },
       /** Sets the value of the embed `id`. */

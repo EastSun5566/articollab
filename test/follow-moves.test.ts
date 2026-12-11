@@ -3,7 +3,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { defineDocument, text, type ClientDocument, type ServerResolver } from "@articollab/core";
+import {
+  createClient, createServer, createUndoManager, defineDocument, text,
+  type ClientBatch, type ClientDocument, type DocumentOperation, type DocumentSchema, type SchemaShape, type ServerCommit,
+  type ServerResolver, type UndoManager,
+} from "@articollab/core";
 import { concurrent } from "./fixtures/concurrency.ts";
 import { Draft, resolveConcurrent } from "./fixtures/concurrent-policies.ts";
 
@@ -32,6 +36,45 @@ const typeAt = (value: string, index: number) => (doc: Doc) => {
 };
 const run = (a: (doc: Doc) => void, b: (doc: Doc) => void, arrival?: "grouped" | "interleaved") =>
   both(concurrent(Rich, { setup, view, resolve: follow, a, b, ...(arrival === undefined ? {} : { arrival }) }));
+
+/**
+ * Writers on one server that each send and receive only when told to, so a writer can act on a
+ * document that misses commits the server already made.
+ */
+function writers<S extends SchemaShape>(schema: DocumentSchema<S>, resolve: ServerResolver<S>, setupDoc: (doc: ClientDocument<S>) => void) {
+  type Batch = ClientBatch<DocumentOperation<S>>;
+  const server = createServer(schema, { resolve });
+  const all: { doc: ClientDocument<S>; history: UndoManager; outbox: Batch[]; inbox: ServerCommit<DocumentOperation<S>>[] }[] = [];
+  const open = () => {
+    const outbox: Batch[] = [], inbox: ServerCommit<DocumentOperation<S>>[] = [];
+    const doc = createClient(schema, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { outbox.push(batch); } });
+    const writer = { doc, history: createUndoManager(doc, { captureTimeout: 0 }), outbox, inbox };
+    all.push(writer);
+    return writer;
+  };
+  type Writer = ReturnType<typeof open>;
+  const send = (writer: Writer) => {
+    for (const batch of writer.outbox.splice(0)) {
+      const { commit } = server.receive(batch);
+      for (const other of all) other.inbox.push(commit);
+    }
+  };
+  const deliver = (writer: Writer) => { for (const commit of writer.inbox.splice(0)) writer.doc.receive(commit); };
+  const sync = () => { for (const writer of all) send(writer); for (const writer of all) deliver(writer); };
+  const seed = open();
+  setupDoc(seed.doc);
+  sync();
+  const [a, b] = [open(), open()];
+  /** What every writer and the server agree on, once all is sent and received. */
+  const settled = <V>(read: (doc: ClientDocument<S>) => V): V => {
+    sync();
+    const reader = createClient(schema, { clientId: "reader", snapshot: server.snapshot(), onBatch() { throw new Error("The reader does not edit"); } });
+    const value = read(reader);
+    for (const writer of all) assert.deepEqual(read(writer.doc), value, "every writer converges with the server");
+    return value;
+  };
+  return { a, b, send, deliver, sync, settled };
+}
 
 describe("concurrent.followMoves()", () => {
   describe("keeps text typed in a moved paragraph in it", () => {
@@ -79,6 +122,12 @@ describe("concurrent.followMoves()", () => {
     assert.deepEqual(run(moveTwoUp, typeAt("X", 3)), twice({ text: "Two\nOneX\nThree", headings: [2, null, null] }));
   });
 
+  it("moves several paragraphs from the top, with typing in them and after them", () => {
+    const topTwoDown = (doc: Doc) => { doc.state.body.moveBlocks(0, 2, 3); };
+    assert.deepEqual(run(topTwoDown, typeAt("X", 5)), twice({ text: "Three\nOne\nTXwo", headings: [null, null, 2] }));
+    assert.deepEqual(run(topTwoDown, typeAt("X", 8)), twice({ text: "XThree\nOne\nTwo", headings: [null, null, 2] }));
+  });
+
   it("keeps a deletion in the moved paragraph", () => {
     const deleteW = (doc: Doc) => { doc.state.body.delete(5, 1); };
     assert.deepEqual(run(moveTwoUp, deleteW), twice({ text: "To\nOne\nThree", headings: [2, null, null] }));
@@ -110,6 +159,18 @@ describe("concurrent.followMoves()", () => {
     const result = concurrent(Rich, { setup, view, resolve: follow, a: moveTwoUp, b: moveTwoDown });
     assert.deepEqual(result.ab.view, { text: "Two\nOne\nThree", headings: [2, null, null] });
     assert.deepEqual(result.ba.view, { text: "One\nThree\nTwo", headings: [null, null, 2] });
+  });
+
+  it("keeps the first paragraph's attributes a writer sets in the batch of a move that loses", () => {
+    const moveAndFormat = (doc: Doc) => {
+      doc.transact(() => {
+        doc.state.body.moveBlocks(1, 1, 3);
+        doc.state.body.formatBlocks(0, 1, "heading", 1);
+      });
+    };
+    const result = concurrent(Rich, { setup, view, resolve: follow, a: moveAndFormat, b: moveTwoUp });
+    assert.deepEqual(result.ab.view, { text: "One\nThree\nTwo", headings: [1, null, 2] });
+    assert.deepEqual(result.ba.view, { text: "Two\nOne\nThree", headings: [2, 1, null] });
   });
 
   it("keeps only the first of two moves to the top", () => {
@@ -148,5 +209,121 @@ describe("concurrent.followMoves()", () => {
     // Text typed inside a concurrent deletion of part of it is still dropped.
     assert.deepEqual(both(concurrent(Draft, { setup: draft, view: words, resolve: chained,
       a: (doc) => { doc.state.body.delete(4, 4); }, b: (doc) => { doc.state.body.insert(6, "X"); } })), twice("One\ntwo\nThree"));
+  });
+
+  it("tells the mover only what the server changed, not its own copies", () => {
+    const { a, b, send, settled } = writers(Rich, follow, setup);
+    const events: { dropped: readonly DocumentOperation<typeof Rich.definition>[]; added: readonly DocumentOperation<typeof Rich.definition>[] }[] = [];
+    a.doc.on("transform", (event) => { events.push(event); });
+    b.doc.state.body.insert(5, "X");
+    send(b);
+    moveTwoUp(a.doc);
+    send(a);
+    assert.equal(settled((doc) => doc.state.body.toString()), "TXwo\nOne\nThree");
+    assert.equal(events.length, 1);
+    assert.deepEqual(events[0]!.dropped, []);
+    // The server typed the concurrent X again in the copy: a deletion and an insertion, no more.
+    assert.deepEqual(events[0]!.added.map(({ type }) => type), ["text/delete", "text/insert"]);
+  });
+
+  describe("undoing a move moves the paragraphs back", () => {
+    it("with the text typed in them since", () => {
+      const { a, b, sync, settled } = writers(Rich, follow, setup);
+      moveTwoUp(a.doc);
+      sync();
+      b.doc.state.body.insert(3, "X");
+      sync();
+      assert.equal(a.history.undo(), true);
+      assert.deepEqual(settled(view), { text: "One\nTwoX\nThree", headings: [null, 2, null] });
+      assert.equal(a.history.redo(), true);
+      assert.deepEqual(settled(view), { text: "TwoX\nOne\nThree", headings: [2, null, null] });
+    });
+
+    it("after another writer moved paragraphs to or from the top around them", () => {
+      // The line break before the moved paragraph changes hands: another move swaps it with the
+      // text start, which takes it back in place of the text start.
+      for (const [other, expected] of [
+        [(doc: Doc) => { doc.state.body.moveBlocks(0, 1, 3); }, "Two\nThree\nOne"],
+        [(doc: Doc) => { doc.state.body.moveBlocks(2, 1, 0); }, "Two\nOne\nThree"],
+      ] as const) {
+        const { a, b, sync, settled } = writers(Rich, follow, setup);
+        a.doc.state.body.moveBlocks(2, 1, 1);
+        sync();
+        other(b.doc);
+        sync();
+        assert.equal(a.history.undo(), true);
+        const local = a.doc.state.body.toString();
+        assert.equal(settled((doc) => doc.state.body.toString()), local);
+        assert.equal(local, expected);
+      }
+    });
+
+    it("with the text the server typed again in its copy, undone before the writer saw it", () => {
+      const { a, b, send, settled } = writers(Rich, follow, setup);
+      moveTwoUp(a.doc);
+      b.doc.state.body.insert(7, "X");
+      send(b);
+      send(a);
+      assert.equal(a.history.undo(), true);
+      assert.deepEqual(settled(view), { text: "One\nTwoX\nThree", headings: [null, 2, null] });
+    });
+
+    for (const order of ["undo first", "typing first"] as const) {
+      it(`with text typed in them at the same time, ${order}`, () => {
+        const { a, b, send, sync, settled } = writers(Rich, follow, setup);
+        moveTwoUp(a.doc);
+        sync();
+        assert.equal(a.history.undo(), true);
+        b.doc.state.body.insert(3, "X");
+        if (order === "undo first") send(a); else send(b);
+        assert.deepEqual(settled(view), { text: "One\nTwoX\nThree", headings: [null, 2, null] });
+      });
+    }
+
+    for (const order of ["undo first", "typing first"] as const) {
+      it(`moved to and from the top, with text typed at the same time, ${order}`, () => {
+        for (const [move, at, expected] of [
+          [[1, 1, 0], 0, "One\nXTwo\nThree"], [[1, 1, 0], 4, "XOne\nTwo\nThree"], [[0, 1, 2], 4, "XOne\nTwo\nThree"],
+          [[0, 1, 2], 0, "One\nXTwo\nThree"],
+        ] as const) {
+          const { a, b, send, sync, settled } = writers(Rich, follow, setup);
+          const [index, count, to] = move;
+          a.doc.state.body.moveBlocks(index, count, to);
+          sync();
+          assert.equal(a.history.undo(), true);
+          b.doc.state.body.insert(at, "X");
+          if (order === "undo first") send(a); else send(b);
+          assert.deepEqual(settled(view), { text: expected, headings: [null, 2, null] }, JSON.stringify([move, at]));
+        }
+      });
+    }
+
+    it("and leaves alone a move that lost to a concurrent one", () => {
+      for (const seen of [false, true]) {
+        const { a, b, send, deliver, settled } = writers(Rich, follow, setup);
+        moveTwoUp(a.doc);
+        b.doc.state.body.moveBlocks(1, 1, 3);
+        send(a);
+        send(b);
+        if (seen) deliver(b);
+        b.history.undo();
+        assert.deepEqual(settled(view), { text: "Two\nOne\nThree", headings: [2, null, null] }, `seen: ${String(seen)}`);
+      }
+    });
+
+    it("chained with the other policies", () => {
+      const chained: ServerResolver<typeof Draft.definition> = (context) => resolveConcurrent({ ...context, batch: {
+        ...context.batch, operations: context.concurrent?.followMoves("body", context.batch.operations) ?? context.batch.operations,
+      } });
+      for (const order of ["undo first", "typing first"] as const) {
+        const { a, b, send, sync, settled } = writers(Draft, chained, (doc) => { doc.state.body.insert(0, "One\nTwo\nThree"); });
+        a.doc.state.body.moveBlocks(1, 1, 0);
+        sync();
+        assert.equal(a.history.undo(), true);
+        b.doc.state.body.insert(3, "X");
+        if (order === "undo first") send(a); else send(b);
+        assert.deepEqual(settled((doc) => [doc.state.body.toString(), doc.state.proposals.size]), ["One\nTwoX\nThree", 0], order);
+      }
+    });
   });
 });

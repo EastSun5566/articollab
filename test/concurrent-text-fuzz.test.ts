@@ -5,7 +5,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { createClient, createServer, type ClientBatch, type DocumentOperation, type ServerResolver } from "@articollab/core";
+import {
+  createClient, createServer, createUndoManager, type ClientBatch, type DocumentOperation, type ServerResolver,
+} from "@articollab/core";
 
 import { Draft, resolveConcurrent } from "./fixtures/concurrent-policies.ts";
 
@@ -133,8 +135,10 @@ function runMoves(seed: number, steps: number, mode: MoveMode) {
   const writers = ["ann", "bo", "cy"].map((name) => {
     const outbox: ClientBatch<DocumentOperation<Shape>>[] = [];
     const doc = createClient(Draft, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { outbox.push(batch); } });
+    // Undo and redo take back and make again only moves: typing and deleting are not recorded.
+    const history = createUndoManager(doc, { captureTimeout: 0 });
     return {
-      name, doc, outbox, online: true,
+      name, doc, outbox, history, online: true,
       receive() { for (const commit of server.commitsSince(doc.checkpoint().snapshot.serverSeq)!) doc.receive(commit); },
       send() {
         for (const batch of outbox.splice(0, 1 + pick(outbox.length))) { this.receive(); server.receive(batch); check(); }
@@ -142,7 +146,7 @@ function runMoves(seed: number, steps: number, mode: MoveMode) {
     };
   });
   const seed0 = writers[0]!;
-  seed0.doc.state.body.insert(0, Array.from(labels, (label) => `${label}${label.toLowerCase().repeat(2)}`).join("\n"));
+  seed0.history.ignore(() => { seed0.doc.state.body.insert(0, Array.from(labels, (label) => `${label}${label.toLowerCase().repeat(2)}`).join("\n")); });
   seed0.send();
   for (const writer of writers) writer.receive();
 
@@ -155,23 +159,35 @@ function runMoves(seed: number, steps: number, mode: MoveMode) {
     const label = text[block.index] ?? "";
     // After the label, inside the paragraph.
     const index = block.index + 1 + pick(block.length);
-    switch (pick(7)) {
+    // A mover, with its document current when the mode asks for it.
+    const mover = () => {
+      if (mode.movers === "one" && writer !== seed0) return false;
+      if (mode.current) {
+        if (!writer.online) return false;
+        while (writer.outbox.length > 0) writer.send();
+        writer.receive();
+      }
+      return true;
+    };
+    switch (pick(8)) {
       case 0: case 1: case 2: {
         const before = text[index - 1] ?? "";
-        if (/[A-E]/.test(label)) body.insert(index, (/[A-Ea-e]/.test(before) ? before : label).toLowerCase());
+        if (/[A-E]/.test(label)) writer.history.ignore(() => { body.insert(index, (/[A-Ea-e]/.test(before) ? before : label).toLowerCase()); });
         break;
       }
-      case 3: if (/[a-e]/.test(text[index] ?? "")) body.delete(index, 1); break;
+      case 3: if (/[a-e]/.test(text[index] ?? "")) writer.history.ignore(() => { body.delete(index, 1); }); break;
       case 4: case 5: {
-        if (mode.movers === "one" && writer !== seed0) break;
-        if (mode.current) {
-          if (!writer.online) break;
-          while (writer.outbox.length > 0) writer.send();
-          writer.receive();
-        }
+        if (!mover()) break;
         const current = body.blocks();
         const from = pick(current.length), moved = 1 + pick(Math.min(2, current.length - from));
         body.moveBlocks(from, moved, pick(current.length + 1));
+        break;
+      }
+      case 6: {
+        // Undo knows only its own writer's moves: after several writers moved the same paragraphs,
+        // it can join or split them (docs/concurrency.md), so it is not checked for that here.
+        if ((mode.movers === "every" && mode.current) || !mover()) break;
+        if (pick(3) === 0) writer.history.redo(); else writer.history.undo();
         break;
       }
       default: writer.online = !writer.online; break;

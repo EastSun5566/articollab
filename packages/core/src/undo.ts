@@ -7,7 +7,7 @@ import { RuntimeCounter, RuntimeCounterMap, type CounterMapState } from "./count
 import { attachHistory, isTransacting, type ClientDocument, type LocalStep, type Value } from "./runtime.ts";
 import type { JsonValue, SchemaShape } from "./schema.ts";
 import type { CollectionState } from "./state.ts";
-import { RuntimeText, type EmbedJson, type TextIdRange, type TextState } from "./text.ts";
+import { RuntimeText, type EmbedJson, type TextCopyRange, type TextIdRange, type TextState } from "./text.ts";
 import type { Cursor } from "./cursor.ts";
 import type { TextAttributes } from "./marks.ts";
 
@@ -68,6 +68,8 @@ interface PathStep {
   readonly blocks: { readonly id: Readonly<ElementId> | null; readonly key: string }[];
   /** Text embeds whose value the step set. */
   readonly embeds: Readonly<ElementId>[];
+  /** Text elements the step inserted as copies of others, as `moveBlocks()` marks them: `null` for the text start. */
+  readonly copies: { readonly copy: Readonly<ElementId>; readonly source: Readonly<ElementId> | null }[];
   /** Counter paths: the net amount each key changed, summed over the step's batches ("" for a Counter). */
   readonly deltas: Map<string, number>;
 }
@@ -236,7 +238,7 @@ export function createUndoManager<S extends SchemaShape>(
       let entry = entries.get(operation.path);
       if (entry === undefined) {
         entry = { before: step.before.get(operation.path)!, after: step.after.get(operation.path)!,
-          keys: new Set(), fields: new Map(), ids: [], ranges: [], marks: [], blocks: [], embeds: [], deltas: new Map() };
+          keys: new Set(), fields: new Map(), ids: [], ranges: [], marks: [], blocks: [], embeds: [], copies: [], deltas: new Map() };
         entries.set(operation.path, entry);
       }
       switch (operation.type) {
@@ -258,6 +260,14 @@ export function createUndoManager<S extends SchemaShape>(
         case "counter/add": entry.keys.add(""); break;
         case "counterMap/add": case "counterMap/delete": entry.keys.add(operation.key); break;
         case "value/set": break;
+      }
+      if ((operation.type === "text/insert" || operation.type === "text/embed") && operation.copyOf !== undefined) {
+        for (const range of operation.copyOf) {
+          for (let offset = 0; offset < range.count; offset++) {
+            entry.copies.push({ copy: { bunchId: operation.id.bunchId, counter: operation.id.counter + range.offset + offset },
+              source: range.start === null ? null : { bunchId: range.start.bunchId, counter: range.start.counter + offset } });
+          }
+        }
       }
     }
     // A batch's net effect on a counter is its after state less its before state: additions commute.
@@ -291,6 +301,7 @@ export function createUndoManager<S extends SchemaShape>(
       existing.marks.push(...entry.marks);
       existing.blocks.push(...entry.blocks);
       existing.embeds.push(...entry.embeds);
+      existing.copies.push(...entry.copies);
       for (const [key, delta] of entry.deltas) existing.deltas.set(key, (existing.deltas.get(key) ?? 0) + delta);
     }
   }
@@ -399,10 +410,74 @@ export function createUndoManager<S extends SchemaShape>(
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Text paths keep TextState snapshots.
     const before = entry.before as TextState, after = entry.after as TextState;
     const now = text.state, writer = text[historyWriter]();
+    // A step that moved text is taken back as a move: what it moved comes back as a copy of where
+    // the text is now, as it reads now, with the text typed in it since.
+    const copies = new Map<string, Readonly<ElementId> | null>(), copiedTo = new Map<string, Readonly<ElementId>>();
+    const sources = new Set<string>();
+    let starts = 0, stepStarts = 0, startCopy: Readonly<ElementId> | undefined;
+    for (const { copy, source } of entry.copies) {
+      if (source !== null) sources.add(idKey(source)); else stepStarts++;
+      const target = current(path, copy);
+      if (!now.has(target)) continue;
+      copies.set(idKey(target), source);
+      if (source === null) { starts++; startCopy = target; } else copiedTo.set(idKey(source), target);
+    }
+    // Moved to or from the top, the line break the move deleted without copying it took the text
+    // start's place: it comes back in place of the new line break.
+    const uncopied = new Map<string, Readonly<ElementId>>();
+    if (stepStarts === 1) {
+      for (const id of idsIn(entry.ranges)) {
+        if (before.has(id) && !after.has(id) && !sources.has(idKey(id))) uncopied.set(idKey(id), id);
+      }
+    }
+    const [stepTakerId] = uncopied.values();
+    const stepTaker = stepStarts === 1 && uncopied.size === 1 ? idKey(stepTakerId!) : undefined;
+    // With the new line break deleted since, the line break it replaced stays deleted too.
+    const taker = starts === 1 ? stepTaker : undefined;
+    // Moved to the top, the new line break starts the old first paragraph, which did not move: the
+    // line break it replaced started the moved text.
+    let toTop = false;
+    if (stepTaker !== undefined) {
+      for (let index = before.knownIndexOf(stepTakerId!) + 1; index < before.knownLength; index++) {
+        const id = before.knownIdAt(index);
+        if (!before.has(id)) continue;
+        toTop = sources.has(idKey(id));
+        break;
+      }
+    }
+    // A line break the step deleted that does not come back as a copy, before a paragraph whose
+    // copy goes back: a move since swapped its copy with the text start. With that copy first now,
+    // the line break comes back in place of the text start; otherwise in place of the line break
+    // that starts the copy's paragraph now, which goes with it.
+    let swappedAway: string | undefined;
+    const adopted = new Map<string, Readonly<ElementId>>();
+    if (copiedTo.size > 0) {
+      for (const id of idsIn(entry.ranges)) {
+        if (!before.has(id) || after.has(id) || before.valueFor(id) !== "\n" || copiedTo.has(idKey(id)) || adopted.has(idKey(id))) continue;
+        let next: Readonly<ElementId> | undefined;
+        for (let index = before.knownIndexOf(id) + 1; index < before.knownLength && next === undefined; index++) {
+          if (before.has(before.knownIdAt(index))) next = before.knownIdAt(index);
+        }
+        const copy = next === undefined ? undefined : copiedTo.get(idKey(next));
+        if (copy === undefined) continue;
+        let left: Readonly<ElementId> | undefined;
+        for (let index = now.knownIndexOf(copy) - 1; index >= 0 && left === undefined; index--) {
+          if (now.has(now.knownIdAt(index))) left = now.knownIdAt(index);
+        }
+        if (left === undefined) {
+          if (taker === undefined && swappedAway === undefined) swappedAway = idKey(id);
+        } else if (idKey(id) !== taker && now.valueFor(left) === "\n" && !copies.has(idKey(left)) &&
+          ![...adopted.values()].some((other) => equalsId(other, left))) {
+          adopted.set(idKey(id), left);
+        }
+      }
+    }
     const inserted: Readonly<ElementId>[] = [];
     const deleted: {
       index: number; target: Readonly<ElementId>; value: string; attributes: TextAttributes; block: TextAttributes;
       embed: { readonly key: string; readonly value: EmbedJson } | undefined;
+      /** What the element comes back as a copy of: its copy, `null` for the text start, or nothing. */
+      copyOf: Readonly<ElementId> | null | undefined;
     }[] = [];
     const seen = new Set<string>();
     for (const id of idsIn(entry.ranges)) {
@@ -411,55 +486,198 @@ export function createUndoManager<S extends SchemaShape>(
       const target = current(path, id), was = before.has(id), is = after.has(id);
       if (!was && is && now.has(target)) inserted.push(target);
       else if (was && !is && !now.has(target) && now.knows(target)) {
-        deleted.push({ index: now.knownIndexOf(target), target, value: before.valueFor(id), attributes: before.attributesOf(id),
-          block: before.valueFor(id) === "\n" ? before.blockAttributesOf(id) : NO_BLOCK, embed: before.embedOf(id) });
+        const copy = copiedTo.get(idKey(id)) ?? adopted.get(idKey(id));
+        // Moved, and its copy deleted since: it stays deleted.
+        if (copy === undefined && idKey(id) !== swappedAway && (sources.has(idKey(id)) || (idKey(id) === stepTaker && taker === undefined))) continue;
+        const value = before.valueFor(id);
+        if (copy !== undefined) {
+          deleted.push({ index: now.knownIndexOf(target), target, value, attributes: now.attributesOf(copy),
+            block: value === "\n" ? now.blockAttributesOf(copy) : NO_BLOCK, embed: now.embedOf(copy), copyOf: copy });
+        } else {
+          const swapped = idKey(id) === taker || idKey(id) === swappedAway;
+          deleted.push({ index: now.knownIndexOf(target), target, value, attributes: before.attributesOf(id),
+            block: value !== "\n" ? NO_BLOCK : swapped ? now.blockAttributesOf(null) : before.blockAttributesOf(id),
+            embed: before.embedOf(id), copyOf: swapped ? null : undefined });
+        }
       }
     }
+    // Text typed in the moved paragraphs since goes back with them: each run after the copy of
+    // what it was typed after, as the text reads now, up to the next line break.
+    const carried: { copy: Readonly<ElementId>; elements: Readonly<ElementId>[] }[] = [];
+    if (copies.size > 0) {
+      const removed = new Set(inserted.map(idKey));
+      let group: { copy: Readonly<ElementId>; elements: Readonly<ElementId>[] } | undefined;
+      for (let index = 0; index < now.knownLength; index++) {
+        const id = now.knownIdAt(index);
+        if (copies.has(idKey(id))) {
+          if (toTop && copies.get(idKey(id)) === null) { group = undefined; continue; }
+          group = { copy: id, elements: [] };
+          carried.push(group);
+        } else if (now.has(id) && !removed.has(idKey(id))) {
+          // A line break starts another paragraph, which stays.
+          if (group !== undefined && !after.knows(id) && now.valueFor(id) !== "\n") group.elements.push(id);
+          else group = undefined;
+        }
+      }
+    }
+    const moving = carried.flatMap(({ copy, elements: ids }) => ids.map((id) => ({ copy, id, value: now.valueFor(id),
+      attributes: now.attributesOf(id), block: now.valueFor(id) === "\n" ? now.blockAttributesOf(id) : NO_BLOCK, embed: now.embedOf(id) })));
     // Marks first: later writes insert elements that exact mark ranges must not cover.
     const writes: (() => void)[] = [
       ...markReverts(entry, before, after, now, (id) => current(path, id), sourceOf(path), writer.mark),
       ...blockReverts(entry, before, after, now, (id) => current(path, id), writer.block),
       ...embedReverts(entry, before, after, now, (id) => current(path, id), writer.set),
     ];
-    if (inserted.length > 0) writes.push(() => { writer.delete(inserted); });
+    // Moved back from the top, the line break that now starts the first paragraph left goes, so
+    // the text starts there: the new line break only while no paragraph was moved before it.
+    let first = startCopy;
+    if ((taker !== undefined && toTop && startCopy !== undefined) || swappedAway !== undefined) {
+      const gone = new Set([...inserted, ...adopted.values(), ...moving.map(({ id }) => id)].map(idKey));
+      for (let index = 0; index < now.knownLength; index++) {
+        const id = now.knownIdAt(index);
+        if (!now.has(id) || gone.has(idKey(id))) continue;
+        if (now.valueFor(id) === "\n") first = id;
+        break;
+      }
+    }
+    const replaced = first !== startCopy;
+    const removing = [...inserted.filter((id) => !replaced || startCopy === undefined || !equalsId(id, startCopy)),
+      ...replaced && first !== undefined ? [first] : [], ...adopted.values(), ...moving.map(({ id }) => id)];
+    if (removing.length > 0) writes.push(() => { writer.delete(removing); });
+    /**
+     * Inserts elements after `anchor` in order, each embed on its own, and returns the new IDs.
+     * With `stand`, each new element stands for the one it reinserts in earlier steps.
+     */
+    const insertRun = (
+      anchor: Readonly<ElementId> | null, stand: boolean,
+      run: readonly { readonly target: Readonly<ElementId>; readonly value: string; readonly embed: typeof deleted[number]["embed"];
+        readonly copyOf: Readonly<ElementId> | null | undefined }[]
+    ): Readonly<ElementId>[] => {
+      const ids: Readonly<ElementId>[] = [];
+      for (let piece = 0; piece < run.length;) {
+        const { embed, copyOf } = run[piece]!;
+        if (embed !== undefined) {
+          const id = writer.insertEmbedAfter(anchor, embed.key, embed.value, copyOf === undefined ? undefined : [{ offset: 0, start: copyOf, count: 1 }]);
+          if (stand) replace(elements, path, run[piece]!.target, id);
+          ids.push(id);
+          anchor = id;
+          piece++;
+          continue;
+        }
+        // Insert piecewise where joining would merge separate surrogate halves into one code point.
+        let stop = piece + 1;
+        while (stop < run.length && run[stop]!.embed === undefined && !joinsSurrogates(run[stop - 1]!.value, run[stop]!.value)) stop++;
+        const chunk = run.slice(piece, stop);
+        const ranges: TextCopyRange[] = [];
+        chunk.forEach(({ copyOf: copied }, offset) => {
+          if (copied === undefined) return;
+          const last = ranges.at(-1);
+          if (copied !== null && last !== undefined && last.start !== null && last.offset + last.count === offset &&
+            last.start.bunchId === copied.bunchId && last.start.counter + last.count === copied.counter) {
+            ranges[ranges.length - 1] = { ...last, count: last.count + 1 };
+          } else {
+            ranges.push({ offset, start: copied, count: 1 });
+          }
+        });
+        const head = writer.insertAfter(anchor, chunk.map(({ value }) => value).join(""), ranges.length === 0 ? undefined : ranges);
+        chunk.forEach(({ target }, offset) => {
+          const id = { bunchId: head.bunchId, counter: head.counter + offset };
+          if (stand) replace(elements, path, target, id);
+          ids.push(id);
+        });
+        anchor = ids.at(-1)!;
+        piece = stop;
+      }
+      return ids;
+    };
+    /** Gives new elements their marks and, for line breaks, their paragraph attributes. */
+    const restore = (run: readonly { readonly id: Readonly<ElementId>; readonly attributes: TextAttributes; readonly block: TextAttributes }[]) => {
+      // New IDs take whatever marks surround them; give them back the marks they had.
+      restoreAttributes(run, text.state, writer.mark);
+      // A line break that comes back starts its paragraph again, with the paragraph's attributes.
+      for (const { id, block } of run) {
+        for (const [key, value] of Object.entries(block)) writer.block(id, key, value);
+      }
+    };
     // Each run of deleted elements with no other known element between them, tombstones included,
     // goes back right after the tombstone of its last element, so it keeps its place and order.
+    // Moved back, each paragraph is a run of its own: what was typed after its text follows the
+    // paragraph's own tombstones, not the next paragraph's.
     deleted.sort((left, right) => left.index - right.index);
+    const runs: (typeof deleted)[] = [];
     for (let start = 0; start < deleted.length;) {
       let end = start + 1;
-      while (end < deleted.length && deleted[end]!.index === deleted[end - 1]!.index + 1) end++;
-      const run = deleted.slice(start, end);
+      while (end < deleted.length && deleted[end]!.index === deleted[end - 1]!.index + 1 &&
+        !(deleted[end]!.value === "\n" && deleted[end]!.copyOf !== undefined)) end++;
+      runs.push(deleted.slice(start, end));
+      start = end;
+    }
+    // Moved back before all the text that stays, paragraphs go to the top, as a move to the top
+    // does: their first line break gives way to the text start, and a new line break after them
+    // starts the paragraph that was first.
+    let lead: typeof deleted[number] | undefined, last: (typeof deleted)[number][] | undefined;
+    if (deleted.every(({ copyOf }) => copyOf !== null)) {
+      const gone = new Set(removing.map(idKey));
+      let stays = now.knownLength;
+      for (let index = 0; index < now.knownLength; index++) {
+        const id = now.knownIdAt(index);
+        if (now.has(id) && !gone.has(idKey(id))) { stays = index; break; }
+      }
+      const top = runs.filter((run) => run.at(-1)!.index < stays);
+      const opening = top[0]?.[0];
+      if (opening !== undefined && opening.value === "\n" && opening.copyOf !== undefined && stays < now.knownLength &&
+        top.reduce((count, run) => count + run.length, 0) > 1) {
+        lead = opening;
+        last = top.at(-1);
+        top[0]!.shift();
+      }
+    }
+    const leadTarget = lead === undefined ? undefined : idKey(lead.target);
+    for (const run of runs) {
+      if (run.length === 0 && run !== last) continue;
+      const anchor = run.at(-1)?.target ?? lead!.target;
+      const parts = run !== last ? run : [...run, { ...lead!, value: "\n", attributes: NO_BLOCK, block: now.blockAttributesOf(null), embed: undefined,
+        copyOf: null }];
       writes.push(() => {
-        let anchor = run.at(-1)!.target;
-        // Insert piecewise where joining would merge separate surrogate halves into one code point,
-        // and each embed on its own.
-        for (let piece = 0; piece < run.length;) {
-          const { embed } = run[piece]!;
-          if (embed !== undefined) {
-            const id = writer.insertEmbedAfter(anchor, embed.key, embed.value);
-            replace(elements, path, run[piece]!.target, id);
-            anchor = id;
-            piece++;
-            continue;
-          }
-          let stop = piece + 1;
-          while (stop < run.length && run[stop]!.embed === undefined && !joinsSurrogates(run[stop - 1]!.value, run[stop]!.value)) stop++;
-          const chunk = run.slice(piece, stop);
-          const first = writer.insertAfter(anchor, chunk.map(({ value }) => value).join(""));
-          chunk.forEach(({ target }, offset) =>
-            replace(elements, path, target, { bunchId: first.bunchId, counter: first.counter + offset }));
-          anchor = { bunchId: first.bunchId, counter: first.counter + chunk.length - 1 };
-          piece = stop;
+        const ids = insertRun(anchor, run !== last, parts);
+        if (run === last) {
+          // The new line break stands for none of the step's elements; what came before it does.
+          parts.slice(0, -1).forEach(({ target }, index) => { replace(elements, path, target, ids[index]!); });
         }
-        // New IDs take whatever marks surround them; give them back the marks they had.
-        restoreAttributes(run.map(({ target, attributes }) => ({ id: current(path, target), attributes })),
-          text.state, writer.mark);
-        // A line break that comes back starts its paragraph again, with the paragraph's attributes.
-        for (const { target, block } of run) {
-          for (const [key, value] of Object.entries(block)) writer.block(current(path, target), key, value);
+        restore(parts.map(({ attributes, block }, index) => ({ id: ids[index]!, attributes, block })));
+      });
+    }
+    for (const { copy, elements: ids } of carried) {
+      if (ids.length === 0) continue;
+      const run = moving.filter((element) => element.copy === copy).map((element) => ({ ...element, target: element.id, copyOf: element.id }));
+      writes.push(() => {
+        const source = copies.get(idKey(copy));
+        const anchor = source === null || source === undefined ? null : current(path, source);
+        // Carried text is not this step's: earlier steps do not name it. Typed at the start of a
+        // paragraph moved to the top, it goes to the text start.
+        const added = insertRun(anchor !== null && idKey(anchor) === leadTarget ? null : anchor, false, run);
+        restore(run.map(({ attributes, block }, index) => ({ id: added[index]!, attributes, block })));
+      });
+    }
+    // The paragraph moved to the top gives its attributes to the first paragraph.
+    if (lead !== undefined) {
+      const wanted = lead.block;
+      writes.push(() => {
+        const has = text.state.blockAttributesOf(null);
+        for (const key of new Set([...Object.keys(has), ...Object.keys(wanted)])) {
+          if (!sameEntry(has[key], wanted[key])) writer.block(null, key, wanted[key] ?? null);
         }
       });
-      start = end;
+    }
+    // The first paragraph's attributes, back from the paragraph the new line break started.
+    if ((taker !== undefined || swappedAway !== undefined) && first !== undefined) {
+      const wanted = now.blockAttributesOf(first);
+      writes.push(() => {
+        const has = text.state.blockAttributesOf(null);
+        for (const key of new Set([...Object.keys(has), ...Object.keys(wanted)])) {
+          if (!sameEntry(has[key], wanted[key])) writer.block(null, key, wanted[key] ?? null);
+        }
+      });
     }
     return writes;
   }
