@@ -826,11 +826,13 @@ function movedParagraphs(
     if (operation.path === path && operation.type === "text/delete") eachElement(operation, () => {}, (id) => deletes.add(elementKey(id)));
   }
   const moves = (id: ElementId) => ownMoved.has(elementKey(id)) || dropped.has(elementKey(id));
-  /** Whether the first visible element from a known index that the batch does not drop moves. */
+  /** Whether the first visible element from a known index that the batch neither drops nor deletes besides moves. */
   const movesNext = (from: number): boolean => {
     for (let index = from; index < before.knownLength; index++) {
-      const id = before.knownIdAt(index);
-      if (before.has(id) && !dropped.has(elementKey(id))) return ownMoved.has(elementKey(id));
+      const id = before.knownIdAt(index), key = elementKey(id);
+      if (!before.has(id) || dropped.has(key)) continue;
+      if (ownMoved.has(key)) return true;
+      if (!deletes.has(key)) return false;
     }
     return false;
   };

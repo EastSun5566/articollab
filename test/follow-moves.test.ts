@@ -276,6 +276,8 @@ describe("concurrent.followMoves()", () => {
   it("keeps typing in paragraphs a batch joins before or after moving them", () => {
     for (const [name, act, expected] of [
       ["joined, then moved to the top", (doc: Doc) => { doc.state.body.delete(7, 1); moveTwoUp(doc); }, { text: "TwoThreeX\nOne", headings: [2, null] }],
+      ["joined with text deleted across the line break, then moved to the top", (doc: Doc) => { doc.state.body.delete(7, 2); moveTwoUp(doc); },
+        { text: "TwohreeX\nOne", headings: [2, null] }],
       ["moved, then joined around where it was", (doc: Doc) => { doc.state.body.moveBlocks(1, 1, 3); doc.state.body.delete(3, 1); }, { text: "OneThreeX\nTwo", headings: [null, 2] }],
     ] as const) {
       const { a, b, send, settled } = writers(Rich, follow, setup);
