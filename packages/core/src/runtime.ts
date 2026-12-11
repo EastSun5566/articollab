@@ -1941,6 +1941,18 @@ export class ServerDocument<S extends SchemaShape> {
       clientId: batch.clientId, baseSeq: batch.baseSeq, states,
       retained: (from) => this.retainedAfter(from, watermark),
       serverSeq: watermark + 1,
+      validMapValue: (path, key, value) => {
+        const descriptor = Object.hasOwn(this.definition, path) ? this.definition[path] : undefined;
+        const payload = descriptor === undefined || !("payload" in descriptor) ? undefined : descriptor.payload;
+        if (payload === undefined) return true;
+        try {
+          checkPayload(payload, value, [path, key]);
+          return true;
+        } catch (error) {
+          if (error instanceof PayloadValidationError) return false;
+          throw error;
+        }
+      },
     });
   }
 

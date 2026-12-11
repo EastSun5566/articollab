@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { defineDocument, list, map, text, type ClientDocument, type CursorRange } from "@articollab/core";
+import { defineDocument, list, map, text, type ClientDocument, type CursorRange, type ServerResolver } from "@articollab/core";
 import { concurrent } from "./fixtures/concurrency.ts";
 import { Draft, resolveConcurrent } from "./fixtures/concurrent-policies.ts";
 
@@ -184,6 +184,63 @@ describe("map values", () => {
       { whole: { title: "Draft", owner: "Bo" }, split: { title: "Final", owner: "Bo" } },
       { whole: { title: "Final", owner: "Ann" }, split: { title: "Final", owner: "Bo" } },
     ]);
+  });
+
+  describe("with the policy that merges sets", () => {
+    const Cards = defineDocument({ cards: map<Readonly<Record<string, string>>>(), names: map<string>() });
+    type Card = ClientDocument<typeof Cards.definition>;
+    const merge: ServerResolver<typeof Cards.definition> = ({ batch, concurrent: changes }) =>
+      changes?.mergeMapSets("cards", batch.operations) ?? batch.operations;
+    const draft = (doc: Card) => { doc.state.cards.set("c", { title: "Draft", owner: "Ann" }); doc.state.names.set("n", "Ann"); };
+    const card = (doc: Card) => ({ card: doc.state.cards.get("c") ?? null, name: doc.state.names.get("n") ?? null });
+    /** Sets the card to the value this writer has, with `fields` changed. */
+    const edit = (fields: Readonly<Record<string, string>>) => (doc: Card) => { doc.state.cards.set("c", { ...doc.state.cards.get("c")!, ...fields }); };
+    const run = (a: (doc: Card) => void, b: (doc: Card) => void, arrival?: "interleaved") =>
+      both(concurrent(Cards, { setup: draft, view: card, resolve: merge, a, b, ...(arrival === undefined ? {} : { arrival }) }));
+
+    it("two writers setting different fields of one Map value keep both", () => {
+      assert.deepEqual(run(edit({ title: "Final" }), edit({ owner: "Bo" })), Array(2).fill({ card: { title: "Final", owner: "Bo" }, name: "Ann" }));
+    });
+
+    it("a set and an update of other fields keep both", () => {
+      assert.deepEqual(run(edit({ title: "Final" }), (doc) => { doc.state.cards.update("c", { owner: "Bo" }); }),
+        Array(2).fill({ card: { title: "Final", owner: "Bo" }, name: "Ann" }));
+    });
+
+    it("of two writers setting one field, the later wins, and their other fields are kept", () => {
+      assert.deepEqual(run(edit({ title: "A" }), edit({ title: "B", owner: "Bo" })), [
+        { card: { title: "B", owner: "Bo" }, name: "Ann" },
+        { card: { title: "A", owner: "Bo" }, name: "Ann" },
+      ]);
+    });
+
+    it("a field one writer removes is removed, and the other's change is kept", () => {
+      const untitled = (doc: Card) => { const { title: _title, ...rest } = doc.state.cards.get("c")!; doc.state.cards.set("c", rest); };
+      assert.deepEqual(run(untitled, edit({ owner: "Bo", due: "May" })), Array(2).fill({ card: { owner: "Bo", due: "May" }, name: "Ann" }));
+    });
+
+    it("a set of the value its writer saw keeps the other writer's change", () => {
+      assert.deepEqual(run(edit({}), edit({ owner: "Bo" })), Array(2).fill({ card: { title: "Draft", owner: "Bo" }, name: "Ann" }));
+    });
+
+    it("a set after a concurrent delete puts the key back; arriving first, the delete removes it", () => {
+      assert.deepEqual(run(edit({ title: "Final" }), (doc) => { doc.state.cards.delete("c"); }), [
+        { card: null, name: "Ann" },
+        { card: { title: "Final", owner: "Ann" }, name: "Ann" },
+      ]);
+    });
+
+    it("values that are not objects: the later set wins", () => {
+      assert.deepEqual(run((doc) => { doc.state.names.set("n", "Al"); }, (doc) => { doc.state.names.set("n", "Bo"); }),
+        [{ card: { title: "Draft", owner: "Ann" }, name: "Bo" }, { card: { title: "Draft", owner: "Ann" }, name: "Al" }]);
+    });
+
+    it("a writer setting the whole value at each keystroke keeps the other writer's change", () => {
+      const typing = (doc: Card) => { for (const title of ["F", "Fi", "Fin"]) doc.state.cards.set("c", { ...doc.state.cards.get("c")!, title }); };
+      for (const arrival of [undefined, "interleaved"] as const) {
+        assert.deepEqual(run(typing, edit({ owner: "Bo" }), arrival), Array(2).fill({ card: { title: "Fin", owner: "Bo" }, name: "Ann" }), arrival);
+      }
+    });
   });
 
   const Tasks = defineDocument({ tasks: map<{ title: string; owner: string | null }>(), log: list<string>() });
