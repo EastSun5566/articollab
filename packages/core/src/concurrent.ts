@@ -403,7 +403,12 @@ function commitMoves(operations: TextOperations, copies: readonly TextCopy[], pa
   for (const copy of copies) {
     if (copy.path !== path) continue;
     for (const range of copy.copyOf) {
-      if (range.start === null) { starts.push(copyId(copy.id, range.offset)); continue; }
+      if (range.start === null) {
+        // A new line break the commit deletes too belongs to a move taken back: it swaps nothing.
+        const start = copyId(copy.id, range.offset);
+        if (!deleted.has(elementKey(start))) starts.push(start);
+        continue;
+      }
       for (let offset = 0; offset < range.count; offset++) {
         const source = copyId(range.start, offset), target = copyId(copy.id, range.offset + offset);
         if (deleted.has(elementKey(target))) {

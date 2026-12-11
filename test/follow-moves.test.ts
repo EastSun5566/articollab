@@ -195,6 +195,20 @@ describe("concurrent.followMoves()", () => {
     assert.deepEqual(settled(view), { text: "OneX\nThree\nTwo", headings: [null, null, 2] });
   });
 
+  it("leaves typing where a deletion does when a batch moves a paragraph to the top and deletes it", () => {
+    // The batch deletes the new line break with the copy, so it took no line break's place: text
+    // typed after the line break the move deleted does not go to the text start.
+    const { a, b, send, settled } = writers(Rich, follow, setup);
+    b.doc.transact(() => {
+      b.doc.state.body.moveBlocks(2, 1, 0);
+      b.doc.state.body.delete(0, 6);
+    });
+    a.doc.state.body.insert(8, "X");
+    send(b);
+    send(a);
+    assert.deepEqual(settled(view), { text: "One\nTwoX", headings: [null, 2] });
+  });
+
   it("does nothing without a move", () => {
     assert.deepEqual(run(typeAt("X", 0), typeAt("Y", 13)), twice({ text: "XOne\nTwo\nThreeY", headings: [null, 2, null] }));
   });
