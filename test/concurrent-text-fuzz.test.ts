@@ -76,7 +76,7 @@ function run(seed: number, steps: number) {
 
 // More seeds locally with CONCURRENT_TEXT_FUZZ_SEEDS=200.
 const count = Number(process.env.CONCURRENT_TEXT_FUZZ_SEEDS ?? 0);
-const seeds = count > 0 ? Array.from({ length: count }, (_, index) => index + 1) : [1, 7, 42, 2026];
+const seeds = count > 0 ? Array.from({ length: count }, (_, index) => index + 1) : [1, 7, 13, 42, 165, 2026];
 
 describe("text policies on concurrent edits, under random edits", () => {
   it("converge every writer to the server without blocking any, and act along the way", () => {
@@ -180,8 +180,8 @@ function runMoves(seed: number, steps: number, mode: MoveMode) {
         if (!mover()) break;
         const current = body.blocks();
         const from = pick(current.length), moved = 1 + pick(Math.min(2, current.length - from));
-        // With one mover, sometimes typing or deleting joins the move's undo step.
-        const end = mode.movers === "one" && pick(2) === 0 ? writer.history.startGroup() : undefined;
+        // Sometimes typing or deleting joins the move's undo step.
+        const end = pick(2) === 0 ? writer.history.startGroup() : undefined;
         body.moveBlocks(from, moved, pick(current.length + 1));
         if (end !== undefined) {
           const now = body.toString(), each = body.blocks(), target = each[pick(each.length)]!;

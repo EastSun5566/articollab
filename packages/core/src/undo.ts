@@ -70,16 +70,27 @@ interface PathStep {
   readonly embeds: Readonly<ElementId>[];
   /** Text elements the step inserted as copies of others, as `moveBlocks()` marks them: `null` for the text start. */
   readonly copies: { readonly copy: Readonly<ElementId>; readonly source: Readonly<ElementId> | null }[];
+  /**
+   * Copies an undo deleted without bringing back what they copy, which was there again: redo
+   * leaves them deleted, as it cannot move the text again. With `TEXT_START`, the move went to the
+   * top: redo leaves the first paragraph's attributes too.
+   */
+  readonly kept: Set<string>;
   /** Counter paths: the net amount each key changed, summed over the step's batches ("" for a Counter). */
   readonly deltas: Map<string, number>;
 }
 
 interface Step {
   readonly paths: Map<string, PathStep>;
+  /** When the step was recorded: replacements made since stand for the elements it names. */
+  readonly stamp: number;
 }
 
 type Collection =
   | RuntimeList<JsonValue> | RuntimeText | RuntimeMap<JsonValue> | RuntimeCounter | RuntimeCounterMap | Value<JsonValue>;
+
+/** In a step's kept copies: the first paragraph's attributes stay as they are too. */
+const TEXT_START = "start";
 
 function idKey(id: Readonly<ElementId>): string {
   return JSON.stringify([id.bunchId, id.counter]);
@@ -179,12 +190,17 @@ export function createUndoManager<S extends SchemaShape>(
 
   const undoStack: Step[] = [], redoStack: Step[] = [];
   /**
-   * Per path, IDs that undo or redo replaced. `elements`: a reinserted element's old ID to its new
-   * one. `positions`: an old List position to the one that now stands in its place, after a
-   * reinsertion or a move back, so earlier steps' move checks still recognize it.
+   * Per path, IDs that undo or redo replaced. `elements`: a reinserted element's old ID to the new
+   * ones, each with the stamp of when it replaced the old one. `positions`: an old List position to
+   * the one that now stands in its place, after a reinsertion or a move back, so earlier steps'
+   * move checks still recognize it.
    */
-  const elements = new Map<string, Map<string, Readonly<ElementId>>>();
+  const elements = new Map<string, Map<string, { readonly id: Readonly<ElementId>; readonly stamp: number }[]>>();
   const positions = new Map<string, Map<string, Readonly<ElementId>>>();
+  /** Orders steps and replacements: a replacement stands for an element only in steps recorded before it. */
+  let clock = 0;
+  /** Per path, copies the undo running now deletes without bringing back what they copy. */
+  const keeping = new Map<string, Set<string>>();
   const listeners = new Set<() => void>();
   let recording: "edit" | "undo" | "redo" = "edit";
   let lastEdit = -Infinity, separate = true, destroyed = false;
@@ -203,25 +219,55 @@ export function createUndoManager<S extends SchemaShape>(
   };
 
   const emit = () => { for (const listener of [...listeners]) listener(); };
-  const resolve = (table: typeof elements, path: string, id: Readonly<ElementId>): Readonly<ElementId> => {
-    const map = table.get(path);
+  const resolve = (path: string, id: Readonly<ElementId>): Readonly<ElementId> => {
+    const map = positions.get(path);
     let resolved = id;
     for (let next = map?.get(idKey(resolved)); next !== undefined; next = map!.get(idKey(resolved))) resolved = next;
     return resolved;
   };
-  const replace = (table: typeof elements, path: string, from: Readonly<ElementId>, to: Readonly<ElementId>) => {
-    let map = table.get(path);
-    if (map === undefined) table.set(path, map = new Map<string, Readonly<ElementId>>());
+  const replacePosition = (path: string, from: Readonly<ElementId>, to: Readonly<ElementId>) => {
+    let map = positions.get(path);
+    if (map === undefined) positions.set(path, map = new Map<string, Readonly<ElementId>>());
     map.set(idKey(from), to);
   };
-  const current = (path: string, id: Readonly<ElementId>) => resolve(elements, path, id);
-  /** For a path, the ID an element stood for before undo or redo replaced it, through every replacement. */
-  const sourceOf = (path: string) => {
+  const replace = (path: string, from: Readonly<ElementId>, to: Readonly<ElementId>) => {
+    let map = elements.get(path);
+    if (map === undefined) elements.set(path, map = new Map<string, { readonly id: Readonly<ElementId>; readonly stamp: number }[]>());
+    const replacements = map.get(idKey(from)) ?? [];
+    replacements.push({ id: to, stamp: ++clock });
+    map.set(idKey(from), replacements);
+  };
+  /**
+   * What stands for an element in a step stamped `stamp`: the element undo or redo put in its place
+   * since, through every replacement. One made before the step does not: an element the step names
+   * after it was replaced is the element itself, visible again once a server dropped its deletion.
+   * Of several replacements since, the earliest that leads to text still in `now` stands for it, or
+   * else the earliest.
+   */
+  const current = (
+    path: string, id: Readonly<ElementId>, stamp: number, now: { has(id: Readonly<ElementId>): boolean }
+  ): Readonly<ElementId> => {
+    const map = elements.get(path);
+    const follow = (from: Readonly<ElementId>): Readonly<ElementId> => {
+      let fallback: Readonly<ElementId> | undefined;
+      for (const replacement of map?.get(idKey(from)) ?? []) {
+        if (replacement.stamp <= stamp) continue;
+        const found = follow(replacement.id);
+        if (now.has(found)) return found;
+        fallback ??= found;
+      }
+      return fallback ?? from;
+    };
+    return follow(id);
+  };
+  /** For a path, the ID an element stood for in a step stamped `stamp`, before undo or redo replaced it since. */
+  const sourceOf = (path: string, stamp: number) => {
     const earlier = new Map<string, Readonly<ElementId>>();
-    for (const [old, replacement] of elements.get(path) ?? []) {
+    for (const [old, replacements] of elements.get(path) ?? []) {
       const parsed: unknown = JSON.parse(old);
-      if (Array.isArray(parsed) && typeof parsed[0] === "string" && typeof parsed[1] === "number") {
-        earlier.set(idKey(replacement), { bunchId: parsed[0], counter: parsed[1] });
+      if (!Array.isArray(parsed) || typeof parsed[0] !== "string" || typeof parsed[1] !== "number") continue;
+      for (const { id, stamp: replaced } of replacements) {
+        if (replaced > stamp) earlier.set(idKey(id), { bunchId: parsed[0], counter: parsed[1] });
       }
     }
     return (id: Readonly<ElementId>): Readonly<ElementId> => {
@@ -238,7 +284,8 @@ export function createUndoManager<S extends SchemaShape>(
       let entry = entries.get(operation.path);
       if (entry === undefined) {
         entry = { before: step.before.get(operation.path)!, after: step.after.get(operation.path)!,
-          keys: new Set(), fields: new Map(), ids: [], ranges: [], marks: [], blocks: [], embeds: [], copies: [], deltas: new Map() };
+          keys: new Set(), fields: new Map(), ids: [], ranges: [], marks: [], blocks: [], embeds: [], copies: [],
+          kept: new Set(keeping.get(operation.path)), deltas: new Map() };
         entries.set(operation.path, entry);
       }
       switch (operation.type) {
@@ -282,7 +329,7 @@ export function createUndoManager<S extends SchemaShape>(
         for (const key of entry.keys) entry.deltas.set(key, after.get(key) - before.get(key));
       }
     }
-    return entries.size === 0 ? undefined : { paths: entries };
+    return entries.size === 0 ? undefined : { paths: entries, stamp: ++clock };
   }
 
   function merge(into: Step, step: Step): void {
@@ -302,6 +349,7 @@ export function createUndoManager<S extends SchemaShape>(
       existing.blocks.push(...entry.blocks);
       existing.embeds.push(...entry.embeds);
       existing.copies.push(...entry.copies);
+      for (const id of entry.kept) existing.kept.add(id);
       for (const [key, delta] of entry.deltas) existing.deltas.set(key, (existing.deltas.get(key) ?? 0) + delta);
     }
   }
@@ -332,9 +380,9 @@ export function createUndoManager<S extends SchemaShape>(
     for (const [path, entry] of step.paths) {
       const collection = collections[path]!;
       if (collection instanceof RuntimeList) {
-        writes.push(...listReverts(path, collection, entry));
+        writes.push(...listReverts(path, collection, entry, step.stamp));
       } else if (collection instanceof RuntimeText) {
-        writes.push(...textReverts(path, collection, entry));
+        writes.push(...textReverts(path, collection, entry, step.stamp));
       } else if (collection instanceof RuntimeCounter) {
         // Additions commute, so the inverse applies whatever other writers added since.
         const delta = entry.deltas.get("") ?? 0;
@@ -369,7 +417,7 @@ export function createUndoManager<S extends SchemaShape>(
     return writes;
   }
 
-  function listReverts(path: string, list: RuntimeList<JsonValue>, entry: PathStep): (() => void)[] {
+  function listReverts(path: string, list: RuntimeList<JsonValue>, entry: PathStep, stamp: number): (() => void)[] {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- List paths keep ListState snapshots.
     const before = entry.before as ListState<JsonValue>, after = entry.after as ListState<JsonValue>;
     const now = list.state, writer = list[historyWriter]();
@@ -377,7 +425,7 @@ export function createUndoManager<S extends SchemaShape>(
     for (const id of entry.ids) {
       if (seen.has(idKey(id))) continue;
       seen.add(idKey(id));
-      const target = current(path, id), was = before.has(id), is = after.has(id);
+      const target = current(path, id, stamp, now), was = before.has(id), is = after.has(id);
       if (!was && is) {
         if (now.has(target)) writes.push(() => { writer.delete(target); });
       } else if (was && !is) {
@@ -387,8 +435,8 @@ export function createUndoManager<S extends SchemaShape>(
           writes.push(() => {
             const inserted = writer.insertAfter(anchor, value);
             // The new element stands for the old one and, for move checks, for its old position.
-            replace(elements, path, target, inserted);
-            replace(positions, path, anchor, inserted);
+            replace(path, target, inserted);
+            replacePosition(path, anchor, inserted);
           });
         }
       } else if (was && is && now.has(target)) {
@@ -397,16 +445,16 @@ export function createUndoManager<S extends SchemaShape>(
           writes.push(() => { writer.set(target, value); });
         }
         const from = before.positionFor(id), to = after.positionFor(id);
-        if (!equalsId(from, to) && equalsId(now.positionFor(target), resolve(positions, path, to)) && now.knows(from)) {
+        if (!equalsId(from, to) && equalsId(now.positionFor(target), resolve(path, to)) && now.knows(from)) {
           // The new position, right after `from`, stands for it in earlier steps' move checks.
-          writes.push(() => { replace(positions, path, from, writer.moveAfter(target, from)); });
+          writes.push(() => { replacePosition(path, from, writer.moveAfter(target, from)); });
         }
       }
     }
     return writes;
   }
 
-  function textReverts(path: string, text: RuntimeText, entry: PathStep): (() => void)[] {
+  function textReverts(path: string, text: RuntimeText, entry: PathStep, stamp: number): (() => void)[] {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Text paths keep TextState snapshots.
     const before = entry.before as TextState, after = entry.after as TextState;
     const now = text.state, writer = text[historyWriter]();
@@ -424,13 +472,16 @@ export function createUndoManager<S extends SchemaShape>(
     // Copies the step deleted again, by where they are now, with what they copy: that comes back.
     const deadCopies = new Map<string, Readonly<ElementId>>();
     let starts = 0, stepStarts = 0, startCopy: Readonly<ElementId> | undefined;
+    // Text a redo leaves where its undo put it: the undo's copies of it stay too.
+    const keptCopies = new Set<string>();
     for (const { copy, source: copied } of entry.copies) {
       const source = origin(copied);
+      if (source !== null && entry.kept.has(idKey(source))) { keptCopies.add(idKey(copy)); continue; }
       if (source !== null) copiedAny.add(idKey(source));
-      if (!after.has(copy) && source !== null && before.has(source)) deadCopies.set(idKey(current(path, copy)), source);
+      if (!after.has(copy) && source !== null && before.has(source)) deadCopies.set(idKey(current(path, copy, stamp, now)), source);
       if (!after.has(copy) || (source !== null && !before.has(source))) continue;
       if (source !== null) sources.add(idKey(source)); else stepStarts++;
-      const target = current(path, copy);
+      const target = current(path, copy, stamp, now);
       if (!now.has(target)) continue;
       copies.set(idKey(target), source);
       if (source === null) { starts++; startCopy = target; } else copiedTo.set(idKey(source), target);
@@ -496,9 +547,9 @@ export function createUndoManager<S extends SchemaShape>(
     for (const id of idsIn(entry.ranges)) {
       if (seen.has(idKey(id))) continue;
       seen.add(idKey(id));
-      const target = current(path, id), was = before.has(id), is = after.has(id);
-      if (!was && is && now.has(target)) inserted.push(target);
-      else if (was && !is && !now.has(target) && now.knows(target)) {
+      const target = current(path, id, stamp, now), was = before.has(id), is = after.has(id);
+      if (!was && is && now.has(target)) { if (!keptCopies.has(idKey(id))) inserted.push(target); }
+      else if (was && !is && !now.has(target) && now.knows(target) && !entry.kept.has(idKey(id))) {
         const copy = copiedTo.get(idKey(id)) ?? adopted.get(idKey(id));
         // Moved, and its copy deleted since: it stays deleted.
         if (copy === undefined && idKey(id) !== swappedAway && (sources.has(idKey(id)) || (idKey(id) === stepTaker && taker === undefined))) continue;
@@ -538,9 +589,10 @@ export function createUndoManager<S extends SchemaShape>(
       attributes: now.attributesOf(id), block: now.valueFor(id) === "\n" ? now.blockAttributesOf(id) : NO_BLOCK, embed: now.embedOf(id) })));
     // Marks first: later writes insert elements that exact mark ranges must not cover.
     const writes: (() => void)[] = [
-      ...markReverts(entry, before, after, now, (id) => current(path, id), sourceOf(path), writer.mark),
-      ...blockReverts(entry, before, after, now, (id) => current(path, id), writer.block),
-      ...embedReverts(entry, before, after, now, (id) => current(path, id), writer.set),
+      ...markReverts(entry, before, after, now, (id) => current(path, id, stamp, now), sourceOf(path, stamp), writer.mark),
+      ...blockReverts(entry.kept.has(TEXT_START) ? { ...entry, blocks: entry.blocks.filter(({ id }) => id !== null) } : entry,
+        before, after, now, (id) => current(path, id, stamp, now), writer.block),
+      ...embedReverts(entry, before, after, now, (id) => current(path, id, stamp, now), writer.set),
     ];
     // Moved back from the top, the line break that now starts the first paragraph left goes, so
     // the text starts there: the new line break only while no paragraph was moved before it.
@@ -557,7 +609,22 @@ export function createUndoManager<S extends SchemaShape>(
     const replaced = first !== startCopy;
     const removing = [...inserted.filter((id) => !replaced || startCopy === undefined || !equalsId(id, startCopy)),
       ...replaced && first !== undefined ? [first] : [], ...adopted.values(), ...moving.map(({ id }) => id)];
-    if (removing.length > 0) writes.push(() => { writer.delete(removing); });
+    if (removing.length > 0) {
+      writes.push(() => {
+        // A copy whose text is there again, which the undo does not bring back, goes alone, as does
+        // a new line break no line break comes back in place of: redo leaves them deleted, and the
+        // text typed in them since where the undo put it.
+        const restored = new Set(deleted.flatMap(({ copyOf }) => copyOf === null || copyOf === undefined ? [] : [idKey(copyOf)]));
+        const start = lead !== undefined || deleted.some(({ copyOf }) => copyOf === null);
+        const kept = keeping.get(path) ?? new Set<string>();
+        for (const [key, source] of copies) if (source === null ? !start : !restored.has(key)) kept.add(key);
+        for (const { copy, elements: ids } of carried) if (kept.has(idKey(copy))) for (const id of ids) kept.add(idKey(id));
+        // The first paragraph's attributes went with the move to the top, which stays.
+        if ([...copies.values()].includes(null) && !start) kept.add(TEXT_START);
+        if (kept.size > 0) keeping.set(path, kept);
+        writer.delete(removing);
+      });
+    }
     /**
      * Inserts elements after `anchor` in order, each embed on its own, and returns the new IDs.
      * With `stand`, each new element stands for the one it reinserts in earlier steps.
@@ -572,7 +639,7 @@ export function createUndoManager<S extends SchemaShape>(
         const { embed, copyOf } = run[piece]!;
         if (embed !== undefined) {
           const id = writer.insertEmbedAfter(anchor, embed.key, embed.value, copyOf === undefined ? undefined : [{ offset: 0, start: copyOf, count: 1 }]);
-          if (stand) replace(elements, path, run[piece]!.target, id);
+          if (stand) replace(path, run[piece]!.target, id);
           ids.push(id);
           anchor = id;
           piece++;
@@ -596,7 +663,7 @@ export function createUndoManager<S extends SchemaShape>(
         const head = writer.insertAfter(anchor, chunk.map(({ value }) => value).join(""), ranges.length === 0 ? undefined : ranges);
         chunk.forEach(({ target }, offset) => {
           const id = { bunchId: head.bunchId, counter: head.counter + offset };
-          if (stand) replace(elements, path, target, id);
+          if (stand) replace(path, target, id);
           ids.push(id);
         });
         anchor = ids.at(-1)!;
@@ -656,7 +723,7 @@ export function createUndoManager<S extends SchemaShape>(
         const ids = insertRun(anchor, run !== last, parts);
         if (run === last) {
           // The new line break stands for none of the step's elements; what came before it does.
-          parts.slice(0, -1).forEach(({ target }, index) => { replace(elements, path, target, ids[index]!); });
+          parts.slice(0, -1).forEach(({ target }, index) => { replace(path, target, ids[index]!); });
         }
         restore(parts.map(({ attributes, block }, index) => ({ id: ids[index]!, attributes, block })));
       });
@@ -666,7 +733,7 @@ export function createUndoManager<S extends SchemaShape>(
       const run = moving.filter((element) => element.copy === copy).map((element) => ({ ...element, target: element.id, copyOf: element.id }));
       writes.push(() => {
         const source = copies.get(idKey(copy)) ?? deadCopies.get(idKey(copy));
-        const anchor = source === null || source === undefined ? null : current(path, source);
+        const anchor = source === null || source === undefined ? null : current(path, source, stamp, now);
         // Carried text is not this step's: earlier steps do not name it. Typed at the start of a
         // paragraph moved to the top, it goes to the text start.
         const added = insertRun(anchor !== null && idKey(anchor) === leadTarget ? null : anchor, false, run);
@@ -863,6 +930,7 @@ export function createUndoManager<S extends SchemaShape>(
           doc.transact(() => { for (const write of writes) write(); });
         } finally {
           recording = "edit";
+          keeping.clear();
         }
         stack.pop();
         endGroups();

@@ -403,7 +403,12 @@ function commitMoves(operations: TextOperations, copies: readonly TextCopy[], pa
   for (const copy of copies) {
     if (copy.path !== path) continue;
     for (const range of copy.copyOf) {
-      if (range.start === null) { starts.push(copyId(copy.id, range.offset)); continue; }
+      if (range.start === null) {
+        // A new line break the commit deletes too belongs to a move taken back: it swaps nothing.
+        const start = copyId(copy.id, range.offset);
+        if (!deleted.has(elementKey(start))) starts.push(start);
+        continue;
+      }
       for (let offset = 0; offset < range.count; offset++) {
         const source = copyId(range.start, offset), target = copyId(copy.id, range.offset + offset);
         if (deleted.has(elementKey(target))) {
@@ -954,6 +959,18 @@ function followMoves(
       (operation.type === "text/insert" || operation.type === "text/embed") && copied.has(elementKey(operation.id)) &&
       movedAnchor(ownFollow, before, operation.before) !== undefined));
     if (crowded) return lost();
+    // Away from the top, the line break it takes starts the paragraph right after what it moves,
+    // as its writer saw the text. One placed there since, even after typing the writer did not
+    // see, would lose its line break instead and join the paragraph before it.
+    let first: ElementId | undefined, next: ElementId | undefined;
+    for (let index = 0; index < before.knownLength && next === undefined; index++) {
+      const id = before.knownIdAt(index);
+      if (!before.has(id)) continue;
+      first ??= id;
+      if (!inside.has(elementKey(id))) next = id;
+    }
+    const fromTop = first !== undefined && inside.has(elementKey(first));
+    if (fromTop && (next === undefined || elementKey(next) !== elementKey(own.swap.taker))) return lost();
   }
   const strays = own.moved.filter((pair) => before.has(pair.source) && !inside.has(elementKey(pair.source)));
   const kept = withoutStrays(followed, path, strays);

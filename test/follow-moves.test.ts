@@ -183,6 +183,32 @@ describe("concurrent.followMoves()", () => {
     assert.deepEqual(result.ba.view, { text: "Three\nOne\nTwo", headings: [null, null, 2] });
   });
 
+  it("makes a stale move off the top lose when another paragraph now follows the moved one", () => {
+    // The move swaps the text start with the line break after the first paragraph, as its writer
+    // saw the text. Another writer put a paragraph there since, after typing the stale writer did
+    // not see: that line break no longer starts the paragraph after it.
+    const { a, b, sync, settled } = writers(Rich, follow, setup);
+    a.doc.state.body.insert(3, "X");
+    a.doc.state.body.moveBlocks(2, 1, 1);
+    b.doc.state.body.moveBlocks(0, 1, 2);
+    sync();
+    assert.deepEqual(settled(view), { text: "OneX\nThree\nTwo", headings: [null, null, 2] });
+  });
+
+  it("leaves typing where a deletion does when a batch moves a paragraph to the top and deletes it", () => {
+    // The batch deletes the new line break with the copy, so it took no line break's place: text
+    // typed after the line break the move deleted does not go to the text start.
+    const { a, b, send, settled } = writers(Rich, follow, setup);
+    b.doc.transact(() => {
+      b.doc.state.body.moveBlocks(2, 1, 0);
+      b.doc.state.body.delete(0, 6);
+    });
+    a.doc.state.body.insert(8, "X");
+    send(b);
+    send(a);
+    assert.deepEqual(settled(view), { text: "One\nTwoX", headings: [null, 2] });
+  });
+
   it("does nothing without a move", () => {
     assert.deepEqual(run(typeAt("X", 0), typeAt("Y", 13)), twice({ text: "XOne\nTwo\nThreeY", headings: [null, 2, null] }));
   });
@@ -351,6 +377,63 @@ describe("concurrent.followMoves()", () => {
         b.history.undo();
         assert.deepEqual(settled(view), { text: "Two\nOne\nThree", headings: [2, null, null] }, `seen: ${String(seen)}`);
       }
+    });
+
+    it("after the server took back a move whose undo is still pending", () => {
+      // The undo put new text in place of the paragraph. The server took the move back, so the
+      // paragraph is there again, and the writer moves it: the new text stands for the paragraph
+      // only in steps recorded before it, not in that move.
+      const { a, b, send, deliver, settled } = writers(Rich, follow, setup);
+      b.doc.state.body.moveBlocks(2, 1, 0);
+      send(b);
+      moveTwoUp(a.doc);
+      send(a);
+      assert.equal(a.history.undo(), true);
+      deliver(a);
+      assert.equal(a.doc.state.body.toString(), "Three\nOne\nTwo\nTwo");
+      a.doc.state.body.moveBlocks(2, 1, 1);
+      assert.equal(a.history.undo(), true);
+      assert.equal(a.doc.state.body.toString(), "Three\nOne\nTwo\nTwo");
+      assert.deepEqual(settled(view), { text: "Three\nOne\nTwo", headings: [null, null, 2] });
+    });
+
+    it("and leaves nothing to redo when its paragraph was there again", () => {
+      // The move lost on the server, and its writer moved the copy on and took that back: the
+      // writer sees the paragraph twice until the undo takes the copy away. Redo cannot move the
+      // paragraph again, so it does not type the copy back.
+      const { a, b, send, deliver, settled } = writers(Rich, follow, setup);
+      b.doc.state.body.moveBlocks(2, 1, 0);
+      send(b);
+      moveTwoUp(a.doc);
+      send(a);
+      a.doc.state.body.moveBlocks(0, 1, 3);
+      assert.equal(a.history.undo(), true);
+      deliver(a);
+      assert.equal(a.doc.state.body.toString(), "Three\nTwo\nOne\nTwo");
+      assert.equal(a.history.undo(), true);
+      assert.equal(a.history.redo(), false);
+      assert.deepEqual(settled(view), { text: "Three\nOne\nTwo", headings: [null, null, 2] });
+    });
+
+    it("and leaves the text typed in its copy since where the undo put it", () => {
+      const { a, b, send, deliver, settled } = writers(Rich, follow, setup);
+      b.doc.state.body.moveBlocks(2, 1, 0);
+      send(b);
+      moveTwoUp(a.doc);
+      send(a);
+      a.doc.state.body.moveBlocks(0, 1, 3);
+      assert.equal(a.history.undo(), true);
+      deliver(a);
+      a.history.ignore(() => { a.doc.state.body.insert(9, "Y"); });
+      assert.equal(a.doc.state.body.toString(), "Three\nTwoY\nOne\nTwo");
+      assert.equal(a.history.undo(), true);
+      assert.equal(a.doc.state.body.toString(), "Three\nOne\nTwoY");
+      assert.equal(a.history.redo(), false);
+      assert.equal(a.doc.state.body.toString(), "Three\nOne\nTwoY");
+      // Typed in a copy the server never had, the text stays at its old place there
+      // (docs/concurrency.md), but appears once, and every writer converges.
+      const body = settled((doc) => doc.state.body.toString());
+      assert.deepEqual([body.replace("Y", ""), body.split("Y").length - 1], ["Three\nOne\nTwo", 1]);
     });
 
     it("chained with the other policies", () => {
