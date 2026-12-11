@@ -218,7 +218,7 @@ console.log(doc.state.items.toArray()); // [ 'Write docs', 'Ship', 'Added by the
 
 Only this writer's changes are recorded, and undo never overwrites a later change by someone else. It reverts a value, Map key, List element, Text mark or paragraph attribute only while it still holds what this writer wrote. A step that another writer has entirely replaced is skipped, and `undo()` moves on to the next one.
 
-Undoing a deletion inserts the element again at its place with a new ID, which later steps follow. A Counter is never superseded: undo adds the opposite of this writer's additions, so other writers' additions stay. See the [exact rules](reference.md#undo-and-redo).
+Undoing a deletion inserts the element again at its place with a new ID, which later steps follow. Undoing a [paragraph move](collections.md#move-paragraphs) moves the paragraphs back, with what others typed in them since. A Counter is never superseded: undo adds the opposite of this writer's additions, so other writers' additions stay. See the [exact rules](reference.md#undo-and-redo).
 
 To restore a whole document, apply a [saved snapshot](sync.md#versions-and-restore) with `restoreSnapshot(doc, snapshot)` on the client or `handler.restore(snapshot)` on the server.
 

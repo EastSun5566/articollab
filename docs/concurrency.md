@@ -104,6 +104,7 @@ const followMoves: Policy = ({ batch, concurrent }) => concurrent?.followMoves("
 - **The move arrived first.** What this batch typed, deleted, formatted or set in a paragraph that a concurrent commit moved applies to the copy. A paragraph moved twice is followed to its last copy.
 - **The typing arrived first.** When this batch moves paragraphs, what concurrent commits typed in them is typed again in the copy, after the copy of what its writer saw before it. Their deletions, paragraph attributes, marks and embed values carry over too. The text typed again marks what it copies, so the writer's later typing after it follows it as well.
 - **Two writers move the same paragraphs, or both move paragraphs to or from the top.** The first move to arrive wins, and the later one is taken back as a whole: what it moved stays, its copy goes, and the writer's later typing in its copy follows back. Every paragraph appears once.
+- **Undo and redo.** [Undoing](transactions.md#undo-and-redo) a move moves the paragraphs back, marked as a move too: they come from where they are now, with their attributes, marks and the text typed in them since, so typing concurrent with the undo follows them like any move. Paragraphs another writer moved or deleted since stay where they are. Redo moves them again.
 
 A copy goes between paragraphs: at the end of the paragraph its writer put it after, after anything typed there meanwhile.
 
@@ -125,6 +126,7 @@ The server needs to keep what each commit copies, so it records it with each com
 What it does not cover:
 
 - A writer that moves paragraphs while its earlier batches are still pending moves them as its copy shows them. When its copy differs from the server's, for example because the server took back its earlier move, the move can split or join paragraphs, or leave typing at the old place. The move loses as a whole when the paragraphs it takes hold other text its writer saw. Every writer still converges.
+- Undo knows only its own writer's moves. It follows the paragraph's line break when another writer's move to or from the top took it, but after several writers moved the same paragraphs, an undo can still join a paragraph to its neighbor or leave an empty one, as its writer's copy shows it. Every writer still converges.
 - Comments and cursors on a moved paragraph still become empty.
 - Only whole paragraphs move: `moveBlocks()` has no form for an arbitrary range.
 - The ProseMirror, Tiptap and CodeMirror bindings do not call `moveBlocks()` on drag and drop yet.
