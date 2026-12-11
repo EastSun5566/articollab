@@ -413,9 +413,19 @@ export function createUndoManager<S extends SchemaShape>(
     // A step that moved text is taken back as a move: what it moved comes back as a copy of where
     // the text is now, as it reads now, with the text typed in it since.
     const copies = new Map<string, Readonly<ElementId> | null>(), copiedTo = new Map<string, Readonly<ElementId>>();
-    const sources = new Set<string>();
+    // Within a step, a copy of a copy copies what the step started from. A copy the step deleted
+    // again, or of what the step typed, moved nothing: what it copies the step deleted or typed.
+    const stepCopies = new Map(entry.copies.map(({ copy, source }) => [idKey(copy), source]));
+    const origin = (source: Readonly<ElementId> | null) => {
+      for (let steps = stepCopies.size; source !== null && stepCopies.has(idKey(source)) && steps > 0; steps--) source = stepCopies.get(idKey(source))!;
+      return source;
+    };
+    const sources = new Set<string>(), copiedAny = new Set<string>();
     let starts = 0, stepStarts = 0, startCopy: Readonly<ElementId> | undefined;
-    for (const { copy, source } of entry.copies) {
+    for (const { copy, source: copied } of entry.copies) {
+      const source = origin(copied);
+      if (source !== null) copiedAny.add(idKey(source));
+      if (!after.has(copy) || (source !== null && !before.has(source))) continue;
       if (source !== null) sources.add(idKey(source)); else stepStarts++;
       const target = current(path, copy);
       if (!now.has(target)) continue;
@@ -427,7 +437,7 @@ export function createUndoManager<S extends SchemaShape>(
     const uncopied = new Map<string, Readonly<ElementId>>();
     if (stepStarts === 1) {
       for (const id of idsIn(entry.ranges)) {
-        if (before.has(id) && !after.has(id) && !sources.has(idKey(id))) uncopied.set(idKey(id), id);
+        if (before.has(id) && !after.has(id) && !copiedAny.has(idKey(id))) uncopied.set(idKey(id), id);
       }
     }
     const [stepTakerId] = uncopied.values();
