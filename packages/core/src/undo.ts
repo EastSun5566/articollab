@@ -421,10 +421,13 @@ export function createUndoManager<S extends SchemaShape>(
       return source;
     };
     const sources = new Set<string>(), copiedAny = new Set<string>();
+    // Copies the step deleted again, by where they are now, with what they copy: that comes back.
+    const deadCopies = new Map<string, Readonly<ElementId>>();
     let starts = 0, stepStarts = 0, startCopy: Readonly<ElementId> | undefined;
     for (const { copy, source: copied } of entry.copies) {
       const source = origin(copied);
       if (source !== null) copiedAny.add(idKey(source));
+      if (!after.has(copy) && source !== null && before.has(source)) deadCopies.set(idKey(current(path, copy)), source);
       if (!after.has(copy) || (source !== null && !before.has(source))) continue;
       if (source !== null) sources.add(idKey(source)); else stepStarts++;
       const target = current(path, copy);
@@ -519,8 +522,9 @@ export function createUndoManager<S extends SchemaShape>(
       let group: { copy: Readonly<ElementId>; elements: Readonly<ElementId>[] } | undefined;
       for (let index = 0; index < now.knownLength; index++) {
         const id = now.knownIdAt(index);
-        if (copies.has(idKey(id))) {
+        if (copies.has(idKey(id)) || deadCopies.has(idKey(id))) {
           if (toTop && copies.get(idKey(id)) === null) { group = undefined; continue; }
+          // Typed after a copy the step deleted again, it follows what that copy copied.
           group = { copy: id, elements: [] };
           carried.push(group);
         } else if (now.has(id) && !removed.has(idKey(id))) {
@@ -661,7 +665,7 @@ export function createUndoManager<S extends SchemaShape>(
       if (ids.length === 0) continue;
       const run = moving.filter((element) => element.copy === copy).map((element) => ({ ...element, target: element.id, copyOf: element.id }));
       writes.push(() => {
-        const source = copies.get(idKey(copy));
+        const source = copies.get(idKey(copy)) ?? deadCopies.get(idKey(copy));
         const anchor = source === null || source === undefined ? null : current(path, source);
         // Carried text is not this step's: earlier steps do not name it. Typed at the start of a
         // paragraph moved to the top, it goes to the text start.

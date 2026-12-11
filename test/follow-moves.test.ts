@@ -268,6 +268,19 @@ describe("concurrent.followMoves()", () => {
       }
     });
 
+    it("with text typed after a character the same step deleted, where that character comes back", () => {
+      const { a, b, send, sync, settled } = writers(Rich, follow, setup, {});
+      moveTwoUp(a.doc);
+      sync();
+      b.doc.state.body.insert(2, "B");
+      a.doc.state.body.delete(1, 1);
+      send(a);
+      send(b);
+      sync();
+      assert.equal(a.history.undo(), true);
+      assert.deepEqual(settled(view), { text: "One\nTwBo\nThree", headings: [null, 2, null] });
+    });
+
     it("after another writer moved paragraphs to or from the top around them", () => {
       // The line break before the moved paragraph changes hands: another move swaps it with the
       // text start, which takes it back in place of the text start.
