@@ -393,12 +393,14 @@ interface CommitMoves {
 function commitMoves(operations: TextOperations, copies: readonly TextCopy[], path: string, state: TextState): CommitMoves | undefined {
   if (copies.length === 0) return undefined;
   const deleted = new Map<string, ElementId>();
+  // Which deletion deleted each element: a move deletes what it moves and its line break at once.
+  const deletion = new Map<string, number>();
   const inserted = new Set<string>();
   // What each inserted element holds, to tell line breaks.
   const values = new Map<string, string>();
-  for (const operation of operations) {
+  for (const [index, operation] of operations.entries()) {
     if (operation.path !== path) continue;
-    eachElement(operation, (id) => inserted.add(elementKey(id)), (id) => deleted.set(elementKey(id), id));
+    eachElement(operation, (id) => inserted.add(elementKey(id)), (id) => { deleted.set(elementKey(id), id); deletion.set(elementKey(id), index); });
     if (operation.type === "text/insert") Array.from(operation.value).forEach((value, offset) => values.set(elementKey(copyId(operation.id, offset)), value));
   }
   const moved: CopyPair[] = [], undone: CopyPair[] = [], dropped: ElementId[] = [], lineBreaks: ElementId[] = [], starts: ElementId[] = [];
@@ -436,10 +438,13 @@ function commitMoves(operations: TextOperations, copies: readonly TextCopy[], pa
       }
     }
   }
-  // With other deletions in the commit, the line break the text start swapped with is the one next
-  // to the moved text.
+  // With other deletions in the commit, the line break the text start swapped with is the one the
+  // move deleted with what it moved, next to the moved text.
   const uncopied = [...deleted].filter(([key]) => !movedKeys.has(key) && !inserted.has(key)).map(([, id]) => id);
-  const taker = starts.length === 1 ? state.swapTaker(uncopied, moved.map(({ source }) => source), startFirst) : undefined;
+  const moving = new Set(moved.map(({ source }) => deletion.get(elementKey(source))));
+  const withMoved = uncopied.filter((id) => moving.has(deletion.get(elementKey(id))));
+  const taker = starts.length === 1
+    ? state.swapTaker(withMoved.length > 0 ? withMoved : uncopied, moved.map(({ source }) => source), startFirst) : undefined;
   const swap = taker === undefined ? undefined : { start: starts[0]!, taker: { bunchId: taker.bunchId, counter: taker.counter } };
   return moved.length === 0 && undone.length === 0 && swap === undefined ? undefined : { moved, undone, dropped, lineBreaks, swap };
 }
@@ -503,11 +508,11 @@ function hasMoved(follow: Follow, id: ElementId): boolean {
 /**
  * Where text typed right after `anchor` goes, or undefined when it stays: after where the nearest
  * element before it that is visible in `state` or moved ended up, or after what `typed` places it.
- * Text belongs to the paragraph of what it was typed after.
+ * Text belongs to the paragraph of what it was typed after. What `gone` holds counts as deleted.
  */
 function movedAnchor(
   follow: Follow, state: TextState, anchor: Anchor, typed?: ReadonlyMap<string, Anchor>, unseen?: ReadonlySet<string>,
-  walked: ReadonlySet<string> = new Set()
+  walked: ReadonlySet<string> = new Set(), gone?: ReadonlySet<string>
 ): Anchor | undefined {
   const fromStart = () => {
     const start = followStart(follow, null);
@@ -529,10 +534,10 @@ function movedAnchor(
       if (target !== null && walked.has(elementKey(target))) return false;
       // Where it ended up was deleted since: follow what is before that.
       if (target === null || state.has(target) || walked.size >= 8) return target;
-      return movedAnchor(follow, state, target, typed, unseen, new Set([...walked, elementKey(target)])) ?? target;
+      return movedAnchor(follow, state, target, typed, unseen, new Set([...walked, elementKey(target)]), gone) ?? target;
     }
     // A visible element that did not move: the text stays.
-    return state.has(id) ? undefined : false;
+    return state.has(id) && gone?.has(key) !== true ? undefined : false;
   };
   const from = state.knownIndexOf(anchor);
   for (let index = from; index >= 0; index--) {
@@ -688,7 +693,8 @@ function followIntoCopies(
       if (operation.type !== "text/insert" && operation.type !== "text/embed") continue;
       // A copy that another move made stays where that move put it.
       if (copied.has(elementKey(operation.id))) continue;
-      const target = movedAnchor(follow, before, operation.before, typed, unseen);
+      // What this batch deletes, its writer saw: text typed after it goes with the text before it.
+      const target = movedAnchor(follow, before, operation.before, typed, unseen, undefined, ownDeleted);
       if (target === undefined) continue;
       let at = target;
       const values = operation.type === "text/insert" ? Array.from(operation.value) : [""];
@@ -814,6 +820,11 @@ function movedParagraphs(
     return insert === undefined || insert.by !== source.clientId || insert.seq <= source.baseSeq;
   };
   const inside = new Set<string>();
+  // What the batch deletes besides: its writer saw it gone from the paragraphs it moves.
+  const deletes = new Set<string>();
+  for (const operation of operations) {
+    if (operation.path === path && operation.type === "text/delete") eachElement(operation, () => {}, (id) => deletes.add(elementKey(id)));
+  }
   const moves = (id: ElementId) => ownMoved.has(elementKey(id)) || dropped.has(elementKey(id));
   /** Whether the first visible element from a known index that the batch does not drop moves. */
   const movesNext = (from: number): boolean => {
@@ -835,8 +846,9 @@ function movedParagraphs(
         // A line break the batch drops with its copy ends the paragraphs, unless what follows moves too.
         if (before.valueFor(id) === "\n" && !movesNext(index + 1)) return true;
       } else if (!ownMoved.has(elementKey(id))) {
-        if (before.valueFor(id) === "\n") return true;
-        if (stray(id)) return false;
+        // A line break the batch deletes joins paragraphs: it ends them, unless what follows moves too.
+        if (before.valueFor(id) === "\n" && !(deletes.has(elementKey(id)) && movesNext(index + 1))) return true;
+        if (!deletes.has(elementKey(id)) && stray(id)) return false;
       }
       inside.add(elementKey(id));
     }

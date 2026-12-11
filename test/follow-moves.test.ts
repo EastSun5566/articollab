@@ -245,6 +245,46 @@ describe("concurrent.followMoves()", () => {
       send(a);
       assert.deepEqual(settled(view), { text: "XTwo\nTree\nOne", headings: [2, null, null] });
     });
+
+    it("even when the batch deleted the text right after the moved text, whose value the server no longer has", () => {
+      const { a, b, send, settled } = writers(Rich, follow, setup);
+      b.doc.transact(() => {
+        b.doc.state.body.delete(2, 1);
+        b.doc.state.body.moveBlocks(0, 1, 3);
+      });
+      a.doc.state.body.insert(4, "X");
+      send(b);
+      send(a);
+      assert.deepEqual(settled(view), { text: "XTwo\nThree\nOn", headings: [2, null, null] });
+    });
+
+    it("and keeps typing after a character the batch deleted in the moved paragraph", () => {
+      for (const [name, move, at, expected] of [
+        ["to the top", (doc: Doc) => { doc.state.body.delete(5, 1); moveTwoUp(doc); }, 6, { text: "TXo\nOne\nThree", headings: [2, null, null] }],
+        ["from the top", (doc: Doc) => { doc.state.body.delete(1, 1); doc.state.body.moveBlocks(0, 1, 3); }, 2, { text: "Two\nThree\nOXe", headings: [2, null, null] }],
+      ] as const) {
+        const { a, b, send, settled } = writers(Rich, follow, setup);
+        b.doc.transact(() => { move(b.doc); });
+        a.doc.state.body.insert(at, "X");
+        send(a);
+        send(b);
+        assert.deepEqual(settled(view), expected, name);
+      }
+    });
+  });
+
+  it("keeps typing in paragraphs a batch joins before or after moving them", () => {
+    for (const [name, act, expected] of [
+      ["joined, then moved to the top", (doc: Doc) => { doc.state.body.delete(7, 1); moveTwoUp(doc); }, { text: "TwoThreeX\nOne", headings: [2, null] }],
+      ["moved, then joined around where it was", (doc: Doc) => { doc.state.body.moveBlocks(1, 1, 3); doc.state.body.delete(3, 1); }, { text: "OneThreeX\nTwo", headings: [null, 2] }],
+    ] as const) {
+      const { a, b, send, settled } = writers(Rich, follow, setup);
+      b.doc.transact(() => { act(b.doc); });
+      a.doc.state.body.insert(13, "X");
+      send(a);
+      send(b);
+      assert.deepEqual(settled(view), expected, name);
+    }
   });
 
   it("does nothing without a move", () => {
