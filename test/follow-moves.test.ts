@@ -379,6 +379,24 @@ describe("concurrent.followMoves()", () => {
       }
     });
 
+    it("after the server took back a move whose undo is still pending", () => {
+      // The undo put new text in place of the paragraph. The server took the move back, so the
+      // paragraph is there again, and the writer moves it: the new text stands for the paragraph
+      // only in steps recorded before it, not in that move.
+      const { a, b, send, deliver, settled } = writers(Rich, follow, setup);
+      b.doc.state.body.moveBlocks(2, 1, 0);
+      send(b);
+      moveTwoUp(a.doc);
+      send(a);
+      assert.equal(a.history.undo(), true);
+      deliver(a);
+      assert.equal(a.doc.state.body.toString(), "Three\nOne\nTwo\nTwo");
+      a.doc.state.body.moveBlocks(2, 1, 1);
+      assert.equal(a.history.undo(), true);
+      assert.equal(a.doc.state.body.toString(), "Three\nOne\nTwo\nTwo");
+      assert.deepEqual(settled(view), { text: "Three\nOne\nTwo", headings: [null, null, 2] });
+    });
+
     it("chained with the other policies", () => {
       const chained: ServerResolver<typeof Draft.definition> = (context) => resolveConcurrent({ ...context, batch: {
         ...context.batch, operations: context.concurrent?.followMoves("body", context.batch.operations) ?? context.batch.operations,
