@@ -70,6 +70,12 @@ interface PathStep {
   readonly embeds: Readonly<ElementId>[];
   /** Text elements the step inserted as copies of others, as `moveBlocks()` marks them: `null` for the text start. */
   readonly copies: { readonly copy: Readonly<ElementId>; readonly source: Readonly<ElementId> | null }[];
+  /**
+   * Copies an undo deleted without bringing back what they copy, which was there again: redo
+   * leaves them deleted, as it cannot move the text again. With `TEXT_START`, the move went to the
+   * top: redo leaves the first paragraph's attributes too.
+   */
+  readonly kept: Set<string>;
   /** Counter paths: the net amount each key changed, summed over the step's batches ("" for a Counter). */
   readonly deltas: Map<string, number>;
 }
@@ -82,6 +88,9 @@ interface Step {
 
 type Collection =
   | RuntimeList<JsonValue> | RuntimeText | RuntimeMap<JsonValue> | RuntimeCounter | RuntimeCounterMap | Value<JsonValue>;
+
+/** In a step's kept copies: the first paragraph's attributes stay as they are too. */
+const TEXT_START = "start";
 
 function idKey(id: Readonly<ElementId>): string {
   return JSON.stringify([id.bunchId, id.counter]);
@@ -190,6 +199,8 @@ export function createUndoManager<S extends SchemaShape>(
   const positions = new Map<string, Map<string, Readonly<ElementId>>>();
   /** Orders steps and replacements: a replacement stands for an element only in steps recorded before it. */
   let clock = 0;
+  /** Per path, copies the undo running now deletes without bringing back what they copy. */
+  const keeping = new Map<string, Set<string>>();
   const listeners = new Set<() => void>();
   let recording: "edit" | "undo" | "redo" = "edit";
   let lastEdit = -Infinity, separate = true, destroyed = false;
@@ -262,7 +273,8 @@ export function createUndoManager<S extends SchemaShape>(
       let entry = entries.get(operation.path);
       if (entry === undefined) {
         entry = { before: step.before.get(operation.path)!, after: step.after.get(operation.path)!,
-          keys: new Set(), fields: new Map(), ids: [], ranges: [], marks: [], blocks: [], embeds: [], copies: [], deltas: new Map() };
+          keys: new Set(), fields: new Map(), ids: [], ranges: [], marks: [], blocks: [], embeds: [], copies: [],
+          kept: new Set(keeping.get(operation.path)), deltas: new Map() };
         entries.set(operation.path, entry);
       }
       switch (operation.type) {
@@ -326,6 +338,7 @@ export function createUndoManager<S extends SchemaShape>(
       existing.blocks.push(...entry.blocks);
       existing.embeds.push(...entry.embeds);
       existing.copies.push(...entry.copies);
+      for (const id of entry.kept) existing.kept.add(id);
       for (const [key, delta] of entry.deltas) existing.deltas.set(key, (existing.deltas.get(key) ?? 0) + delta);
     }
   }
@@ -522,7 +535,7 @@ export function createUndoManager<S extends SchemaShape>(
       seen.add(idKey(id));
       const target = current(path, id, stamp), was = before.has(id), is = after.has(id);
       if (!was && is && now.has(target)) inserted.push(target);
-      else if (was && !is && !now.has(target) && now.knows(target)) {
+      else if (was && !is && !now.has(target) && now.knows(target) && !entry.kept.has(idKey(id))) {
         const copy = copiedTo.get(idKey(id)) ?? adopted.get(idKey(id));
         // Moved, and its copy deleted since: it stays deleted.
         if (copy === undefined && idKey(id) !== swappedAway && (sources.has(idKey(id)) || (idKey(id) === stepTaker && taker === undefined))) continue;
@@ -563,7 +576,8 @@ export function createUndoManager<S extends SchemaShape>(
     // Marks first: later writes insert elements that exact mark ranges must not cover.
     const writes: (() => void)[] = [
       ...markReverts(entry, before, after, now, (id) => current(path, id, stamp), sourceOf(path, stamp), writer.mark),
-      ...blockReverts(entry, before, after, now, (id) => current(path, id, stamp), writer.block),
+      ...blockReverts(entry.kept.has(TEXT_START) ? { ...entry, blocks: entry.blocks.filter(({ id }) => id !== null) } : entry,
+        before, after, now, (id) => current(path, id, stamp), writer.block),
       ...embedReverts(entry, before, after, now, (id) => current(path, id, stamp), writer.set),
     ];
     // Moved back from the top, the line break that now starts the first paragraph left goes, so
@@ -581,7 +595,20 @@ export function createUndoManager<S extends SchemaShape>(
     const replaced = first !== startCopy;
     const removing = [...inserted.filter((id) => !replaced || startCopy === undefined || !equalsId(id, startCopy)),
       ...replaced && first !== undefined ? [first] : [], ...adopted.values(), ...moving.map(({ id }) => id)];
-    if (removing.length > 0) writes.push(() => { writer.delete(removing); });
+    if (removing.length > 0) {
+      writes.push(() => {
+        // A copy whose text is there again, which the undo does not bring back, goes alone, as does
+        // a new line break no line break comes back in place of: redo leaves them deleted.
+        const restored = new Set(deleted.flatMap(({ copyOf }) => copyOf === null || copyOf === undefined ? [] : [idKey(copyOf)]));
+        const start = lead !== undefined || deleted.some(({ copyOf }) => copyOf === null);
+        const kept = keeping.get(path) ?? new Set<string>();
+        for (const [key, source] of copies) if (source === null ? !start : !restored.has(key)) kept.add(key);
+        // The first paragraph's attributes went with the move to the top, which stays.
+        if ([...copies.values()].includes(null) && !start) kept.add(TEXT_START);
+        if (kept.size > 0) keeping.set(path, kept);
+        writer.delete(removing);
+      });
+    }
     /**
      * Inserts elements after `anchor` in order, each embed on its own, and returns the new IDs.
      * With `stand`, each new element stands for the one it reinserts in earlier steps.
@@ -887,6 +914,7 @@ export function createUndoManager<S extends SchemaShape>(
           doc.transact(() => { for (const write of writes) write(); });
         } finally {
           recording = "edit";
+          keeping.clear();
         }
         stack.pop();
         endGroups();

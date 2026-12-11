@@ -397,6 +397,24 @@ describe("concurrent.followMoves()", () => {
       assert.deepEqual(settled(view), { text: "Three\nOne\nTwo", headings: [null, null, 2] });
     });
 
+    it("and leaves nothing to redo when its paragraph was there again", () => {
+      // The move lost on the server, and its writer moved the copy on and took that back: the
+      // writer sees the paragraph twice until the undo takes the copy away. Redo cannot move the
+      // paragraph again, so it does not type the copy back.
+      const { a, b, send, deliver, settled } = writers(Rich, follow, setup);
+      b.doc.state.body.moveBlocks(2, 1, 0);
+      send(b);
+      moveTwoUp(a.doc);
+      send(a);
+      a.doc.state.body.moveBlocks(0, 1, 3);
+      assert.equal(a.history.undo(), true);
+      deliver(a);
+      assert.equal(a.doc.state.body.toString(), "Three\nTwo\nOne\nTwo");
+      assert.equal(a.history.undo(), true);
+      assert.equal(a.history.redo(), false);
+      assert.deepEqual(settled(view), { text: "Three\nOne\nTwo", headings: [null, null, 2] });
+    });
+
     it("chained with the other policies", () => {
       const chained: ServerResolver<typeof Draft.definition> = (context) => resolveConcurrent({ ...context, batch: {
         ...context.batch, operations: context.concurrent?.followMoves("body", context.batch.operations) ?? context.batch.operations,
