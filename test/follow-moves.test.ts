@@ -209,6 +209,86 @@ describe("concurrent.followMoves()", () => {
     assert.deepEqual(settled(view), { text: "One\nTwoX", headings: [null, 2] });
   });
 
+  describe("finds the line break a move to or from the top swaps among the batch's other deletions", () => {
+    it("so a move to the top that loses goes back whole, and the deletion stays", () => {
+      const { a, b, send, settled } = writers(Rich, follow, setup);
+      a.doc.state.body.moveBlocks(2, 1, 0);
+      b.doc.transact(() => {
+        b.doc.state.body.moveBlocks(1, 1, 0);
+        b.doc.state.body.delete(5, 1);
+      });
+      send(a);
+      send(b);
+      assert.deepEqual(settled(view), { text: "Three\nOe\nTwo", headings: [null, null, 2] });
+    });
+
+    it("so typing at the start of a paragraph moved to the top goes with it", () => {
+      const { a, b, send, settled } = writers(Rich, follow, setup);
+      b.doc.transact(() => {
+        b.doc.state.body.moveBlocks(2, 1, 0);
+        b.doc.state.body.delete(7, 1);
+      });
+      a.doc.state.body.insert(8, "X");
+      send(b);
+      send(a);
+      assert.deepEqual(settled(view), { text: "XThree\nOe\nTwo", headings: [null, null, 2] });
+    });
+
+    it("so typing at the start of the paragraph that becomes first goes there", () => {
+      const { a, b, send, settled } = writers(Rich, follow, setup);
+      b.doc.transact(() => {
+        b.doc.state.body.moveBlocks(0, 1, 3);
+        b.doc.state.body.delete(5, 1);
+      });
+      a.doc.state.body.insert(4, "X");
+      send(b);
+      send(a);
+      assert.deepEqual(settled(view), { text: "XTwo\nTree\nOne", headings: [2, null, null] });
+    });
+
+    it("even when the batch deleted the text right after the moved text, whose value the server no longer has", () => {
+      const { a, b, send, settled } = writers(Rich, follow, setup);
+      b.doc.transact(() => {
+        b.doc.state.body.delete(2, 1);
+        b.doc.state.body.moveBlocks(0, 1, 3);
+      });
+      a.doc.state.body.insert(4, "X");
+      send(b);
+      send(a);
+      assert.deepEqual(settled(view), { text: "XTwo\nThree\nOn", headings: [2, null, null] });
+    });
+
+    it("and keeps typing after a character the batch deleted in the moved paragraph", () => {
+      for (const [name, move, at, expected] of [
+        ["to the top", (doc: Doc) => { doc.state.body.delete(5, 1); moveTwoUp(doc); }, 6, { text: "TXo\nOne\nThree", headings: [2, null, null] }],
+        ["from the top", (doc: Doc) => { doc.state.body.delete(1, 1); doc.state.body.moveBlocks(0, 1, 3); }, 2, { text: "Two\nThree\nOXe", headings: [2, null, null] }],
+      ] as const) {
+        const { a, b, send, settled } = writers(Rich, follow, setup);
+        b.doc.transact(() => { move(b.doc); });
+        a.doc.state.body.insert(at, "X");
+        send(a);
+        send(b);
+        assert.deepEqual(settled(view), expected, name);
+      }
+    });
+  });
+
+  it("keeps typing in paragraphs a batch joins before or after moving them", () => {
+    for (const [name, act, expected] of [
+      ["joined, then moved to the top", (doc: Doc) => { doc.state.body.delete(7, 1); moveTwoUp(doc); }, { text: "TwoThreeX\nOne", headings: [2, null] }],
+      ["joined with text deleted across the line break, then moved to the top", (doc: Doc) => { doc.state.body.delete(7, 2); moveTwoUp(doc); },
+        { text: "TwohreeX\nOne", headings: [2, null] }],
+      ["moved, then joined around where it was", (doc: Doc) => { doc.state.body.moveBlocks(1, 1, 3); doc.state.body.delete(3, 1); }, { text: "OneThreeX\nTwo", headings: [null, 2] }],
+    ] as const) {
+      const { a, b, send, settled } = writers(Rich, follow, setup);
+      b.doc.transact(() => { act(b.doc); });
+      a.doc.state.body.insert(13, "X");
+      send(a);
+      send(b);
+      assert.deepEqual(settled(view), expected, name);
+    }
+  });
+
   it("does nothing without a move", () => {
     assert.deepEqual(run(typeAt("X", 0), typeAt("Y", 13)), twice({ text: "XOne\nTwo\nThreeY", headings: [null, 2, null] }));
   });
@@ -291,6 +371,31 @@ describe("concurrent.followMoves()", () => {
         assert.equal(a.history.canUndo, false, `${name}: one step`);
         assert.equal(a.history.redo(), true, name);
         assert.deepEqual(settled(view), moved, name);
+      }
+    });
+
+    it("to or from the top, with text the same step deleted in another paragraph", () => {
+      for (const [name, act] of [
+        ["to the top", (doc: Doc) => { moveTwoUp(doc); doc.state.body.delete(5, 1); }],
+        ["from the top", (doc: Doc) => { doc.state.body.moveBlocks(0, 1, 3); doc.state.body.delete(5, 1); }],
+        ["to the top, deleted first", (doc: Doc) => { doc.state.body.delete(1, 1); doc.state.body.moveBlocks(1, 1, 0); }],
+      ] as const) {
+        for (const grouping of ["transaction", "group"] as const) {
+          const { a, sync, settled } = writers(Rich, follow, setup);
+          if (grouping === "transaction") a.doc.transact(() => { act(a.doc); });
+          else {
+            const end = a.history.startGroup();
+            act(a.doc);
+            end();
+          }
+          sync();
+          const moved = view(a.doc);
+          assert.equal(a.history.undo(), true, `${name}, ${grouping}`);
+          assert.deepEqual(settled(view), { text: "One\nTwo\nThree", headings: [null, 2, null] }, `${name}, ${grouping}`);
+          assert.equal(a.history.canUndo, false, `${name}, ${grouping}: one step`);
+          assert.equal(a.history.redo(), true, `${name}, ${grouping}`);
+          assert.deepEqual(settled(view), moved, `${name}, ${grouping}`);
+        }
       }
     });
 

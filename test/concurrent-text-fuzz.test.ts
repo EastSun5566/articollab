@@ -100,6 +100,11 @@ interface MoveMode {
    * server took back, and see paragraphs the server does not have.
    */
   readonly current: boolean;
+  /**
+   * Whether typing or deleting that joins a move's undo step goes in the move's own transaction,
+   * before or after it, so one batch moves and edits, as editor bindings may send it.
+   */
+  readonly transact?: boolean;
 }
 
 /**
@@ -181,14 +186,28 @@ function runMoves(seed: number, steps: number, mode: MoveMode) {
         const current = body.blocks();
         const from = pick(current.length), moved = 1 + pick(Math.min(2, current.length - from));
         // Sometimes typing or deleting joins the move's undo step.
-        const end = pick(2) === 0 ? writer.history.startGroup() : undefined;
-        body.moveBlocks(from, moved, pick(current.length + 1));
-        if (end !== undefined) {
+        const grouped = pick(2) === 0;
+        const end = grouped && mode.transact !== true ? writer.history.startGroup() : undefined;
+        const to = pick(current.length + 1);
+        const edit = () => {
           const now = body.toString(), each = body.blocks(), target = each[pick(each.length)]!;
           const at = target.index + 1 + pick(target.length), first = now[target.index] ?? "", previous = now[at - 1] ?? "";
           if (pick(2) === 0) {
             if (/[A-E]/.test(first)) body.insert(at, (/[A-Ea-e]/.test(previous) ? previous : first).toLowerCase());
           } else if (/[a-e]/.test(now[at] ?? "")) body.delete(at, 1);
+        };
+        if (!grouped) body.moveBlocks(from, moved, to);
+        else if (end === undefined) {
+          // Typing or deleting changes no paragraph, so the move's paragraphs stay where they were.
+          const editFirst = pick(2) === 0;
+          writer.doc.transact(() => {
+            if (editFirst) edit();
+            body.moveBlocks(from, moved, to);
+            if (!editFirst) edit();
+          });
+        } else {
+          body.moveBlocks(from, moved, to);
+          edit();
           end();
         }
         break;
@@ -235,5 +254,10 @@ describe("followMoves on concurrent edits, under random edits and moves", () => 
 
   it("keeps every paragraph's text once, converging every writer, when writers move with batches pending", () => {
     runAll({ movers: "every", current: false });
+  });
+
+  it("keeps typing in its paragraph while writers move and edit in one batch, undoing one writer's", () => {
+    runAll({ movers: "one", current: true, transact: true });
+    runAll({ movers: "every", current: true, transact: true });
   });
 });
