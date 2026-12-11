@@ -386,8 +386,11 @@ interface CommitMoves {
   readonly swap: { readonly start: ElementId; readonly taker: ElementId } | undefined;
 }
 
-/** What `operations`, one commit's, did with `copies` at `path`, or undefined when they moved nothing. */
-function commitMoves(operations: TextOperations, copies: readonly TextCopy[], path: string): CommitMoves | undefined {
+/**
+ * What `operations`, one commit's, did with `copies` at `path`, or undefined when they moved
+ * nothing. `state` knows every element the commit names.
+ */
+function commitMoves(operations: TextOperations, copies: readonly TextCopy[], path: string, state: TextState): CommitMoves | undefined {
   if (copies.length === 0) return undefined;
   const deleted = new Map<string, ElementId>();
   const inserted = new Set<string>();
@@ -400,15 +403,22 @@ function commitMoves(operations: TextOperations, copies: readonly TextCopy[], pa
   }
   const moved: CopyPair[] = [], undone: CopyPair[] = [], dropped: ElementId[] = [], lineBreaks: ElementId[] = [], starts: ElementId[] = [];
   const movedKeys = new Set<string>();
+  // Whether the new line break starts the copies, as it does moved from the top.
+  let startFirst = false, copied = false;
   for (const copy of copies) {
     if (copy.path !== path) continue;
     for (const range of copy.copyOf) {
       if (range.start === null) {
         // A new line break the commit deletes too belongs to a move taken back: it swaps nothing.
         const start = copyId(copy.id, range.offset);
-        if (!deleted.has(elementKey(start))) starts.push(start);
+        if (!deleted.has(elementKey(start))) {
+          starts.push(start);
+          startFirst = !copied;
+        }
+        copied = true;
         continue;
       }
+      copied = true;
       for (let offset = 0; offset < range.count; offset++) {
         const source = copyId(range.start, offset), target = copyId(copy.id, range.offset + offset);
         if (deleted.has(elementKey(target))) {
@@ -426,8 +436,11 @@ function commitMoves(operations: TextOperations, copies: readonly TextCopy[], pa
       }
     }
   }
-  const uncopied = [...deleted].filter(([key]) => !movedKeys.has(key) && !inserted.has(key));
-  const swap = starts.length === 1 && uncopied.length === 1 ? { start: starts[0]!, taker: uncopied[0]![1] } : undefined;
+  // With other deletions in the commit, the line break the text start swapped with is the one next
+  // to the moved text.
+  const uncopied = [...deleted].filter(([key]) => !movedKeys.has(key) && !inserted.has(key)).map(([, id]) => id);
+  const taker = starts.length === 1 ? state.swapTaker(uncopied, moved.map(({ source }) => source), startFirst) : undefined;
+  const swap = taker === undefined ? undefined : { start: starts[0]!, taker: { bunchId: taker.bunchId, counter: taker.counter } };
   return moved.length === 0 && undone.length === 0 && swap === undefined ? undefined : { moved, undone, dropped, lineBreaks, swap };
 }
 
@@ -897,7 +910,7 @@ function followMoves(
   const follow: Follow = { edges: new Map(), swaps: [], undone: new Set(), earlier: new Map() };
   let undone = false;
   for (const { commit, copies } of commits) {
-    const moves = commitMoves(commit.operations, copies ?? [], path);
+    const moves = commitMoves(commit.operations, copies ?? [], path, before);
     if (moves === undefined) continue;
     const mine = commit.source.clientId === source.clientId;
     addMoves(follow, moves, mine);
@@ -912,7 +925,7 @@ function followMoves(
   if (undone) {
     for (const { commit, copies } of source.retained(0).commits) {
       if (commit.serverSeq > source.baseSeq) break;
-      const moves = commitMoves(commit.operations, copies ?? [], path);
+      const moves = commitMoves(commit.operations, copies ?? [], path, before);
       for (const { source: moved, copy } of moves?.moved ?? []) follow.earlier!.set(elementKey(moved), copy);
     }
   }
@@ -932,7 +945,7 @@ function followMoves(
       eachElement(operation, (id) => typing.add(elementKey(id)), () => {});
     }
   }
-  const own = commitMoves(operations, ownCopies(operations, path), path);
+  const own = commitMoves(operations, ownCopies(operations, path), path, before);
   // What this batch moves: what it copies, and the line break that swaps with the text start.
   const ownMoved = new Set((own?.moved ?? []).map(({ source: moved }) => elementKey(moved)));
   if (own?.swap !== undefined) ownMoved.add(elementKey(own.swap.taker));

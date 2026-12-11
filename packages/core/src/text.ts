@@ -542,6 +542,34 @@ export class TextState {
     return this.idList.knownIds.at(index);
   }
 
+  /**
+   * The line break a move to or from the top swapped with the text start: of `candidates`, the
+   * elements the move's batch deleted without copying them, the line break `moveBlocks()` puts
+   * next to the moved text. Moved to the top, the new line break ends the copy and the taker comes
+   * right before the moved text; moved from the top, the new line break starts the copy and the
+   * taker comes right after it. By known order, as tombstones may have lost their values.
+   */
+  swapTaker(candidates: readonly Readonly<ElementId>[], sources: readonly Readonly<ElementId>[], startFirst: boolean): Readonly<ElementId> | undefined {
+    if (candidates.length === 1) return candidates[0];
+    // The moved text's last element, or its first.
+    let bound: number | undefined;
+    for (const id of sources) {
+      if (!this.knows(id)) continue;
+      const index = this.knownIndexOf(id);
+      if (bound === undefined || (startFirst ? index > bound : index < bound)) bound = index;
+    }
+    if (bound === undefined) return undefined;
+    let taker: Readonly<ElementId> | undefined, best = startFirst ? Infinity : -Infinity;
+    for (const id of candidates) {
+      if (!this.knows(id)) continue;
+      const value = this.valueStore.get(id);
+      if (value !== undefined && value !== "\n") continue;
+      const index = this.knownIndexOf(id);
+      if (startFirst ? index > bound && index < best : index < bound && index > best) { taker = id; best = index; }
+    }
+    return taker;
+  }
+
   /** How many elements are known, tombstones included. */
   get knownLength(): number {
     return this.idList.knownIds.length;

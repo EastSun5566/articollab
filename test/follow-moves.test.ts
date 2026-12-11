@@ -209,6 +209,44 @@ describe("concurrent.followMoves()", () => {
     assert.deepEqual(settled(view), { text: "One\nTwoX", headings: [null, 2] });
   });
 
+  describe("finds the line break a move to or from the top swaps among the batch's other deletions", () => {
+    it("so a move to the top that loses goes back whole, and the deletion stays", () => {
+      const { a, b, send, settled } = writers(Rich, follow, setup);
+      a.doc.state.body.moveBlocks(2, 1, 0);
+      b.doc.transact(() => {
+        b.doc.state.body.moveBlocks(1, 1, 0);
+        b.doc.state.body.delete(5, 1);
+      });
+      send(a);
+      send(b);
+      assert.deepEqual(settled(view), { text: "Three\nOe\nTwo", headings: [null, null, 2] });
+    });
+
+    it("so typing at the start of a paragraph moved to the top goes with it", () => {
+      const { a, b, send, settled } = writers(Rich, follow, setup);
+      b.doc.transact(() => {
+        b.doc.state.body.moveBlocks(2, 1, 0);
+        b.doc.state.body.delete(7, 1);
+      });
+      a.doc.state.body.insert(8, "X");
+      send(b);
+      send(a);
+      assert.deepEqual(settled(view), { text: "XThree\nOe\nTwo", headings: [null, null, 2] });
+    });
+
+    it("so typing at the start of the paragraph that becomes first goes there", () => {
+      const { a, b, send, settled } = writers(Rich, follow, setup);
+      b.doc.transact(() => {
+        b.doc.state.body.moveBlocks(0, 1, 3);
+        b.doc.state.body.delete(5, 1);
+      });
+      a.doc.state.body.insert(4, "X");
+      send(b);
+      send(a);
+      assert.deepEqual(settled(view), { text: "XTwo\nTree\nOne", headings: [2, null, null] });
+    });
+  });
+
   it("does nothing without a move", () => {
     assert.deepEqual(run(typeAt("X", 0), typeAt("Y", 13)), twice({ text: "XOne\nTwo\nThreeY", headings: [null, 2, null] }));
   });
