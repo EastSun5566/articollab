@@ -1,5 +1,5 @@
 import { equalsId, type ElementId } from "articulated";
-import { concurrentChanges, type ConcurrentChanges, type RetainedCommit } from "./concurrent.ts";
+import { concurrentChanges, type ConcurrentChanges, type MapValueBefore, type RetainedCommit } from "./concurrent.ts";
 
 import {
   freezeListOperation,
@@ -300,6 +300,15 @@ export interface ServerCheckpoint<
    * there are none, and before 0.17.
    */
   readonly historyCopies?: readonly (readonly [serverSeq: number, copies: readonly TextCopy[]])[];
+  /**
+   * `[serverSeq, values]` for the history commits that set, updated or deleted Map keys, in order:
+   * the value each key had before the commit, without `value` when it was absent, and the
+   * batch's own operations on the key as `sent` where the commit differs from them, for
+   * `concurrent.mergeMapSets()`. Pairs for commits not in `history` are ignored. Absent when there
+   * are none, and before 0.17. A history commit that changes a Map key without a pair, as from
+   * before 0.17, has unknown values: so do the commits before it.
+   */
+  readonly historyMapBefore?: readonly (readonly [serverSeq: number, values: readonly MapValueBefore[]])[];
 }
 
 /**
@@ -458,6 +467,9 @@ function restoreServerCheckpoint<S extends SchemaShape>(
   readonly history: readonly ServerCommit<DocumentOperation<S>>[];
   readonly baseSeqs: Map<number, number>;
   readonly copies: Map<number, readonly TextCopy[]>;
+  readonly mapBefore: Map<number, readonly MapValueBefore[]>;
+  /** The first commit whose Map values before it are known. */
+  readonly mapBeforeFrom: number;
   readonly nextServerSeq: number;
 } {
   // Use the same structural and cross-entry validation at both restore boundaries.
@@ -466,6 +478,7 @@ function restoreServerCheckpoint<S extends SchemaShape>(
   const kept = new Set(owned.history.map((commit) => commit.serverSeq));
   const baseSeqs = new Map((owned.historyBaseSeqs ?? []).filter(([serverSeq]) => kept.has(serverSeq)));
   const copies = new Map((owned.historyCopies ?? []).filter(([serverSeq]) => kept.has(serverSeq)));
+  const mapBefore = new Map((owned.historyMapBefore ?? []).filter(([serverSeq]) => kept.has(serverSeq)));
   return {
     states: initialStates(schema, owned.snapshot),
     clients: new Map(owned.clients.map((entry) => [entry.clientId, entry.replay])),
@@ -473,6 +486,8 @@ function restoreServerCheckpoint<S extends SchemaShape>(
     history: owned.history,
     baseSeqs,
     copies,
+    mapBefore,
+    mapBeforeFrom: knownMapBeforeFrom(owned.history, mapBefore, initialStates(schema, undefined)),
     nextServerSeq: owned.snapshot.serverSeq + 1,
   };
 }
@@ -717,6 +732,60 @@ function withoutCopies<TOperation extends Operation>(
     return Object.freeze(rest) as TOperation;
   });
   return { operations: Object.freeze(plain), copies: Object.freeze(copies) };
+}
+
+const noValuesBefore: readonly MapValueBefore[] = Object.freeze([]);
+
+/**
+ * The first history commit after the last one that changes a Map key with no values before it
+ * recorded, as in history from before 0.17. Commits without Map changes count as known: a batch's
+ * own Map operations that its commit dropped are unknown there too, but only from before 0.17.
+ */
+function knownMapBeforeFrom(
+  history: readonly ServerCommit[], mapBefore: ReadonlyMap<number, readonly MapValueBefore[]>,
+  states: ReadonlyMap<string, CollectionState>
+): number {
+  for (let index = history.length - 1; index >= 0; index--) {
+    const commit = history[index]!;
+    if (mapBefore.has(commit.serverSeq)) continue;
+    if (commit.operations.some((operation) => (operation.type === "map/set" || operation.type === "map/update" ||
+      operation.type === "map/delete") && states.get(operation.path) instanceof MapState)) return commit.serverSeq + 1;
+  }
+  return 1;
+}
+
+/**
+ * The value each Map key that `operations` or the batch's own `sent` operations set, update or
+ * delete had in `states`, each key once, with the batch's operations on it where they differ.
+ */
+function mapValuesBefore(
+  states: ReadonlyMap<string, CollectionState>, operations: readonly Operation[], sent: readonly Operation[]
+): readonly MapValueBefore[] {
+  type Entry = { value: JsonValue | undefined; committed: MapOperation[]; sent: MapOperation[] };
+  const paths = new Map<string, Map<string, Entry>>();
+  const add = (list: readonly Operation[], side: "committed" | "sent") => {
+    for (const operation of list) {
+      if (operation.type !== "map/set" && operation.type !== "map/update" && operation.type !== "map/delete") continue;
+      const state = states.get(operation.path);
+      if (!(state instanceof MapState)) continue;
+      let keys = paths.get(operation.path);
+      if (keys === undefined) paths.set(operation.path, keys = new Map<string, Entry>());
+      let entry = keys.get(operation.key);
+      if (entry === undefined) keys.set(operation.key, entry = { value: state.get(operation.key), committed: [], sent: [] });
+      entry[side].push(operation);
+    }
+  };
+  add(operations, "committed");
+  if (sent !== operations) add(sent, "sent");
+  const values: MapValueBefore[] = [];
+  for (const [path, keys] of paths) {
+    for (const [key, { value, committed, sent: own }] of keys) {
+      const same = sent === operations || (own.length === committed.length &&
+        own.every((operation, index) => operation === committed[index] || jsonEquals(operation, committed[index])));
+      values.push(Object.freeze({ path, key, ...(value === undefined ? {} : { value }), ...(same ? {} : { sent: Object.freeze(own) }) }));
+    }
+  }
+  return Object.freeze(values);
 }
 
 /** `copies` as a field to spread, when there are any. */
@@ -1615,6 +1684,10 @@ export class ServerDocument<S extends SchemaShape> {
   private readonly baseSeqs: Map<number, number>;
   /** What each retained commit's insertions copy, by server sequence, when any do. */
   private readonly copies: Map<number, readonly TextCopy[]>;
+  /** The value before each retained commit of each Map key it changed, by server sequence. */
+  private readonly mapBefore: Map<number, readonly MapValueBefore[]>;
+  /** The first commit whose Map values before it are known: later than history restored without them. */
+  private readonly mapBeforeFrom: number;
   private readonly resolve: ServerResolver<S> | undefined;
   private readonly schema: DocumentSchema<S>;
   private readonly definition: Readonly<S>;
@@ -1663,6 +1736,8 @@ export class ServerDocument<S extends SchemaShape> {
     const firstKept = this.history[0]?.serverSeq ?? Infinity;
     this.baseSeqs = new Map([...restored?.baseSeqs ?? []].filter(([serverSeq]) => serverSeq >= firstKept));
     this.copies = new Map([...restored?.copies ?? []].filter(([serverSeq]) => serverSeq >= firstKept));
+    this.mapBefore = new Map([...restored?.mapBefore ?? []].filter(([serverSeq]) => serverSeq >= firstKept));
+    this.mapBeforeFrom = restored?.mapBeforeFrom ?? 1;
     this.nextServerSeq = restored?.nextServerSeq ?? 1;
     this.resolve = options.resolve;
     if (options.log !== undefined) this.applyLog(schema, options.log);
@@ -1694,11 +1769,13 @@ export class ServerDocument<S extends SchemaShape> {
         }
         if (commit === null) continue;
         if (commit.serverSeq !== this.nextServerSeq) throw new Error(`${at} has server sequence ${commit.serverSeq}, not ${this.nextServerSeq}`);
-        const next = new Map(this.authoritativeStates);
+        const before = this.authoritativeStates;
+        const next = new Map(before);
         applyOperations(next, commit.operations);
         this.authoritativeStates = next;
         if (entry.type === "batch") this.clients.set(entry.batch.clientId, Object.freeze({ batch: entry.batch, commit }));
-        this.retain(commit, entry.type === "batch" ? entry.batch.baseSeq : commit.serverSeq - 1, entry.copies ?? []);
+        this.retain(commit, entry.type === "batch" ? entry.batch.baseSeq : commit.serverSeq - 1, entry.copies ?? [], before,
+          entry.type === "batch" ? entry.batch.operations : commit.operations);
         this.nextServerSeq++;
       }
     }
@@ -1823,7 +1900,16 @@ export class ServerDocument<S extends SchemaShape> {
       history: Object.freeze(this.history.slice(this.historyStart)),
       ...this.historyBaseSeqs(),
       ...this.historyCopies(),
+      ...this.historyMapBefore(),
     });
+  }
+
+  private historyMapBefore(): Pick<ServerCheckpoint<S>, "historyMapBefore"> {
+    const pairs = this.history.slice(this.historyStart).flatMap((commit) => {
+      const values = this.mapBefore.get(commit.serverSeq);
+      return values === undefined ? [] : [Object.freeze([commit.serverSeq, values] as const)];
+    });
+    return pairs.length === 0 ? {} : { historyMapBefore: Object.freeze(pairs) };
   }
 
   private historyCopies(): Pick<ServerCheckpoint<S>, "historyCopies"> {
@@ -1855,6 +1941,18 @@ export class ServerDocument<S extends SchemaShape> {
       clientId: batch.clientId, baseSeq: batch.baseSeq, states,
       retained: (from) => this.retainedAfter(from, watermark),
       serverSeq: watermark + 1,
+      validMapValue: (path, key, value) => {
+        const descriptor = Object.hasOwn(this.definition, path) ? this.definition[path] : undefined;
+        const payload = descriptor === undefined || !("payload" in descriptor) ? undefined : descriptor.payload;
+        if (payload === undefined) return true;
+        try {
+          checkPayload(payload, value, [path, key]);
+          return true;
+        } catch (error) {
+          if (error instanceof PayloadValidationError) return false;
+          throw error;
+        }
+      },
     });
   }
 
@@ -1870,6 +1968,7 @@ export class ServerDocument<S extends SchemaShape> {
       const copies = this.copies.get(commit.serverSeq);
       commits.push({
         commit, baseSeq: this.baseSeqs.get(commit.serverSeq) ?? commit.serverSeq - 1, ...copiesField(copies ?? []),
+        ...(commit.serverSeq < this.mapBeforeFrom ? {} : { mapBefore: this.mapBefore.get(commit.serverSeq) ?? noValuesBefore }),
       });
     }
     return { from: start, commits };
@@ -1893,16 +1992,20 @@ export class ServerDocument<S extends SchemaShape> {
 
   /** Appends to retained history in amortized O(1); runs only after the commit is fully applied. */
   private retain(
-    commit: ServerCommit<DocumentOperation<S>>, baseSeq: number | undefined, copies: readonly TextCopy[]
+    commit: ServerCommit<DocumentOperation<S>>, baseSeq: number | undefined, copies: readonly TextCopy[],
+    before: ReadonlyMap<string, CollectionState>, sent: readonly Operation[]
   ): void {
     if (this.maxHistory === 0) return;
     this.history.push(commit);
     if (baseSeq !== undefined) this.baseSeqs.set(commit.serverSeq, baseSeq);
     if (copies.length > 0) this.copies.set(commit.serverSeq, copies);
+    const mapBefore = mapValuesBefore(before, commit.operations, sent);
+    if (mapBefore.length > 0) this.mapBefore.set(commit.serverSeq, mapBefore);
     if (this.history.length - this.historyStart > this.maxHistory) {
       const evicted = this.history[this.historyStart]!.serverSeq;
       this.baseSeqs.delete(evicted);
       this.copies.delete(evicted);
+      this.mapBefore.delete(evicted);
       this.historyStart++;
     }
     // Compact once the evicted prefix is at least as long as the retained window.
@@ -2040,9 +2143,12 @@ export class ServerDocument<S extends SchemaShape> {
         source: Object.freeze({ clientId: ownedBatch.clientId, seq: ownedBatch.seq }),
         operations,
       });
+      const before = this.authoritativeStates;
       this.authoritativeStates = nextAuthoritativeStates;
       if (!trusted) this.clients.set(ownedBatch.clientId, Object.freeze({ batch: ownedBatch, commit }));
-      this.retain(commit, ownedBatch.baseSeq, copies);
+      // Committed as sent: the resolver returned the batch's own operations, and they applied.
+      const asSent = resolvedOperations === incomingOperations && (operations.length > 0 || incomingOperations.length === 0);
+      this.retain(commit, ownedBatch.baseSeq, copies, before, asSent ? operations : incomingOperations);
       this.nextServerSeq++;
       return { receipt: Object.freeze({ commit, replayed: false }), copies };
     } finally {

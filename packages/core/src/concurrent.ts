@@ -1,14 +1,16 @@
 import type { ElementId } from "articulated";
 import type { Cursor } from "./cursor.ts";
-import type { JsonValue, SchemaShape, TextSchema } from "./schema.ts";
+import type { JsonValue, MapSchema, SchemaShape, TextSchema } from "./schema.ts";
 import type { CollectionState } from "./state.ts";
 import type { DocumentOperation, ServerCommit } from "./runtime.ts";
 import { applyOperations } from "./state.ts";
 import { localBunchSeq } from "./namespace.ts";
-import { jsonEquals } from "./json.ts";
+import { isJsonObject, jsonEquals } from "./json.ts";
+import { applyMapUpdate, MapState, type MapOperation, type MapSetOperation } from "./map.ts";
 import { TextState, type TextCopy, type TextCopyRange, type TextIdRange } from "./text.ts";
 
 type TextPath<S extends SchemaShape> = { [K in keyof S]: S[K] extends TextSchema ? K : never }[keyof S] & string;
+type MapPath<S extends SchemaShape> = { [K in keyof S]: S[K] extends MapSchema ? K : never }[keyof S] & string;
 
 /** Text a batch typed in place of text that a concurrent commit had already deleted. */
 export interface LostReplacement {
@@ -61,6 +63,34 @@ export interface ConcurrentChanges<S extends SchemaShape> {
    * at other paths are returned as they are. Call it once per batch.
    */
   followMoves(path: TextPath<S>, operations: readonly DocumentOperation<S>[]): readonly DocumentOperation<S>[];
+  /**
+   * `operations`, with each `set()` of a Map value merged with what other writers changed in it
+   * since its writer saw it: the value its writer saw is the one at the batch's `baseSeq`, with the
+   * writer's own earlier batches applied as it sent them.
+   *
+   * - Where the value the writer saw, the value it sets and the server's value are all objects, the
+   *   set is of the server's value with the fields the writer changed, added or removed changed the
+   *   same way, by top-level field. Where both changed one field, the set wins.
+   * - A set of the value the writer saw is dropped, so the server's value stays.
+   * - Other sets are kept: of a value that is not an object, of a key the writer saw absent or that
+   *   another writer deleted, and where the merged value fails the payload schema.
+   *
+   * Sets stay as they are when the values the writer saw are unknown, as for history from before
+   * 0.17. Updates, deletes and operations at other paths are returned as they are.
+   */
+  mergeMapSets(path: MapPath<S>, operations: readonly DocumentOperation<S>[]): readonly DocumentOperation<S>[];
+}
+
+/**
+ * The value a Map key had before a commit changed it, without `value` when the key was absent.
+ * `sent` holds the batch's own operations on the key when the commit differs from them: its writer
+ * went on from what it sent.
+ */
+export interface MapValueBefore {
+  readonly path: string;
+  readonly key: string;
+  readonly value?: JsonValue;
+  readonly sent?: readonly MapOperation[];
 }
 
 /** A commit the server retains, with the `baseSeq` of its batch (one before it when unknown). */
@@ -69,6 +99,11 @@ export interface RetainedCommit {
   readonly baseSeq: number;
   /** What the commit's insertions copy, when any do. */
   readonly copies?: readonly TextCopy[];
+  /**
+   * Each Map key the commit or its batch set, updated or deleted, with its value before. Absent when
+   * the server does not know them, as for history restored from before 0.17.
+   */
+  readonly mapBefore?: readonly MapValueBefore[];
 }
 
 /** What the server tells `concurrentChanges` about a batch and its history. */
@@ -83,6 +118,8 @@ export interface ConcurrentSource<S extends SchemaShape> {
   readonly retained: (from: number) => { readonly from: number; readonly commits: readonly RetainedCommit[] };
   /** The server sequence the batch's commit will have. */
   readonly serverSeq: number;
+  /** Whether the payload schema at a Map path accepts a value. */
+  readonly validMapValue: (path: string, key: string, value: JsonValue) => boolean;
 }
 
 /** Keys and element IDs that commits changed at one path. */
@@ -1009,6 +1046,101 @@ function followMoves(
 }
 
 /** The changes concurrent with a batch, each path's indexed when it is first asked about. */
+/**
+ * The value of each Map key at `path` that the batch's writer saw, where it may differ from the
+ * server's: the value at `baseSeq`, then the writer's own later batches as it sent them. Null when
+ * a commit after `baseSeq` has unknown values before it.
+ */
+function writerMapValues(source: ConcurrentSource<SchemaShape>, path: string): Map<string, JsonValue | undefined> | null {
+  const seen = new Map<string, JsonValue | undefined>();
+  const own = new Map<string, MapOperation[]>();
+  for (const { commit, mapBefore } of source.retained(source.baseSeq).commits) {
+    if (commit.serverSeq <= source.baseSeq) continue;
+    if (mapBefore === undefined) return null;
+    for (const entry of mapBefore) {
+      if (entry.path !== path) continue;
+      if (!seen.has(entry.key)) seen.set(entry.key, entry.value);
+      if (commit.source.clientId !== source.clientId) continue;
+      const sent = entry.sent ?? commit.operations.filter((operation): operation is MapOperation => isMapOperation(operation) &&
+        operation.path === path && operation.key === entry.key);
+      own.set(entry.key, [...own.get(entry.key) ?? [], ...sent]);
+    }
+  }
+  for (const [key, operations] of own) {
+    let value = seen.get(key);
+    for (const operation of operations) value = applyMapOperation(value, operation);
+    seen.set(key, value);
+  }
+  return seen;
+}
+
+function isMapOperation(operation: { readonly type: string }): operation is MapOperation {
+  return operation.type === "map/set" || operation.type === "map/update" || operation.type === "map/delete";
+}
+
+/** The value `operation` leaves; an update that does not apply leaves the value as it was. */
+function applyMapOperation(value: JsonValue | undefined, operation: MapOperation): JsonValue | undefined {
+  if (operation.type === "map/set") return operation.value;
+  if (operation.type === "map/delete") return undefined;
+  return applyMapUpdate(value, operation) ?? value;
+}
+
+function mergeMapSets(
+  source: ConcurrentSource<SchemaShape>, path: string, operations: readonly DocumentOperation<SchemaShape>[]
+): readonly DocumentOperation<SchemaShape>[] {
+  const state = source.states.get(path);
+  if (!(state instanceof MapState)) throw new TypeError(`Not a Map: ${JSON.stringify(path)}`);
+  const views = writerMapValues(source, path);
+  if (views === null) return operations;
+  // What the writer and the server have for each key, as the batch's operations apply.
+  const seen = new Map<string, JsonValue | undefined>(), server = new Map<string, JsonValue | undefined>();
+  const merged: DocumentOperation<SchemaShape>[] = [];
+  for (const operation of operations) {
+    if (operation.path !== path || !isMapOperation(operation)) {
+      merged.push(operation);
+      continue;
+    }
+    const { key } = operation;
+    if (!server.has(key)) {
+      const current = state.get(key);
+      server.set(key, current);
+      seen.set(key, views.has(key) ? views.get(key) : current);
+    }
+    const saw = seen.get(key), has = server.get(key);
+    seen.set(key, applyMapOperation(saw, operation));
+    if (operation.type !== "map/set" || jsonEquals(saw, has)) {
+      server.set(key, applyMapOperation(has, operation));
+      merged.push(operation);
+      continue;
+    }
+    // The writer left the value as it saw it: the server's stays.
+    if (jsonEquals(operation.value, saw)) continue;
+    const set = mergedSet(operation, saw, has, source.validMapValue) ?? operation;
+    server.set(key, set.value);
+    merged.push(set);
+  }
+  return merged;
+}
+
+/** The server's value with the fields the writer changed from what it saw, if all three are objects. */
+function mergedSet(
+  operation: MapSetOperation, saw: JsonValue | undefined, has: JsonValue | undefined,
+  valid: (path: string, key: string, value: JsonValue) => boolean
+): MapSetOperation | undefined {
+  const { value } = operation;
+  if (!isJsonObject(saw) || !isJsonObject(value) || !isJsonObject(has)) return undefined;
+  const fields: Record<string, JsonValue> = {};
+  for (const field of Object.keys(value)) {
+    if (!Object.hasOwn(saw, field) || !jsonEquals(saw[field], value[field])) {
+      Object.defineProperty(fields, field, { value: value[field], enumerable: true, writable: true, configurable: true });
+    }
+  }
+  const remove = Object.keys(saw).filter((field) => !Object.hasOwn(value, field));
+  const next = applyMapUpdate(has, { type: "map/update", path: operation.path, key: operation.key, fields, remove })!;
+  if (!valid(operation.path, operation.key, next)) return undefined;
+  return Object.freeze({ type: "map/set", path: operation.path, key: operation.key, value: next });
+}
+
 export function concurrentChanges<S extends SchemaShape>(source: ConcurrentSource<S>): ConcurrentChanges<S> {
   const byPath = new Map<string, PathChanges>();
   // Bunches no writer can make: a writer's own end in a positive sequence number.
@@ -1032,6 +1164,12 @@ export function concurrentChanges<S extends SchemaShape>(source: ConcurrentSourc
       const own = operations.filter((operation) => operation.path === target);
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Only the shape's paths and operations are read.
       return Object.freeze(lostReplacements(textEdits(source, path, operations), own as unknown as readonly DocumentOperation<SchemaShape>[]));
+    },
+    mergeMapSets(path: MapPath<S>, operations: readonly DocumentOperation<S>[]) {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Only the shape's paths and operations are read and kept.
+      const merged = mergeMapSets(source as unknown as ConcurrentSource<SchemaShape>, path, operations as unknown as readonly DocumentOperation<SchemaShape>[]);
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Operations keep their paths, kinds and keys.
+      return Object.freeze(merged as unknown as readonly DocumentOperation<S>[]);
     },
     followMoves(path: TextPath<S>, operations: readonly DocumentOperation<S>[]) {
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Only the shape's paths and operations are read and kept.
