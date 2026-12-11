@@ -180,7 +180,17 @@ function runMoves(seed: number, steps: number, mode: MoveMode) {
         if (!mover()) break;
         const current = body.blocks();
         const from = pick(current.length), moved = 1 + pick(Math.min(2, current.length - from));
+        // With one mover, sometimes typing or deleting joins the move's undo step.
+        const end = mode.movers === "one" && pick(2) === 0 ? writer.history.startGroup() : undefined;
         body.moveBlocks(from, moved, pick(current.length + 1));
+        if (end !== undefined) {
+          const now = body.toString(), each = body.blocks(), target = each[pick(each.length)]!;
+          const at = target.index + 1 + pick(target.length), first = now[target.index] ?? "", previous = now[at - 1] ?? "";
+          if (pick(2) === 0) {
+            if (/[A-E]/.test(first)) body.insert(at, (/[A-Ea-e]/.test(previous) ? previous : first).toLowerCase());
+          } else if (/[a-e]/.test(now[at] ?? "")) body.delete(at, 1);
+          end();
+        }
         break;
       }
       case 6: {
