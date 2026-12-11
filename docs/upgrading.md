@@ -19,6 +19,10 @@ Keep the original checkpoints until you no longer need to roll back. Once saved 
 
 Server checkpoints gain `historyCopies`, and log entries `copies`, once history holds a commit with copies. A 0.16 server cannot restore them: roll back from your backups.
 
+### Merging Map values
+
+Server checkpoints gain `historyMapBefore` once history holds a commit that set, updated or deleted a Map key: the value each key had before it, for [`mergeMapSets()`](concurrency.md#merge-map-values-set-at-the-same-time). A 0.16 server cannot restore such a checkpoint: roll back from your backups. Log entries do not change. A 0.17 server restored from a 0.16 checkpoint leaves sets of the history before it as they are.
+
 ## Upgrading from 0.15 to 0.16
 
 ### Calling a resolver yourself

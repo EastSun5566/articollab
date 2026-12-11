@@ -23,7 +23,8 @@ The design follows the paper [Text Editing with Character IDs: Collaboration Mad
 | Both move the same item | The later move wins; the item never appears twice | Nothing to do |
 | One reorders a card, another moves it to another column | Both apply | Keep one List for order and a Map for each card's column, like the [Kanban board](https://github.com/EastSun5566/articollab/blob/main/examples/README.md#kanban-board) |
 | One moves a tree node to another folder, another reorders its old folder | With each folder's children as an array in a Map, the node can appear in both folders | Keep each node's parent in a Map and one List for order |
-| Both set different fields of one Map value | The later value wins whole, and the other field change is lost | Use [`update()`](collections.md#change-some-fields): each writer's fields are kept |
+| Both set different fields of one Map value | The later value wins whole, and the other field change is lost | Use [`update()`](collections.md#change-some-fields), or [merge Map values set at the same time](#merge-map-values-set-at-the-same-time): each writer's fields are kept |
+| One sets a Map value, another updates other fields | Arriving later, the set wins whole | [Merge Map values set at the same time](#merge-map-values-set-at-the-same-time), in either order |
 | One updates a Map value, another deletes it | The update is rejected if the delete arrives first | Nothing to do |
 | Both claim the same task | With `set()` or `update()`, the later claim wins | Use [`expect`](collections.md#write-only-if-unchanged): the first to arrive wins, the other is rejected |
 | One bolds a word, another types inside it or right after it | Typed text joins the mark inside it, and after it only if the mark [expands](collections.md#format-text) there | Choose each mark's `expand` |
@@ -131,12 +132,38 @@ What it does not cover:
 - Only whole paragraphs move: `moveBlocks()` has no form for an arbitrary range.
 - The ProseMirror, Tiptap and CodeMirror bindings do not call `moveBlocks()` on drag and drop yet.
 
+### Merge Map values set at the same time
+
+Code that sets whole values, such as a form, an editor's attributes or imported data, loses the fields another writer changed meanwhile: the later value wins whole. Merge them on the server instead:
+
+```ts
+const Cards = defineDocument({ cards: map<{ title: string; owner: string }>() });
+
+const cards = createServer(Cards, {
+  resolve: ({ batch, concurrent }) => concurrent?.mergeMapSets("cards", batch.operations) ?? batch.operations,
+});
+```
+
+`mergeMapSets` compares each set with the value its writer saw: the value at the batch's `baseSeq`, with the writer's own earlier batches applied as it sent them, even when the server merged them.
+
+- **Both values are objects.** The set becomes a set of the server's value with the fields the writer changed, added or removed changed the same way, so the other writers' changes stay, in either order. Where two writers changed the same field, the later one wins, as with `update()`.
+- **The set changes nothing.** A form saved again sets the value its writer saw; the set is dropped and the other writers' changes stay.
+- **Otherwise the set stays as it is**: values that are not objects, a key its writer saw absent, a key another writer deleted meanwhile, which the set puts back, and a merged value the payload schema rejects.
+
+The server needs the value each key had before each commit, so it keeps it with each commit in memory and [checkpoints](reference.md#server-checkpoints); log entries do not change. Upgrade servers first: a server before 0.17 rejects a checkpoint that holds them.
+
+What it does not cover:
+
+- Fields merge at the top level only. Two writers changing different parts of one nested object or array: the later wins.
+- [Undo](transactions.md#undo-and-redo) of a set still restores the whole value the writer had before, other writers' later changes to it included.
+- Sets concurrent with history restored from a checkpoint before 0.17 stay as they are: the server knows the values only for the commits it makes or replays from a log.
+
 ### What they guarantee
 
 - Both work whichever edit arrives first, with plain edits and no tags in the document. The [tests](https://github.com/EastSun5566/articollab/blob/main/test/concurrency-scenarios.test.ts) check each in both orders, offline and typed a character at a time.
 - Every deletion takes the concurrent typing inside it, not only a selection the writer deleted. Two writers deleting next to each other at the same time also take what a third typed between them.
 - A replacement becomes a proposal when another writer deleted the text next to it first, whether that writer replaced it or only deleted it. A deletion that only overlaps another, with typing elsewhere in the batch, is not a replacement.
 - `concurrent` is `null` for a batch from a writer before 0.16, or when its `baseSeq` is older than the commits the server keeps. The edits then land as they would without the policies. Raise `maxHistory` for writers that stay offline long, or reject such batches.
-- A Map [`expect`](collections.md#write-only-if-unchanged) is built in and checks values instead: the server compares them with what it has when the batch arrives.
+- A Map [`expect`](collections.md#write-only-if-unchanged) is built in and checks values instead: the server compares them with what it has when the batch arrives. `mergeMapSets` merges sets instead of rejecting them.
 
 [Previous: Concepts](concepts.md) · [Next: Collections](collections.md)
