@@ -472,6 +472,9 @@ export function createUndoManager<S extends SchemaShape>(
     // Copies the step deleted again, by where they are now, with what they copy: that comes back.
     const deadCopies = new Map<string, Readonly<ElementId>>();
     let starts = 0, stepStarts = 0, startCopy: Readonly<ElementId> | undefined;
+    // What the step moved, and whether its new line break came before it, as moved from the top.
+    const moved: Readonly<ElementId>[] = [];
+    let startFirst = false;
     // Text a redo leaves where its undo put it: the undo's copies of it stay too.
     const keptCopies = new Set<string>();
     for (const { copy, source: copied } of entry.copies) {
@@ -480,7 +483,13 @@ export function createUndoManager<S extends SchemaShape>(
       if (source !== null) copiedAny.add(idKey(source));
       if (!after.has(copy) && source !== null && before.has(source)) deadCopies.set(idKey(current(path, copy, stamp, now)), source);
       if (!after.has(copy) || (source !== null && !before.has(source))) continue;
-      if (source !== null) sources.add(idKey(source)); else stepStarts++;
+      if (source !== null) {
+        sources.add(idKey(source));
+        moved.push(source);
+      } else {
+        stepStarts++;
+        startFirst = moved.length === 0;
+      }
       const target = current(path, copy, stamp, now);
       if (!now.has(target)) continue;
       copies.set(idKey(target), source);
@@ -488,14 +497,15 @@ export function createUndoManager<S extends SchemaShape>(
     }
     // Moved to or from the top, the line break the move deleted without copying it took the text
     // start's place: it comes back in place of the new line break.
+    // With other deletions in the step, it is the one next to the moved text.
     const uncopied = new Map<string, Readonly<ElementId>>();
     if (stepStarts === 1) {
       for (const id of idsIn(entry.ranges)) {
         if (before.has(id) && !after.has(id) && !copiedAny.has(idKey(id))) uncopied.set(idKey(id), id);
       }
     }
-    const [stepTakerId] = uncopied.values();
-    const stepTaker = stepStarts === 1 && uncopied.size === 1 ? idKey(stepTakerId!) : undefined;
+    const stepTakerId = stepStarts === 1 ? before.swapTaker([...uncopied.values()], moved, startFirst) : undefined;
+    const stepTaker = stepTakerId === undefined ? undefined : idKey(stepTakerId);
     // With the new line break deleted since, the line break it replaced stays deleted too.
     const taker = starts === 1 ? stepTaker : undefined;
     // Moved to the top, the new line break starts the old first paragraph, which did not move: the

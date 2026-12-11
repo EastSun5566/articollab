@@ -332,6 +332,31 @@ describe("concurrent.followMoves()", () => {
       }
     });
 
+    it("to or from the top, with text the same step deleted in another paragraph", () => {
+      for (const [name, act] of [
+        ["to the top", (doc: Doc) => { moveTwoUp(doc); doc.state.body.delete(5, 1); }],
+        ["from the top", (doc: Doc) => { doc.state.body.moveBlocks(0, 1, 3); doc.state.body.delete(5, 1); }],
+        ["to the top, deleted first", (doc: Doc) => { doc.state.body.delete(1, 1); doc.state.body.moveBlocks(1, 1, 0); }],
+      ] as const) {
+        for (const grouping of ["transaction", "group"] as const) {
+          const { a, sync, settled } = writers(Rich, follow, setup);
+          if (grouping === "transaction") a.doc.transact(() => { act(a.doc); });
+          else {
+            const end = a.history.startGroup();
+            act(a.doc);
+            end();
+          }
+          sync();
+          const moved = view(a.doc);
+          assert.equal(a.history.undo(), true, `${name}, ${grouping}`);
+          assert.deepEqual(settled(view), { text: "One\nTwo\nThree", headings: [null, 2, null] }, `${name}, ${grouping}`);
+          assert.equal(a.history.canUndo, false, `${name}, ${grouping}: one step`);
+          assert.equal(a.history.redo(), true, `${name}, ${grouping}`);
+          assert.deepEqual(settled(view), moved, `${name}, ${grouping}`);
+        }
+      }
+    });
+
     it("with text typed after a character the same step deleted, where that character comes back", () => {
       const { a, b, send, sync, settled } = writers(Rich, follow, setup, {});
       moveTwoUp(a.doc);
