@@ -183,6 +183,18 @@ describe("concurrent.followMoves()", () => {
     assert.deepEqual(result.ba.view, { text: "Three\nOne\nTwo", headings: [null, null, 2] });
   });
 
+  it("makes a stale move off the top lose when another paragraph now follows the moved one", () => {
+    // The move swaps the text start with the line break after the first paragraph, as its writer
+    // saw the text. Another writer put a paragraph there since, after typing the stale writer did
+    // not see: that line break no longer starts the paragraph after it.
+    const { a, b, sync, settled } = writers(Rich, follow, setup);
+    a.doc.state.body.insert(3, "X");
+    a.doc.state.body.moveBlocks(2, 1, 1);
+    b.doc.state.body.moveBlocks(0, 1, 2);
+    sync();
+    assert.deepEqual(settled(view), { text: "OneX\nThree\nTwo", headings: [null, null, 2] });
+  });
+
   it("does nothing without a move", () => {
     assert.deepEqual(run(typeAt("X", 0), typeAt("Y", 13)), twice({ text: "XOne\nTwo\nThreeY", headings: [null, 2, null] }));
   });
