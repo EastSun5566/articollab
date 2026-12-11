@@ -493,20 +493,25 @@ function sameAnchor(left: Readonly<ElementId> | null, right: Readonly<ElementId>
   return left === right || (left !== null && right !== null && equalsId(left, right));
 }
 
+/** An operation as JSON, without the copies it names: the server keeps those out of commits. */
+function operationKey(operation: Operation): string {
+  if ((operation.type !== "text/insert" && operation.type !== "text/embed") || operation.copyOf === undefined) return canonicalJson(operation);
+  const { copyOf: _copies, ...rest } = operation;
+  return canonicalJson(rest);
+}
+
 /** For a changed batch, matches sent and committed operations as a JSON multiset in each side's order. */
 function transformEvent<TOperation extends Operation>(
   batch: ClientBatch<TOperation>, commit: ServerCommit<TOperation>
 ): TransformEvent<TOperation> | undefined {
-  if (jsonEquals(batch.operations, commit.operations)) return undefined;
+  const sentKeys = batch.operations.map(operationKey);
+  const commitKeys = commit.operations.map(operationKey);
+  if (sentKeys.length === commitKeys.length && sentKeys.every((key, index) => key === commitKeys[index])) return undefined;
   const unmatched = new Map<string, number>();
-  const commitKeys = commit.operations.map((operation) => {
-    const key = canonicalJson(operation);
-    unmatched.set(key, (unmatched.get(key) ?? 0) + 1);
-    return key;
-  });
+  for (const key of commitKeys) unmatched.set(key, (unmatched.get(key) ?? 0) + 1);
   const sent = new Map<string, number>();
-  const dropped = batch.operations.filter((operation) => {
-    const key = canonicalJson(operation);
+  const dropped = batch.operations.filter((_operation, index) => {
+    const key = sentKeys[index]!;
     const count = unmatched.get(key) ?? 0;
     if (count === 0) return true;
     unmatched.set(key, count - 1);
