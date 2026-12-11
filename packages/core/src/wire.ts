@@ -18,7 +18,7 @@ import type {
   JsonValue,
   SchemaShape,
 } from "./schema.ts";
-import { MapState, updateChecksOrChanges, type MapSnapshotData } from "./map.ts";
+import { MapState, updateChecksOrChanges, type MapOperation, type MapSnapshotData } from "./map.ts";
 import { CounterMapState, type CounterMapSnapshotData } from "./counter.ts";
 import {
   TextState,
@@ -1208,7 +1208,7 @@ export function decodeServerCheckpoint<S extends SchemaShape>(
   input: unknown
 ): ServerCheckpoint<S> {
   const record = decodeRecord(input, [], "Server checkpoint");
-  requireFields(record, [], ["snapshot", "lastClientNumber", "clients", "history"], ["historyBaseSeqs", "historyCopies"]);
+  requireFields(record, [], ["snapshot", "lastClientNumber", "clients", "history"], ["historyBaseSeqs", "historyCopies", "historyMapBefore"]);
   const snapshot = decodeSnapshotAt(schema, record.snapshot, ["snapshot"]);
   const lastClientNumber = decodeSafeInteger(
     record.lastClientNumber, ["lastClientNumber"], "Client allocation counter", 0
@@ -1308,7 +1308,60 @@ export function decodeServerCheckpoint<S extends SchemaShape>(
     snapshot, lastClientNumber, clients, history,
     ...decodeHistoryBaseSeqs(record),
     ...decodeHistoryCopies(schema, record, history),
+    ...decodeHistoryMapBefore(schema, record, history),
   });
+}
+
+/** `[serverSeq, values]` in increasing order; the keys of a commit in `history` must be its Map keys. */
+function decodeHistoryMapBefore<S extends SchemaShape>(
+  schema: DocumentSchema<S>,
+  record: WireRecord,
+  history: readonly ServerCommit<DocumentOperation<S>>[]
+): Pick<ServerCheckpoint<S>, "historyMapBefore"> {
+  if (record.historyMapBefore === undefined) return {};
+  const firstSeq = history[0]?.serverSeq ?? 0;
+  let previous = 0;
+  const historyMapBefore = Object.freeze(decodeDenseArray(record.historyMapBefore, ["historyMapBefore"], "History Map values").map((entry, index) => {
+    const path = ["historyMapBefore", index];
+    const pair = decodeDenseArray(entry, path, "History Map values");
+    if (pair.length !== 2) fail(path, "must be [serverSeq, values]");
+    const serverSeq = decodeSafeInteger(pair[0], [...path, 0], "Server sequence", 1);
+    if (serverSeq <= previous) fail([...path, 0], "must follow the previous pair's");
+    previous = serverSeq;
+    const commit = history[serverSeq - firstSeq];
+    const inputs = decodeDenseArray(pair[1], [...path, 1], "Map values before");
+    if (inputs.length === 0) fail([...path, 1], "Map values before must not be empty");
+    const named = new Set<string>();
+    const values = Object.freeze(inputs.map((input, valueIndex) => {
+      const valuePath = [...path, 1, valueIndex];
+      const value = decodeRecord(input, valuePath, "Map value before");
+      requireFields(value, valuePath, ["path", "key"], ["value", "sent"]);
+      const descriptor = descriptorForPath(schema, value.path, [...valuePath, "path"]);
+      requireKind(descriptor.kind, "map", [...valuePath, "path"]);
+      const key = decodeString(value.key, [...valuePath, "key"], "Map key");
+      const id = JSON.stringify([descriptor.path, key]);
+      if (named.has(id)) fail([...valuePath, "key"], "must name each Map key once");
+      named.add(id);
+      const onKey = (operation: DocumentOperation<S>): operation is DocumentOperation<S> & MapOperation =>
+        (operation.type === "map/set" || operation.type === "map/update" || operation.type === "map/delete") &&
+        operation.path === descriptor.path && operation.key === key;
+      const sent = value.sent === undefined ? undefined
+        : Object.freeze(decodeOperations(schema, value.sent, [...valuePath, "sent"], true).map((operation, operationIndex) => {
+          if (!onKey(operation)) fail([...valuePath, "sent", operationIndex], "must be a Map operation on its key");
+          return operation;
+        }));
+      if (sent === undefined && commit !== undefined && !commit.operations.some(onKey)) {
+        fail([...valuePath, "key"], "must name a Map key its commit changes");
+      }
+      return Object.freeze({
+        path: descriptor.path, key,
+        ...(value.value === undefined ? {} : { value: decodeJsonValue(value.value, [...valuePath, "value"]) }),
+        ...(sent === undefined ? {} : { sent }),
+      });
+    }));
+    return Object.freeze([serverSeq, values] as const);
+  }));
+  return { historyMapBefore };
 }
 
 function decodeHistoryBaseSeqs(record: WireRecord): Pick<ServerCheckpoint, "historyBaseSeqs"> {

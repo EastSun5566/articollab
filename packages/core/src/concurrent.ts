@@ -6,6 +6,7 @@ import type { DocumentOperation, ServerCommit } from "./runtime.ts";
 import { applyOperations } from "./state.ts";
 import { localBunchSeq } from "./namespace.ts";
 import { jsonEquals } from "./json.ts";
+import type { MapOperation } from "./map.ts";
 import { TextState, type TextCopy, type TextCopyRange, type TextIdRange } from "./text.ts";
 
 type TextPath<S extends SchemaShape> = { [K in keyof S]: S[K] extends TextSchema ? K : never }[keyof S] & string;
@@ -63,12 +64,29 @@ export interface ConcurrentChanges<S extends SchemaShape> {
   followMoves(path: TextPath<S>, operations: readonly DocumentOperation<S>[]): readonly DocumentOperation<S>[];
 }
 
+/**
+ * The value a Map key had before a commit changed it, without `value` when the key was absent.
+ * `sent` holds the batch's own operations on the key when the commit differs from them: its writer
+ * went on from what it sent.
+ */
+export interface MapValueBefore {
+  readonly path: string;
+  readonly key: string;
+  readonly value?: JsonValue;
+  readonly sent?: readonly MapOperation[];
+}
+
 /** A commit the server retains, with the `baseSeq` of its batch (one before it when unknown). */
 export interface RetainedCommit {
   readonly commit: ServerCommit;
   readonly baseSeq: number;
   /** What the commit's insertions copy, when any do. */
   readonly copies?: readonly TextCopy[];
+  /**
+   * Each Map key the commit or its batch set, updated or deleted, with its value before. Absent when
+   * the server does not know them, as for history restored from before 0.17.
+   */
+  readonly mapBefore?: readonly MapValueBefore[];
 }
 
 /** What the server tells `concurrentChanges` about a batch and its history. */
