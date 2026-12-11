@@ -216,7 +216,7 @@ describe("collection benchmark", () => {
     assert.deepEqual(report.config, { sizes: [256], commits: [2, 8], samples: 2, warmups: 1 });
     assert.ok(Array.isArray(report.results));
     const rows = report.results.map((input: unknown) => record(input));
-    const scenarios = ["receive-baseline", "inside-typing", "inside-deletion", "lost-replacement"];
+    const scenarios = ["receive-baseline", "inside-typing", "inside-deletion", "lost-replacement", "follow-moves"];
     assert.deepEqual(rows.map(({ commits, scenario }) => `${String(commits)}/${String(scenario)}`),
       [2, 8].flatMap((commits) => scenarios.map((scenario) => `${commits}/${scenario}`)));
     for (const row of rows) {
@@ -230,12 +230,12 @@ describe("collection benchmark", () => {
       const found = row.found;
       assert.ok(typeof found === "number");
       if (row.scenario === "receive-baseline") assert.equal(found, 0);
-      else if (row.scenario === "inside-deletion") assert.ok(found > 0);
+      else if (row.scenario === "inside-deletion" || row.scenario === "follow-moves") assert.ok(found > 0);
       else assert.equal(found, 1);
     }
     const readable = await run(args);
     assert.equal(readable.stderr, "");
-    assert.equal(readable.stdout.split("\n").filter((line) => /^256\t(2|8)\t/.test(line)).length, 8);
+    assert.equal(readable.stdout.split("\n").filter((line) => /^256\t(2|8)\t/.test(line)).length, 10);
     assert.match(readable.stdout, /Subtract receive-baseline/);
   });
 

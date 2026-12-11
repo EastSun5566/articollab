@@ -77,6 +77,8 @@ export {
   type TextChange,
   type TextChangeEvent,
   type TextDeleteOperation,
+  type TextCopy,
+  type TextCopyRange,
   type TextIdRange,
   type TextInsertOperation,
   type TextMarkOperation,

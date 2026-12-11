@@ -288,6 +288,20 @@ A `text()` without `blocks` is unchanged, and `toDelta()` lists only marks. Nest
 
 Pass `index` and `count` to `toDelta()` or `blocks()` to read part of a Text. To edit formatted text, use the [ProseMirror plugin](prosemirror.md).
 
+### Move paragraphs
+
+```ts
+doc.state.body.insert(0, "Shopping\nmilk\neggs");
+doc.state.body.moveBlocks(2, 1, 1); // Paragraph 2 to right before paragraph 1
+console.log(doc.state.body.toString()); // "Shopping\neggs\nmilk"
+doc.state.body.moveBlocks(0, 1, 3); // The first paragraph to the end
+console.log(doc.state.body.toString()); // "eggs\nmilk\nShopping"
+```
+
+`moveBlocks(index, count, to)` moves `count` paragraphs from paragraph `index`, numbered as `blocks()` numbers them, to right before paragraph `to`, or to the end with `to` equal to the number of paragraphs. Their text, marks, embeds and attributes go with them, the first paragraph's included, in one batch that undoes in one step: undo moves them back, with what was typed in them since.
+
+Text has no move of its own: `moveBlocks()` deletes the paragraphs and inserts a copy with new IDs. Each copied character names the one it copies, so the server can bring along what other writers type in the paragraphs meanwhile: see [Keep typing in a moved paragraph](concurrency.md#keep-typing-in-a-moved-paragraph). Without that policy, their typing stays at the old place.
+
 ### Embed objects in text
 
 Before writing embeds to an existing document, [upgrade every reader that uses an older format](upgrading.md#upgrading-from-011-to-012).

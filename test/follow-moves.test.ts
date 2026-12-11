@@ -1,0 +1,371 @@
+// concurrent.followMoves(): text typed in a paragraph that another writer moves at the same time
+// lands in the moved copy, whichever arrives first. docs/concurrency.md describes the policy.
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import {
+  createClient, createServer, createUndoManager, defineDocument, text,
+  type ClientBatch, type ClientDocument, type DocumentOperation, type DocumentSchema, type SchemaShape, type ServerCommit,
+  type ServerResolver, type UndoManager, type UndoManagerOptions,
+} from "@articollab/core";
+import { concurrent } from "./fixtures/concurrency.ts";
+import { Draft, resolveConcurrent } from "./fixtures/concurrent-policies.ts";
+
+const Rich = defineDocument({
+  body: text({ marks: { bold: { expand: "after" } }, blocks: { heading: {} }, embeds: { image: {} } }),
+});
+type Doc = ClientDocument<typeof Rich.definition>;
+
+const follow: ServerResolver<typeof Rich.definition> = ({ batch, concurrent: changes }) =>
+  changes === null ? batch.operations : changes.followMoves("body", batch.operations);
+
+const setup = (doc: Doc) => {
+  doc.state.body.insert(0, "One\nTwo\nThree");
+  doc.state.body.formatBlocks(4, 3, "heading", 2);
+};
+const view = (doc: Doc) => ({
+  text: doc.state.body.toString(),
+  headings: doc.state.body.blocks().map((block) => block.attributes.heading ?? null),
+});
+const both = <V>(result: { ab: { view: V }; ba: { view: V } }) => [result.ab.view, result.ba.view];
+const twice = <V>(value: V) => [value, value];
+const moveTwoUp = (doc: Doc) => { doc.state.body.moveBlocks(1, 1, 0); };
+/** Types `value` one character per batch, from `index` rightward. */
+const typeAt = (value: string, index: number) => (doc: Doc) => {
+  Array.from(value).forEach((character, offset) => { doc.state.body.insert(index + offset, character); });
+};
+const run = (a: (doc: Doc) => void, b: (doc: Doc) => void, arrival?: "grouped" | "interleaved") =>
+  both(concurrent(Rich, { setup, view, resolve: follow, a, b, ...(arrival === undefined ? {} : { arrival }) }));
+
+/**
+ * Writers on one server that each send and receive only when told to, so a writer can act on a
+ * document that misses commits the server already made.
+ */
+function writers<S extends SchemaShape>(
+  schema: DocumentSchema<S>, resolve: ServerResolver<S>, setupDoc: (doc: ClientDocument<S>) => void, undo: UndoManagerOptions = { captureTimeout: 0 }
+) {
+  type Batch = ClientBatch<DocumentOperation<S>>;
+  const server = createServer(schema, { resolve });
+  const all: { doc: ClientDocument<S>; history: UndoManager; outbox: Batch[]; inbox: ServerCommit<DocumentOperation<S>>[] }[] = [];
+  const open = () => {
+    const outbox: Batch[] = [], inbox: ServerCommit<DocumentOperation<S>>[] = [];
+    const doc = createClient(schema, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { outbox.push(batch); } });
+    const writer = { doc, history: createUndoManager(doc, undo), outbox, inbox };
+    all.push(writer);
+    return writer;
+  };
+  type Writer = ReturnType<typeof open>;
+  const send = (writer: Writer) => {
+    for (const batch of writer.outbox.splice(0)) {
+      const { commit } = server.receive(batch);
+      for (const other of all) other.inbox.push(commit);
+    }
+  };
+  const deliver = (writer: Writer) => { for (const commit of writer.inbox.splice(0)) writer.doc.receive(commit); };
+  const sync = () => { for (const writer of all) send(writer); for (const writer of all) deliver(writer); };
+  const seed = open();
+  setupDoc(seed.doc);
+  sync();
+  const [a, b] = [open(), open()];
+  /** What every writer and the server agree on, once all is sent and received. */
+  const settled = <V>(read: (doc: ClientDocument<S>) => V): V => {
+    sync();
+    const reader = createClient(schema, { clientId: "reader", snapshot: server.snapshot(), onBatch() { throw new Error("The reader does not edit"); } });
+    const value = read(reader);
+    for (const writer of all) assert.deepEqual(read(writer.doc), value, "every writer converges with the server");
+    return value;
+  };
+  return { a, b, send, deliver, sync, settled };
+}
+
+describe("concurrent.followMoves()", () => {
+  describe("keeps text typed in a moved paragraph in it", () => {
+    for (const [where, index, expected] of [
+      ["start", 4, "XTwo"], ["middle", 5, "TXwo"], ["end", 7, "TwoX"],
+    ] as const) {
+      it(`at its ${where}`, () => {
+        assert.deepEqual(run(moveTwoUp, typeAt("X", index)), twice({ text: `${expected}\nOne\nThree`, headings: [2, null, null] }));
+      });
+    }
+
+    for (const arrival of ["grouped", "interleaved"] as const) {
+      it(`typed a character at a time, ${arrival}`, () => {
+        assert.deepEqual(run(moveTwoUp, typeAt("abc", 7), arrival), twice({ text: "Twoabc\nOne\nThree", headings: [2, null, null] }));
+      });
+    }
+
+    it("moved down, from the top", () => {
+      const moveOneDown = (doc: Doc) => { doc.state.body.moveBlocks(0, 1, 2); };
+      assert.deepEqual(run(moveOneDown, typeAt("X", 0)), twice({ text: "Two\nXOne\nThree", headings: [2, null, null] }));
+      assert.deepEqual(run(moveOneDown, typeAt("X", 3)), twice({ text: "Two\nOneX\nThree", headings: [2, null, null] }));
+    });
+
+    it("when it was emptied and typed in again", () => {
+      const retype = (doc: Doc) => { doc.state.body.delete(4, 3); typeAt("New", 4)(doc); };
+      assert.deepEqual(run(moveTwoUp, retype), twice({ text: "New\nOne\nThree", headings: [2, null, null] }));
+    });
+
+    it("with a new paragraph typed in it", () => {
+      assert.deepEqual(run(moveTwoUp, typeAt("\nX", 7)), twice({ text: "Two\nX\nOne\nThree", headings: [2, null, null, null] }));
+    });
+
+    it("moved twice, to its last copy", () => {
+      const twiceMoved = (doc: Doc) => { moveTwoUp(doc); doc.state.body.moveBlocks(0, 1, 3); };
+      assert.deepEqual(run(twiceMoved, typeAt("!", 7)), twice({ text: "One\nThree\nTwo!", headings: [null, null, 2] }));
+    });
+  });
+
+  it("leaves the old first paragraph's text where it is when a paragraph moves above it", () => {
+    assert.deepEqual(run(moveTwoUp, typeAt("X", 0)), twice({ text: "Two\nXOne\nThree", headings: [2, null, null] }));
+  });
+
+  it("leaves text typed elsewhere where it is", () => {
+    assert.deepEqual(run(moveTwoUp, typeAt("X", 13)), twice({ text: "Two\nOne\nThreeX", headings: [2, null, null] }));
+    assert.deepEqual(run(moveTwoUp, typeAt("X", 3)), twice({ text: "Two\nOneX\nThree", headings: [2, null, null] }));
+  });
+
+  it("moves several paragraphs from the top, with typing in them and after them", () => {
+    const topTwoDown = (doc: Doc) => { doc.state.body.moveBlocks(0, 2, 3); };
+    assert.deepEqual(run(topTwoDown, typeAt("X", 5)), twice({ text: "Three\nOne\nTXwo", headings: [null, null, 2] }));
+    assert.deepEqual(run(topTwoDown, typeAt("X", 8)), twice({ text: "XThree\nOne\nTwo", headings: [null, null, 2] }));
+  });
+
+  it("keeps a deletion in the moved paragraph", () => {
+    const deleteW = (doc: Doc) => { doc.state.body.delete(5, 1); };
+    assert.deepEqual(run(moveTwoUp, deleteW), twice({ text: "To\nOne\nThree", headings: [2, null, null] }));
+  });
+
+  it("keeps a paragraph attribute set on the moved paragraph", () => {
+    const heading = (doc: Doc) => { doc.state.body.formatBlocks(4, 3, "heading", 3); };
+    assert.deepEqual(run(moveTwoUp, heading), twice({ text: "Two\nOne\nThree", headings: [3, null, null] }));
+    const first = (doc: Doc) => { doc.state.body.formatBlocks(0, 1, "heading", 1); };
+    assert.deepEqual(run((doc) => { doc.state.body.moveBlocks(0, 1, 3); }, first), twice({ text: "Two\nThree\nOne", headings: [2, null, 1] }));
+  });
+
+  it("keeps a mark set on the moved paragraph", () => {
+    const result = both(concurrent(Rich, { setup, resolve: follow, a: moveTwoUp, b: (doc) => { doc.state.body.format(5, 2, "bold", true); },
+      view: (doc) => JSON.parse(JSON.stringify(doc.state.body.toDelta())) as unknown }));
+    assert.deepEqual(result, twice([{ insert: "T" }, { insert: "wo", attributes: { bold: true } }, { insert: "\nOne\nThree" }]));
+  });
+
+  it("keeps an embed set in the moved paragraph", () => {
+    const withImage = (doc: Doc) => { setup(doc); doc.state.body.insertEmbed(5, "image", { src: "a.png" }); };
+    const result = both(concurrent(Rich, { setup: withImage, resolve: follow, a: moveTwoUp,
+      b: (doc) => { doc.state.body.setEmbed(5, { src: "b.png" }); },
+      view: (doc) => JSON.parse(JSON.stringify(doc.state.body.toDelta())) as unknown }));
+    assert.deepEqual(result, twice([{ insert: "T" }, { insert: { image: { src: "b.png" } } }, { insert: "wo\nOne\nThree" }]));
+  });
+
+  it("keeps one copy of a paragraph two writers move at once: the first move wins", () => {
+    const moveTwoDown = (doc: Doc) => { doc.state.body.moveBlocks(1, 1, 3); };
+    const result = concurrent(Rich, { setup, view, resolve: follow, a: moveTwoUp, b: moveTwoDown });
+    assert.deepEqual(result.ab.view, { text: "Two\nOne\nThree", headings: [2, null, null] });
+    assert.deepEqual(result.ba.view, { text: "One\nThree\nTwo", headings: [null, null, 2] });
+  });
+
+  it("keeps the first paragraph's attributes a writer sets in the batch of a move that loses", () => {
+    const moveAndFormat = (doc: Doc) => {
+      doc.transact(() => {
+        doc.state.body.moveBlocks(1, 1, 3);
+        doc.state.body.formatBlocks(0, 1, "heading", 1);
+      });
+    };
+    const result = concurrent(Rich, { setup, view, resolve: follow, a: moveAndFormat, b: moveTwoUp });
+    assert.deepEqual(result.ab.view, { text: "One\nThree\nTwo", headings: [1, null, 2] });
+    assert.deepEqual(result.ba.view, { text: "Two\nOne\nThree", headings: [2, 1, null] });
+  });
+
+  it("keeps only the first of two moves to the top", () => {
+    // Which paragraph a move to the top swaps with depends on the paragraph it finds there: the
+    // later move loses as a whole, and every paragraph stays once.
+    const result = concurrent(Rich, { setup, view, resolve: follow, a: moveTwoUp, b: (doc) => { doc.state.body.moveBlocks(2, 1, 0); } });
+    assert.deepEqual(result.ab.view, { text: "Two\nOne\nThree", headings: [2, null, null] });
+    assert.deepEqual(result.ba.view, { text: "Three\nOne\nTwo", headings: [null, null, 2] });
+  });
+
+  it("does nothing without a move", () => {
+    assert.deepEqual(run(typeAt("X", 0), typeAt("Y", 13)), twice({ text: "XOne\nTwo\nThreeY", headings: [null, 2, null] }));
+  });
+
+  it("chains with the other policies", () => {
+    const chained: ServerResolver<typeof Draft.definition> = (context) => resolveConcurrent({ ...context, batch: {
+      ...context.batch, operations: context.concurrent?.followMoves("body", context.batch.operations) ?? context.batch.operations,
+    } });
+    const draft = (doc: ClientDocument<typeof Draft.definition>) => { doc.state.body.insert(0, "One\nTwo two\nThree"); };
+    const words = (doc: ClientDocument<typeof Draft.definition>) => doc.state.body.toString();
+    // Typing lands in the moved paragraph.
+    assert.deepEqual(both(concurrent(Draft, { setup: draft, view: words, resolve: chained,
+      a: (doc) => { doc.state.body.moveBlocks(1, 1, 0); }, b: (doc) => { doc.state.body.insert(11, "!"); } })), twice("Two two!\nOne\nThree"));
+    // A move is neither a deletion nor a replacement to them: two moves keep every paragraph, as
+    // followMoves alone does.
+    const followOnly: ServerResolver<typeof Draft.definition> = ({ batch, concurrent: changes }) =>
+      changes?.followMoves("body", batch.operations) ?? batch.operations;
+    const four = (doc: ClientDocument<typeof Draft.definition>) => { doc.state.body.insert(0, "One\nTwo\nThree\nFour"); };
+    for (const [a, b] of [[[0, 1, 2], [1, 2, 4]], [[3, 1, 2], [1, 2, 4]], [[1, 1, 4], [3, 1, 1]], [[2, 1, 0], [1, 1, 4]]] as const) {
+      const move = (args: readonly [number, number, number]) => (doc: ClientDocument<typeof Draft.definition>) => { doc.state.body.moveBlocks(...args); };
+      const options = { setup: four, view: words, a: move(a), b: move(b) };
+      const result = both(concurrent(Draft, { ...options, resolve: chained }));
+      assert.deepEqual(result, both(concurrent(Draft, { ...options, resolve: followOnly })), JSON.stringify([a, b]));
+      for (const body of result) assert.deepEqual(body.split("\n").sort(), ["Four", "One", "Three", "Two"], `${JSON.stringify([a, b])}: ${body}`);
+    }
+    // Text typed inside a concurrent deletion of part of it is still dropped.
+    assert.deepEqual(both(concurrent(Draft, { setup: draft, view: words, resolve: chained,
+      a: (doc) => { doc.state.body.delete(4, 4); }, b: (doc) => { doc.state.body.insert(6, "X"); } })), twice("One\ntwo\nThree"));
+  });
+
+  it("tells the mover only what the server changed, not its own copies", () => {
+    const { a, b, send, settled } = writers(Rich, follow, setup);
+    const events: { dropped: readonly DocumentOperation<typeof Rich.definition>[]; added: readonly DocumentOperation<typeof Rich.definition>[] }[] = [];
+    a.doc.on("transform", (event) => { events.push(event); });
+    b.doc.state.body.insert(5, "X");
+    send(b);
+    moveTwoUp(a.doc);
+    send(a);
+    assert.equal(settled((doc) => doc.state.body.toString()), "TXwo\nOne\nThree");
+    assert.equal(events.length, 1);
+    assert.deepEqual(events[0]!.dropped, []);
+    // The server typed the concurrent X again in the copy: a deletion and an insertion, no more.
+    assert.deepEqual(events[0]!.added.map(({ type }) => type), ["text/delete", "text/insert"]);
+  });
+
+  describe("undoing a move moves the paragraphs back", () => {
+    it("with the text typed in them since", () => {
+      const { a, b, sync, settled } = writers(Rich, follow, setup);
+      moveTwoUp(a.doc);
+      sync();
+      b.doc.state.body.insert(3, "X");
+      sync();
+      assert.equal(a.history.undo(), true);
+      assert.deepEqual(settled(view), { text: "One\nTwoX\nThree", headings: [null, 2, null] });
+      assert.equal(a.history.redo(), true);
+      assert.deepEqual(settled(view), { text: "TwoX\nOne\nThree", headings: [2, null, null] });
+    });
+
+    it("with what the same step typed in them, deleted in them, or moved again", () => {
+      // With the default captureTimeout, changes right after the move join its step.
+      for (const [name, act] of [
+        ["typed at the end of a paragraph moved from the top", (doc: Doc) => { doc.state.body.moveBlocks(0, 1, 3); doc.state.body.insert(13, "X"); }],
+        ["typed in both of two paragraphs moved", (doc: Doc) => {
+          doc.state.body.moveBlocks(0, 2, 3);
+          doc.state.body.insert(7, "X");
+          doc.state.body.insert(12, "Y");
+        }],
+        ["a new paragraph typed in it", (doc: Doc) => { doc.state.body.moveBlocks(0, 1, 3); doc.state.body.insert(11, "\nAB"); }],
+        ["deleted in a paragraph moved to the top", (doc: Doc) => { moveTwoUp(doc); doc.state.body.delete(1, 1); }],
+        ["typed before the move", (doc: Doc) => { doc.state.body.insert(5, "Z"); moveTwoUp(doc); }],
+        ["moved twice", (doc: Doc) => { doc.state.body.moveBlocks(1, 1, 3); doc.state.body.moveBlocks(2, 1, 0); }],
+        ["the paragraphs around it joined", (doc: Doc) => { doc.state.body.moveBlocks(1, 1, 3); doc.state.body.delete(3, 1); }],
+      ] as const) {
+        const { a, sync, settled } = writers(Rich, follow, setup, {});
+        act(a.doc);
+        sync();
+        const moved = view(a.doc);
+        assert.equal(a.history.undo(), true, name);
+        assert.deepEqual(settled(view), { text: "One\nTwo\nThree", headings: [null, 2, null] }, name);
+        assert.equal(a.history.canUndo, false, `${name}: one step`);
+        assert.equal(a.history.redo(), true, name);
+        assert.deepEqual(settled(view), moved, name);
+      }
+    });
+
+    it("with text typed after a character the same step deleted, where that character comes back", () => {
+      const { a, b, send, sync, settled } = writers(Rich, follow, setup, {});
+      moveTwoUp(a.doc);
+      sync();
+      b.doc.state.body.insert(2, "B");
+      a.doc.state.body.delete(1, 1);
+      send(a);
+      send(b);
+      sync();
+      assert.equal(a.history.undo(), true);
+      assert.deepEqual(settled(view), { text: "One\nTwBo\nThree", headings: [null, 2, null] });
+    });
+
+    it("after another writer moved paragraphs to or from the top around them", () => {
+      // The line break before the moved paragraph changes hands: another move swaps it with the
+      // text start, which takes it back in place of the text start.
+      for (const [other, expected] of [
+        [(doc: Doc) => { doc.state.body.moveBlocks(0, 1, 3); }, "Two\nThree\nOne"],
+        [(doc: Doc) => { doc.state.body.moveBlocks(2, 1, 0); }, "Two\nOne\nThree"],
+      ] as const) {
+        const { a, b, sync, settled } = writers(Rich, follow, setup);
+        a.doc.state.body.moveBlocks(2, 1, 1);
+        sync();
+        other(b.doc);
+        sync();
+        assert.equal(a.history.undo(), true);
+        const local = a.doc.state.body.toString();
+        assert.equal(settled((doc) => doc.state.body.toString()), local);
+        assert.equal(local, expected);
+      }
+    });
+
+    it("with the text the server typed again in its copy, undone before the writer saw it", () => {
+      const { a, b, send, settled } = writers(Rich, follow, setup);
+      moveTwoUp(a.doc);
+      b.doc.state.body.insert(7, "X");
+      send(b);
+      send(a);
+      assert.equal(a.history.undo(), true);
+      assert.deepEqual(settled(view), { text: "One\nTwoX\nThree", headings: [null, 2, null] });
+    });
+
+    for (const order of ["undo first", "typing first"] as const) {
+      it(`with text typed in them at the same time, ${order}`, () => {
+        const { a, b, send, sync, settled } = writers(Rich, follow, setup);
+        moveTwoUp(a.doc);
+        sync();
+        assert.equal(a.history.undo(), true);
+        b.doc.state.body.insert(3, "X");
+        if (order === "undo first") send(a); else send(b);
+        assert.deepEqual(settled(view), { text: "One\nTwoX\nThree", headings: [null, 2, null] });
+      });
+    }
+
+    for (const order of ["undo first", "typing first"] as const) {
+      it(`moved to and from the top, with text typed at the same time, ${order}`, () => {
+        for (const [move, at, expected] of [
+          [[1, 1, 0], 0, "One\nXTwo\nThree"], [[1, 1, 0], 4, "XOne\nTwo\nThree"], [[0, 1, 2], 4, "XOne\nTwo\nThree"],
+          [[0, 1, 2], 0, "One\nXTwo\nThree"],
+        ] as const) {
+          const { a, b, send, sync, settled } = writers(Rich, follow, setup);
+          const [index, count, to] = move;
+          a.doc.state.body.moveBlocks(index, count, to);
+          sync();
+          assert.equal(a.history.undo(), true);
+          b.doc.state.body.insert(at, "X");
+          if (order === "undo first") send(a); else send(b);
+          assert.deepEqual(settled(view), { text: expected, headings: [null, 2, null] }, JSON.stringify([move, at]));
+        }
+      });
+    }
+
+    it("and leaves alone a move that lost to a concurrent one", () => {
+      for (const seen of [false, true]) {
+        const { a, b, send, deliver, settled } = writers(Rich, follow, setup);
+        moveTwoUp(a.doc);
+        b.doc.state.body.moveBlocks(1, 1, 3);
+        send(a);
+        send(b);
+        if (seen) deliver(b);
+        b.history.undo();
+        assert.deepEqual(settled(view), { text: "Two\nOne\nThree", headings: [2, null, null] }, `seen: ${String(seen)}`);
+      }
+    });
+
+    it("chained with the other policies", () => {
+      const chained: ServerResolver<typeof Draft.definition> = (context) => resolveConcurrent({ ...context, batch: {
+        ...context.batch, operations: context.concurrent?.followMoves("body", context.batch.operations) ?? context.batch.operations,
+      } });
+      for (const order of ["undo first", "typing first"] as const) {
+        const { a, b, send, sync, settled } = writers(Draft, chained, (doc) => { doc.state.body.insert(0, "One\nTwo\nThree"); });
+        a.doc.state.body.moveBlocks(1, 1, 0);
+        sync();
+        assert.equal(a.history.undo(), true);
+        b.doc.state.body.insert(3, "X");
+        if (order === "undo first") send(a); else send(b);
+        assert.deepEqual(settled((doc) => [doc.state.body.toString(), doc.state.proposals.size]), ["One\nTwoX\nThree", 0], order);
+      }
+    });
+  });
+});

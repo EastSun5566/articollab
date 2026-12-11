@@ -83,12 +83,43 @@ function snapshotElements(value: string, input: unknown, fail: BoundaryFailure):
   return values;
 }
 
+/**
+ * Inserted elements that copy others: code points `offset` to `offset + count - 1` of the inserted
+ * value copy the elements of `start`'s bunch from `start.counter` on.
+ *
+ * A `null` start, with a count of 1, marks a new line break that takes the place of the text's
+ * start: what started the text, the first paragraph, now starts after it. The one element the same
+ * commit deletes without copying, the line break of the paragraph that now comes first, takes the
+ * text start's place in turn.
+ */
+export interface TextCopyRange {
+  readonly offset: number;
+  readonly start: Readonly<ElementId> | null;
+  readonly count: number;
+}
+
+/**
+ * What one committed insertion copies, as the server keeps it: its commit carries the insertion
+ * without `copyOf`, so writers before 0.17 can read it.
+ */
+export interface TextCopy {
+  readonly path: string;
+  /** The insertion's first element. */
+  readonly id: Readonly<ElementId>;
+  readonly copyOf: readonly TextCopyRange[];
+}
+
 export interface TextInsertOperation<Path extends string = string> {
   readonly type: "text/insert";
   readonly path: Path;
   readonly before: Readonly<ElementId> | null;
   readonly id: Readonly<ElementId>;
   readonly value: string;
+  /**
+   * The elements this insertion copies, in order, when it moves them: `moveBlocks` sets it. The
+   * server keeps it out of its commits, for `concurrent.followMoves`.
+   */
+  readonly copyOf?: readonly TextCopyRange[];
 }
 
 export interface TextIdRange {
@@ -120,6 +151,8 @@ export interface TextEmbedOperation<Path extends string = string, K extends stri
   readonly id: Readonly<ElementId>;
   readonly key: K;
   readonly value: V;
+  /** The embed this one copies, as `{ offset: 0, start, count: 1 }`, when it moves it. */
+  readonly copyOf?: readonly TextCopyRange[];
 }
 
 /** Replaces the value of the embed `id`, which must be of kind `key`. */
@@ -288,6 +321,13 @@ export interface Text<M extends MarkShape = {}, B extends BlockShape = {}, E ext
    * end by default), or with `count` 0 the one that holds gap `index`. Each is returned whole.
    */
   blocks(index?: number, count?: number): readonly TextBlock<B>[];
+  /**
+   * Moves `count` paragraphs from paragraph `index`, as `blocks()` numbers them, to right before
+   * paragraph `to`, or to the end with `to` = `blocks().length`, with their text, marks, embeds and
+   * attributes. It deletes them and inserts a copy that names what it copies, so a server policy
+   * can bring along text typed into them at the same time: see `concurrent.followMoves()`.
+   */
+  moveBlocks(index: number, count: number, to: number): void;
 }
 
 function idKey(id: Readonly<ElementId>): string {
@@ -1120,6 +1160,29 @@ export class TextState {
   }
 }
 
+/**
+ * A frozen copy of `copyOf` for an insertion of `length` elements, as a field to spread, or none when
+ * absent: ranges in order of `offset`, apart, within the insertion.
+ */
+function ownCopyOf(copyOf: readonly TextCopyRange[] | undefined, length: number): { readonly copyOf?: readonly TextCopyRange[] } {
+  if (copyOf === undefined) return {};
+  if (!Array.isArray(copyOf)) throw new TypeError("Text copyOf must be an array");
+  let end = 0;
+  const ranges = copyOf.map((range: TextCopyRange) => {
+    const { offset, start, count } = range;
+    if (!Number.isSafeInteger(offset) || offset < end) throw new RangeError("Text copyOf offsets must increase without overlapping");
+    if (!Number.isSafeInteger(count) || count < 1 || count > length - offset) throw new RangeError("Text copyOf ranges must lie within the insertion");
+    if (start === null) {
+      if (count !== 1) throw new RangeError("A Text copyOf range of the text start must have a count of 1");
+    } else if (!Number.isSafeInteger(start.counter) || start.counter < 0 || start.counter > Number.MAX_SAFE_INTEGER - count + 1) {
+      throw new RangeError("Text copyOf range end must be a safe integer");
+    }
+    end = offset + count;
+    return Object.freeze({ offset, start: start === null ? null : ownId(start), count });
+  });
+  return { copyOf: Object.freeze(ranges) };
+}
+
 export function freezeTextOperation<Path extends string>(
   operation: TextInsertOperation<Path>
 ): TextInsertOperation<Path>;
@@ -1151,6 +1214,8 @@ export function freezeTextOperation<Path extends string>(
       before: operation.before === null ? null : ownId(operation.before),
       id: ownId(operation.id),
       value: operation.value,
+      // oxlint-disable-next-line typescript/no-misused-spread -- Text deliberately uses Unicode code points, not grapheme clusters.
+      ...ownCopyOf(operation.copyOf, [...operation.value].length),
     });
   }
   if (operation.type === "text/mark") {
@@ -1169,7 +1234,8 @@ export function freezeTextOperation<Path extends string>(
     if (value === undefined || value === null) throw new Error("Text embed value must be JSON other than null");
     if (operation.type === "text/set") return Object.freeze({ type: operation.type, path: operation.path, id: ownId(operation.id), key, value });
     return Object.freeze({ type: operation.type, path: operation.path,
-      before: operation.before === null ? null : ownId(operation.before), id: ownId(operation.id), key, value });
+      before: operation.before === null ? null : ownId(operation.before), id: ownId(operation.id), key, value,
+      ...ownCopyOf(operation.copyOf, 1) });
   }
 
   const ranges = Object.freeze(
@@ -1397,8 +1463,10 @@ export class RuntimeText implements Text<MarkShape, BlockShape, EmbedShape> {
     checkPayload(config.payload, value, [this.path, key]);
   }
 
-  private writeEmbed(before: Readonly<ElementId> | null, id: Readonly<ElementId>, key: string, value: EmbedJson): void {
-    const operation = freezeTextOperation({ type: "text/embed", path: this.path, before, id, key, value });
+  private writeEmbed(
+    before: Readonly<ElementId> | null, id: Readonly<ElementId>, key: string, value: EmbedJson, copyOf?: readonly TextCopyRange[]
+  ): void {
+    const operation = freezeTextOperation({ type: "text/embed", path: this.path, before, id, key, value, ...(copyOf === undefined ? {} : { copyOf }) });
     this.current = this.current.embed(operation);
     this.mutate(operation);
   }
@@ -1487,24 +1555,173 @@ export class RuntimeText implements Text<MarkShape, BlockShape, EmbedShape> {
     return Object.freeze(list.map(({ index: start, length, attributes }) => Object.freeze({ index: start, length, attributes })));
   }
 
+  moveBlocks(index: number, count: number, to: number): void {
+    requireNumber(index, "Index");
+    requireNumber(count, "Count");
+    requireNumber(to, "Target");
+    const state = this.current;
+    const blocks = state.blockList();
+    if (!Number.isSafeInteger(index) || index < 0 || index > blocks.length) {
+      throw new RangeError(`Paragraph index out of bounds: ${index} (paragraphs: ${blocks.length})`);
+    }
+    if (!Number.isSafeInteger(count) || count < 0 || count > blocks.length - index) {
+      throw new RangeError(`Invalid paragraph count: ${count} from ${index} (paragraphs: ${blocks.length})`);
+    }
+    if (!Number.isSafeInteger(to) || to < 0 || to > blocks.length) {
+      throw new RangeError(`Target paragraph out of bounds: ${to} (paragraphs: ${blocks.length})`);
+    }
+    // Moving next to themselves changes nothing.
+    if (count === 0 || (to >= index && to <= index + count)) return;
+
+    /** One element of the copy: a copy of `source`, or a new line break. */
+    type Piece = { readonly source: ElementId } | { readonly lineBreak: TextAttributes };
+    const content = (block: number) => state.ids(blocks[block]!.index, blocks[block]!.length);
+    const deleted: ElementId[] = [];
+    const pieces: Piece[] = [];
+    // The first paragraph has no line break before it: its attributes are kept under `null`.
+    let firstAttributes: TextAttributes | undefined;
+    for (let block = index; block < index + count; block++) {
+      const start = blocks[block]!.id;
+      if (start !== null) {
+        deleted.push(start);
+        // Moved to the top, the first moved paragraph becomes the first one.
+        if (!(to === 0 && block === index)) pieces.push({ source: start });
+      } else {
+        pieces.push({ lineBreak: blocks[0]!.attributes });
+      }
+      for (const id of content(block)) {
+        deleted.push(id);
+        pieces.push({ source: id });
+      }
+    }
+    if (index === 0) {
+      // The paragraph after the moved ones becomes the first: its line break goes, its attributes stay.
+      const next = blocks[count]!.id!;
+      deleted.push(next);
+      firstAttributes = blocks[count]!.attributes;
+    } else if (to === 0) {
+      // The old first paragraph now follows the moved ones, after a new line break.
+      pieces.push({ lineBreak: blocks[0]!.attributes });
+      firstAttributes = blocks[index]!.attributes;
+    }
+    // The copy goes right after the last element before paragraph `to`, which may be a deleted one.
+    const anchorIndex = to === blocks.length ? state.length - 1 : to === 0 ? -1 : blocks[to]!.index - 2;
+    let before: Readonly<ElementId> | null = anchorIndex < 0 ? null : state.idAt(anchorIndex);
+    const sourceAttributes = pieces.map((piece) => "source" in piece ? state.attributesAt(state.indexOf(piece.source)) : NO_ATTRIBUTES);
+
+    this.transact(() => {
+      this.beforeMutation();
+      const removal = freezeTextOperation({ type: "text/delete", path: this.path, ranges: compressIds(deleted) });
+      this.current = this.current.delete(removal);
+      this.mutate(removal);
+
+      // Insert runs of characters, and each embed on its own, each copy naming its source.
+      const inserted: ElementId[] = [];
+      let run: Piece[] = [];
+      const flush = () => {
+        if (run.length === 0) return;
+        const value = run.map((piece) => "source" in piece ? state.valueFor(piece.source) : "\n").join("");
+        const copyOf: TextCopyRange[] = [];
+        run.forEach((piece, offset) => {
+          // A new line break takes the place of the text start.
+          if (!("source" in piece)) { copyOf.push({ offset, start: null, count: 1 }); return; }
+          const last = copyOf.at(-1);
+          if (last !== undefined && last.start !== null && last.start.bunchId === piece.source.bunchId &&
+            last.start.counter + last.count === piece.source.counter && last.offset + last.count === offset) {
+            copyOf[copyOf.length - 1] = { ...last, count: last.count + 1 };
+          } else {
+            copyOf.push({ offset, start: piece.source, count: 1 });
+          }
+        });
+        this.beforeMutation();
+        const operation = freezeTextOperation({ type: "text/insert", path: this.path, before,
+          id: this.idGenerator.generateAfter(before, run.length), value, ...(copyOf.length === 0 ? {} : { copyOf }) });
+        this.current = this.current.insert(operation);
+        this.mutate(operation);
+        for (let offset = 0; offset < run.length; offset++) inserted.push({ bunchId: operation.id.bunchId, counter: operation.id.counter + offset });
+        before = inserted.at(-1)!;
+        run = [];
+      };
+      for (const piece of pieces) {
+        const embed = "source" in piece ? state.embedOf(piece.source) : undefined;
+        if (embed === undefined || !("source" in piece)) { run.push(piece); continue; }
+        flush();
+        this.beforeMutation();
+        const id = this.idGenerator.generateAfter(before, 1);
+        const operation = freezeTextOperation({ type: "text/embed", path: this.path, before, id, key: embed.key, value: embed.value,
+          copyOf: [{ offset: 0, start: piece.source, count: 1 }] });
+        this.current = this.current.embed(operation);
+        this.mutate(operation);
+        inserted.push({ bunchId: id.bunchId, counter: id.counter });
+        before = id;
+      }
+      flush();
+
+      // Paragraph attributes: each copied line break keeps its paragraph's, each new one takes the
+      // first paragraph's, and the first paragraph takes those of the one that now comes first.
+      const setBlock = (id: Readonly<ElementId> | null, wanted: TextAttributes) => {
+        const current = this.current.blockAttributesOf(id);
+        for (const key of new Set([...Object.keys(current), ...Object.keys(wanted)])) {
+          const value = wanted[key] ?? null;
+          if (jsonEquals(current[key] ?? null, value)) continue;
+          this.beforeMutation();
+          const operation = freezeTextOperation({ type: "text/block", path: this.path, id, key, value });
+          this.current = this.current.block(operation);
+          this.mutate(operation);
+        }
+      };
+      pieces.forEach((piece, offset) => {
+        if ("lineBreak" in piece) setBlock(inserted[offset]!, piece.lineBreak);
+        else if (state.valueFor(piece.source) === "\n") setBlock(inserted[offset]!, state.blockAttributesOf(piece.source));
+      });
+      if (firstAttributes !== undefined) setBlock(null, firstAttributes);
+
+      // Marks: the copy reads as its source did, whatever it took from its new neighbors.
+      const first = this.current.indexOf(inserted[0]!);
+      for (const key of Object.keys(this.markConfigs)) {
+        let from = 0;
+        while (from < pieces.length) {
+          const wanted = sourceAttributes[from]![key] ?? null;
+          let end = from + 1;
+          while (end < pieces.length && jsonEquals(sourceAttributes[end]![key] ?? null, wanted)) end++;
+          // Only where the copy differs from what it should read.
+          let at = from;
+          while (at < end) {
+            if (jsonEquals(this.current.attributesAt(first + at)[key] ?? null, wanted)) { at++; continue; }
+            let stop = at + 1;
+            while (stop < end && !jsonEquals(this.current.attributesAt(first + stop)[key] ?? null, wanted)) stop++;
+            this.format(first + at, stop - at, key, wanted);
+            at = stop;
+          }
+          from = end;
+        }
+      }
+    });
+  }
+
   /** ID-targeted writes for the undo manager; each records one operation like the index-based API. */
   [historyWriter]() {
     return {
-      /** Inserts `value` right after the `before` element, which may be a tombstone; returns the first new ID. */
-      insertAfter: (before: Readonly<ElementId> | null, value: string): Readonly<ElementId> => {
+      /**
+       * Inserts `value` right after the `before` element, which may be a tombstone, marking what it
+       * copies when it moves text; returns the first new ID.
+       */
+      insertAfter: (before: Readonly<ElementId> | null, value: string, copyOf?: readonly TextCopyRange[]): Readonly<ElementId> => {
         this.beforeMutation();
         const operation = freezeTextOperation({ type: "text/insert", path: this.path, before,
           // oxlint-disable-next-line typescript/no-misused-spread -- Text deliberately uses Unicode code points, not grapheme clusters.
-          id: this.idGenerator.generateAfter(before, [...value].length), value });
+          id: this.idGenerator.generateAfter(before, [...value].length), value, ...(copyOf === undefined ? {} : { copyOf }) });
         this.current = this.current.insert(operation);
         this.mutate(operation);
         return operation.id;
       },
       /** Inserts an embed right after the `before` element, which may be a tombstone; returns its ID. */
-      insertEmbedAfter: (before: Readonly<ElementId> | null, key: string, value: EmbedJson): Readonly<ElementId> => {
+      insertEmbedAfter: (
+        before: Readonly<ElementId> | null, key: string, value: EmbedJson, copyOf?: readonly TextCopyRange[]
+      ): Readonly<ElementId> => {
         this.beforeMutation();
         const id = this.idGenerator.generateAfter(before, 1);
-        this.writeEmbed(before, id, key, value);
+        this.writeEmbed(before, id, key, value, copyOf);
         return id;
       },
       /** Sets the value of the embed `id`. */
