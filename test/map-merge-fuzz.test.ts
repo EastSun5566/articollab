@@ -1,7 +1,8 @@
 // Random Map sets, updates and deletes from three writers that go offline and come back, under the
 // policy that merges sets (concurrent.mergeMapSets), with server restarts from checkpoints between
 // them. Every writer must end with the server's document. Where each writer sets whole values but
-// changes only its own field, no writer's last value may be lost.
+// changes only its own field, no writer's last value may be lost, and the shared title is one
+// writer's last.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
@@ -25,6 +26,8 @@ function run(seed: number, steps: number, mode: "own" | "all") {
   server.write((cards) => { for (const key of keys) cards.cards.set(key, { title: "t" }); });
   // The last value each writer gave its own field of each key.
   const last = new Map<string, { key: string; name: string; value: string }>();
+  // The last title each writer set for each key.
+  const titles = new Map<string, Map<string, string>>(keys.map((key) => [key, new Map()]));
   const writers = ["ann", "bo", "cy"].map((name) => {
     const outbox: ClientBatch<DocumentOperation<Shape>>[] = [];
     const doc = createClient(Board, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { outbox.push(batch); } });
@@ -63,7 +66,10 @@ function run(seed: number, steps: number, mode: "own" | "all") {
         break;
       case 3: {
         const current = cards.get(key);
-        if (current !== undefined) cards.set(key, { ...current, title: `t${step}` });
+        if (current !== undefined) {
+          cards.set(key, { ...current, title: `t${step}` });
+          titles.get(key)!.set(writer.name, `t${step}`);
+        }
         break;
       }
       case 4: {
@@ -90,6 +96,11 @@ function run(seed: number, steps: number, mode: "own" | "all") {
   if (mode === "own") {
     for (const { key, name, value } of last.values()) {
       assert.equal(reader.state.cards.get(key)?.[name], value, `seed ${seed}: ${name}'s last value of ${key} is kept`);
+    }
+    // A set that does not change the title never takes it back to an older one.
+    for (const [key, byWriter] of titles) {
+      const title = reader.state.cards.get(key)?.title;
+      assert.ok(byWriter.size === 0 ? title === "t" : [...byWriter.values()].includes(title!), `seed ${seed}: the title of ${key} is a writer's last, ${title}`);
     }
   }
   return last.size;

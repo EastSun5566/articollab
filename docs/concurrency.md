@@ -147,7 +147,7 @@ const cards = createServer(Cards, {
 `mergeMapSets` compares each set with the value its writer saw: the value at the batch's `baseSeq`, with the writer's own earlier batches applied as it sent them, even when the server merged them.
 
 - **Both values are objects.** The set becomes a set of the server's value with the fields the writer changed, added or removed changed the same way, so the other writers' changes stay, in either order. Where two writers changed the same field, the later one wins, as with `update()`.
-- **The set changes nothing.** A form saved again sets the value its writer saw; the set is dropped and the other writers' changes stay.
+- **The set changes nothing.** A form saved again sets the value its writer saw; the set is dropped and the other writers' changes stay. That includes another writer's delete: saving again does not put the key back.
 - **Otherwise the set stays as it is**: values that are not objects, a key its writer saw absent, a key another writer deleted meanwhile, which the set puts back, and a merged value the payload schema rejects.
 
 The server needs the value each key had before each commit, so it keeps it with each commit in memory and [checkpoints](reference.md#server-checkpoints); log entries do not change. Upgrade servers first: a server before 0.17 rejects a checkpoint that holds them.
