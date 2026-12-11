@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 import {
   createClient, createServer, createUndoManager, defineDocument, text,
   type ClientBatch, type ClientDocument, type DocumentOperation, type DocumentSchema, type SchemaShape, type ServerCommit,
-  type ServerResolver, type UndoManager,
+  type ServerResolver, type UndoManager, type UndoManagerOptions,
 } from "@articollab/core";
 import { concurrent } from "./fixtures/concurrency.ts";
 import { Draft, resolveConcurrent } from "./fixtures/concurrent-policies.ts";
@@ -41,14 +41,16 @@ const run = (a: (doc: Doc) => void, b: (doc: Doc) => void, arrival?: "grouped" |
  * Writers on one server that each send and receive only when told to, so a writer can act on a
  * document that misses commits the server already made.
  */
-function writers<S extends SchemaShape>(schema: DocumentSchema<S>, resolve: ServerResolver<S>, setupDoc: (doc: ClientDocument<S>) => void) {
+function writers<S extends SchemaShape>(
+  schema: DocumentSchema<S>, resolve: ServerResolver<S>, setupDoc: (doc: ClientDocument<S>) => void, undo: UndoManagerOptions = { captureTimeout: 0 }
+) {
   type Batch = ClientBatch<DocumentOperation<S>>;
   const server = createServer(schema, { resolve });
   const all: { doc: ClientDocument<S>; history: UndoManager; outbox: Batch[]; inbox: ServerCommit<DocumentOperation<S>>[] }[] = [];
   const open = () => {
     const outbox: Batch[] = [], inbox: ServerCommit<DocumentOperation<S>>[] = [];
     const doc = createClient(schema, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { outbox.push(batch); } });
-    const writer = { doc, history: createUndoManager(doc, { captureTimeout: 0 }), outbox, inbox };
+    const writer = { doc, history: createUndoManager(doc, undo), outbox, inbox };
     all.push(writer);
     return writer;
   };
@@ -237,6 +239,33 @@ describe("concurrent.followMoves()", () => {
       assert.deepEqual(settled(view), { text: "One\nTwoX\nThree", headings: [null, 2, null] });
       assert.equal(a.history.redo(), true);
       assert.deepEqual(settled(view), { text: "TwoX\nOne\nThree", headings: [2, null, null] });
+    });
+
+    it("with what the same step typed in them, deleted in them, or moved again", () => {
+      // With the default captureTimeout, changes right after the move join its step.
+      for (const [name, act] of [
+        ["typed at the end of a paragraph moved from the top", (doc: Doc) => { doc.state.body.moveBlocks(0, 1, 3); doc.state.body.insert(13, "X"); }],
+        ["typed in both of two paragraphs moved", (doc: Doc) => {
+          doc.state.body.moveBlocks(0, 2, 3);
+          doc.state.body.insert(7, "X");
+          doc.state.body.insert(12, "Y");
+        }],
+        ["a new paragraph typed in it", (doc: Doc) => { doc.state.body.moveBlocks(0, 1, 3); doc.state.body.insert(11, "\nAB"); }],
+        ["deleted in a paragraph moved to the top", (doc: Doc) => { moveTwoUp(doc); doc.state.body.delete(1, 1); }],
+        ["typed before the move", (doc: Doc) => { doc.state.body.insert(5, "Z"); moveTwoUp(doc); }],
+        ["moved twice", (doc: Doc) => { doc.state.body.moveBlocks(1, 1, 3); doc.state.body.moveBlocks(2, 1, 0); }],
+        ["the paragraphs around it joined", (doc: Doc) => { doc.state.body.moveBlocks(1, 1, 3); doc.state.body.delete(3, 1); }],
+      ] as const) {
+        const { a, sync, settled } = writers(Rich, follow, setup, {});
+        act(a.doc);
+        sync();
+        const moved = view(a.doc);
+        assert.equal(a.history.undo(), true, name);
+        assert.deepEqual(settled(view), { text: "One\nTwo\nThree", headings: [null, 2, null] }, name);
+        assert.equal(a.history.canUndo, false, `${name}: one step`);
+        assert.equal(a.history.redo(), true, name);
+        assert.deepEqual(settled(view), moved, name);
+      }
     });
 
     it("after another writer moved paragraphs to or from the top around them", () => {

@@ -669,6 +669,24 @@ export function createUndoManager<S extends SchemaShape>(
         restore(run.map(({ attributes, block }, index) => ({ id: added[index]!, attributes, block })));
       });
     }
+    // Taken back with a move, the step's own typing goes as moved text does, to a copy, which goes
+    // too: a server tells the move from a deletion of text its writer saw.
+    if (copies.size > 0) {
+      const dropped = new Set(inserted.filter((id) => !copies.has(idKey(id))).map(idKey));
+      const dropRuns: Readonly<ElementId>[][] = [];
+      let dropRun: Readonly<ElementId>[] | undefined;
+      for (let index = 0; index < now.knownLength; index++) {
+        const id = now.knownIdAt(index);
+        if (dropped.has(idKey(id))) {
+          if (dropRun === undefined) dropRuns.push(dropRun = []);
+          dropRun.push(id);
+        } else if (now.has(id)) dropRun = undefined;
+      }
+      for (const run of dropRuns) {
+        const parts = run.map((id) => ({ target: id, value: now.valueFor(id), embed: now.embedOf(id), copyOf: id }));
+        writes.push(() => { writer.delete(insertRun(run.at(-1)!, false, parts)); });
+      }
+    }
     // The paragraph moved to the top gives its attributes to the first paragraph.
     if (lead !== undefined) {
       const wanted = lead.block;

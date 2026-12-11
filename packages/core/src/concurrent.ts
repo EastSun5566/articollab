@@ -375,6 +375,8 @@ interface CommitMoves {
   readonly moved: readonly CopyPair[];
   /** Each copy the commit made and deleted while keeping what it copies: a move taken back. */
   readonly undone: readonly CopyPair[];
+  /** Each element the commit deleted along with its copy: gone with the move, as an undo takes back typing. */
+  readonly dropped: readonly ElementId[];
   /** The moved line breaks, as far as the commit's insertions tell. */
   readonly lineBreaks: readonly ElementId[];
   /**
@@ -396,7 +398,7 @@ function commitMoves(operations: TextOperations, copies: readonly TextCopy[], pa
     eachElement(operation, (id) => inserted.add(elementKey(id)), (id) => deleted.set(elementKey(id), id));
     if (operation.type === "text/insert") Array.from(operation.value).forEach((value, offset) => values.set(elementKey(copyId(operation.id, offset)), value));
   }
-  const moved: CopyPair[] = [], undone: CopyPair[] = [], lineBreaks: ElementId[] = [], starts: ElementId[] = [];
+  const moved: CopyPair[] = [], undone: CopyPair[] = [], dropped: ElementId[] = [], lineBreaks: ElementId[] = [], starts: ElementId[] = [];
   const movedKeys = new Set<string>();
   for (const copy of copies) {
     if (copy.path !== path) continue;
@@ -407,8 +409,10 @@ function commitMoves(operations: TextOperations, copies: readonly TextCopy[], pa
         if (deleted.has(elementKey(target))) {
           // A copy of what was deleted meanwhile leads nowhere; one of a move that lost, back to
           // what it copies.
-          if (deleted.has(elementKey(source))) movedKeys.add(elementKey(source));
-          else undone.push({ source, copy: target });
+          if (deleted.has(elementKey(source))) {
+            movedKeys.add(elementKey(source));
+            dropped.push(source);
+          } else undone.push({ source, copy: target });
         } else if (deleted.has(elementKey(source))) {
           moved.push({ source, copy: target });
           movedKeys.add(elementKey(source));
@@ -419,7 +423,7 @@ function commitMoves(operations: TextOperations, copies: readonly TextCopy[], pa
   }
   const uncopied = [...deleted].filter(([key]) => !movedKeys.has(key) && !inserted.has(key));
   const swap = starts.length === 1 && uncopied.length === 1 ? { start: starts[0]!, taker: uncopied[0]![1] } : undefined;
-  return moved.length === 0 && undone.length === 0 && swap === undefined ? undefined : { moved, undone, lineBreaks, swap };
+  return moved.length === 0 && undone.length === 0 && swap === undefined ? undefined : { moved, undone, dropped, lineBreaks, swap };
 }
 
 /**
@@ -784,7 +788,7 @@ function atParagraphEnd(
  */
 function movedParagraphs(
   source: ConcurrentSource<SchemaShape>, path: string, before: TextState, operations: TextOperations, own: CommitMoves,
-  ownMoved: ReadonlySet<string>, edits: TextEdits
+  ownMoved: ReadonlySet<string>, dropped: ReadonlySet<string>, edits: TextEdits
 ): ReadonlySet<string> | undefined {
   const stray = (id: ElementId) => {
     if (!edits.seen(edits.current, id)) return false;
@@ -792,6 +796,15 @@ function movedParagraphs(
     return insert === undefined || insert.by !== source.clientId || insert.seq <= source.baseSeq;
   };
   const inside = new Set<string>();
+  const moves = (id: ElementId) => ownMoved.has(elementKey(id)) || dropped.has(elementKey(id));
+  /** Whether the first visible element from a known index that the batch does not drop moves. */
+  const movesNext = (from: number): boolean => {
+    for (let index = from; index < before.knownLength; index++) {
+      const id = before.knownIdAt(index);
+      if (before.has(id) && !dropped.has(elementKey(id))) return ownMoved.has(elementKey(id));
+    }
+    return false;
+  };
   // The line break that swaps with the text start bounds the paragraphs moved to or from the top.
   const bound = own.swap === undefined ? undefined : elementKey(own.swap.taker);
   // From a known index to the end of the paragraphs moved there.
@@ -800,7 +813,10 @@ function movedParagraphs(
       const id = before.knownIdAt(index);
       if (elementKey(id) === bound) return true;
       if (!before.has(id)) continue;
-      if (!ownMoved.has(elementKey(id))) {
+      if (dropped.has(elementKey(id))) {
+        // A line break the batch drops with its copy ends the paragraphs, unless what follows moves too.
+        if (before.valueFor(id) === "\n" && !movesNext(index + 1)) return true;
+      } else if (!ownMoved.has(elementKey(id))) {
         if (before.valueFor(id) === "\n") return true;
         if (stray(id)) return false;
       }
@@ -812,7 +828,7 @@ function movedParagraphs(
   if (own.swap === undefined) {
     let index = 0;
     while (index < before.knownLength && !before.has(before.knownIdAt(index))) index++;
-    if (index < before.knownLength && ownMoved.has(elementKey(before.knownIdAt(index))) && !take(index)) return undefined;
+    if (index < before.knownLength && moves(before.knownIdAt(index)) && !take(index)) return undefined;
   }
   for (const lineBreak of own.lineBreaks) {
     inside.add(elementKey(lineBreak));
@@ -833,7 +849,7 @@ function movedParagraphs(
     let anchor = previous.get(elementKey(own.swap.start)) ?? null;
     for (let steps = previous.size; anchor !== null && previous.has(elementKey(anchor)) && steps > 0; steps--) anchor = previous.get(elementKey(anchor))!;
     // What the batch moves away does not count: it no longer stands there.
-    const toTop = atTop(before, anchor, (id) => !ownMoved.has(elementKey(id)) && edits.seen(edits.current, id));
+    const toTop = atTop(before, anchor, (id) => !moves(id) && edits.seen(edits.current, id));
     if (!(toTop ? take(before.knownIndexOf(taker) + 1) : take(0))) return undefined;
   }
   return inside;
@@ -926,7 +942,8 @@ function followMoves(
   if ([...own.lineBreaks, ...own.swap === undefined ? [] : [own.swap.taker]].some((id) => !before.has(id)) || (own.swap !== undefined && follow.swaps.length > 0)) {
     return lost();
   }
-  const inside = movedParagraphs(source, path, before, operations, own, ownMoved, edits!);
+  // What the batch deletes with its copy goes with the move: it stays behind nowhere.
+  const inside = movedParagraphs(source, path, before, operations, own, ownMoved, new Set(own.dropped.map(elementKey)), edits!);
   if (inside === undefined) return lost();
   // A move to or from the top relies on which paragraph comes next to what it moves: it loses to
   // a concurrent move that placed paragraphs there.
