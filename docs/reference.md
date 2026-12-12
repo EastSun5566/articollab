@@ -1195,6 +1195,7 @@ Import from `"@articollab/prosemirror"`; it needs `prosemirror-model`, `prosemir
 **Local changes**
 
 - After each transaction that changes the document, the plugin first puts the changed top-level nodes into the standard shape, in an appended transaction that is not added to ProseMirror history.
+- When the changed lines, compared by their runs of text, marks and embeds, are the old ones in another order (a rotation, found within eight unchanged lines of each edge of the change), the plugin first writes `moveBlocks()` in the same `doc.transact()`, and compares the rest with the lines as moved. The part the selection is in afterwards is the one moved, or else the shorter part. A change of paragraph attributes alone is no move.
 - It then writes the change in one `doc.transact()`: the elements that differ as one delete and one insert, split into `insert` for text and `insertEmbed` for each embed; then `setEmbed` for each embed whose node changed in place; then the marks and paragraph attributes that differ.
 - Elements compare as code points, or as an embed's key: an embed of another kind is deleted and inserted, while a new value of the same kind keeps the element. An insertion or deletion within a run of equal elements is placed at the caret.
 - It compares only the top-level nodes that differ from the previous document, plus one on each side, and reads only that range of the Text. Each node's lines are cached.
@@ -1256,6 +1257,8 @@ Import from `"@articollab/codemirror"`; it needs `@codemirror/state` and `@codem
 **Local changes**
 
 - After each editor update, each transaction that changes the document is written in one `doc.transact()`: each changed range, widened to whole elements, as a delete and an insert, in descending order. A range whose text is the same afterwards is left out.
+- A transaction whose changed lines are the old ones in another order (a rotation, found within eight unchanged lines of each edge of the change) is written as one `moveBlocks()` instead. The part the selection is in afterwards is the one moved, or else the shorter part. The lines between the two places, the line after them and the line break before them then show the Text's formatting.
+- Where a transaction replaced text that showed marks, embeds or line attributes, the editor shows the Text's formatting there again.
 - A transaction filter refuses a change to the document while `canEdit()` returns `false`, while `doc.replayConflict` is set, after an error, or before the editor has been replaced with the Text. Selection changes always apply.
 - `textSync` throws `TypeError` for a path that is not a Text. Adding one `textSync()` to two editors at once fails to start in the second; CodeMirror reports that through `EditorView.exceptionSink`.
 

@@ -184,6 +184,52 @@ describe("Text visible changes", () => {
     assert.deepEqual(remote.elements, ["a", "a", "a"]);
   });
 
+  it("reports marks and paragraph attributes by position when equal text changes its IDs", () => {
+    const Rich = defineDocument({ body: text({ marks: { bold: { expand: "after" } }, blocks: { heading: {} } }) });
+    const server = createServer(Rich);
+    const outbox: ClientBatch<DocumentOperation<typeof Rich.definition>>[] = [];
+    const writer = createClient(Rich, { clientId: server.openClient(), onBatch(batch) { outbox.push(batch); } });
+    const peer = createClient(Rich, { clientId: server.openClient(), onBatch() {} });
+    const deliver = () => {
+      for (const batch of outbox.splice(0)) {
+        const { commit } = server.receive(batch);
+        writer.receive(commit);
+        peer.receive(commit);
+      }
+    };
+    const body = writer.state.body;
+    body.insert(0, "aaa\n\n");
+    body.format(1, 1, "bold", true);
+    body.formatBlocks(4, 0, "heading", 1);
+    deliver();
+    // What an editor shows: each element's marks and each paragraph's attributes, by position.
+    let marks = peer.state.body.toDelta().flatMap(({ insert, attributes }) =>
+      Array.from(typeof insert === "string" ? insert : "\ufffc", () => attributes ?? {}));
+    let blocks = new Map(peer.state.body.blocks().map(({ index, attributes }) => [index, attributes]));
+    peer.state.body.observe((event) => {
+      for (const { index, deleteCount, insert } of event.changes) {
+        marks = [...marks.slice(0, index), ...insert.map(() => ({})), ...marks.slice(index + deleteCount)];
+      }
+      for (const { index, count, attributes } of event.formats ?? []) marks.fill(attributes, index, index + count);
+      // Paragraphs after a changed line break take what the event says; here no line break changes.
+      for (const { index, attributes } of event.blocks ?? []) blocks.set(index, attributes);
+    });
+    // The same text with other IDs: the bold "a" goes, a plain one comes first; the heading's line
+    // break goes, and a new one ends the text.
+    writer.transact(() => {
+      body.delete(1);
+      body.insert(0, "a");
+      body.delete(3);
+      body.insert(4, "\n");
+    });
+    deliver();
+    assert.equal(peer.state.body.toString(), "aaa\n\n");
+    assert.deepEqual(marks, Array.from(peer.state.body, (_, index) => peer.state.body.toDelta(index, 1)[0]!.attributes ?? {}));
+    blocks = new Map([...blocks].filter(([, attributes]) => Object.keys(attributes).length !== 0));
+    assert.deepEqual([...blocks], peer.state.body.blocks().filter(({ attributes }) => Object.keys(attributes).length !== 0)
+      .map(({ index, attributes }) => [index, attributes]));
+  });
+
   it("compares replayed Text with overlapping, masking and disjoint pending work", () => {
     for (const overlap of [false, true]) {
       const net = setup(), writer = net.client(), peer = net.client();

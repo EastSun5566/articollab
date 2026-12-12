@@ -53,8 +53,9 @@ after(() => { for (const view of views) view.destroy(); });
 /**
  * Two writers edit at random, each in a CodeMirror editor: typed text at UTF-16 offsets (sometimes
  * inside a surrogate pair), formatting and embeds through the Text, compositions that confirm or
- * cancel while the other writer's changes arrive, and random delivery. After every step outside a
- * composition the editor shows its Text and the Text's formatting; at the end both converge.
+ * cancel while the other writer's changes arrive, whole lines moved as a drop or a move-line command
+ * writes them, and random delivery. After every step outside a composition the editor shows its Text
+ * and the Text's formatting; at the end both converge.
  */
 async function run(seed: number, steps: number) {
   let state = seed >>> 0;
@@ -132,7 +133,7 @@ async function run(seed: number, steps: number) {
     const from = pick(length + 1), to = pick(3) === 0 ? Math.min(length, from + pick(5)) : from;
     writer.view.dispatch({ selection: { anchor: from, head: to } });
     const body = writer.doc.state.body;
-    const action = pick(8);
+    const action = pick(9);
     if (action <= 1) {
       const insert = values[pick(values.length)]!;
       trace.push(`${step}/${writer.index} type ${JSON.stringify(insert)} at ${from}-${to}`);
@@ -166,6 +167,34 @@ async function run(seed: number, steps: number) {
       writer.composition = { at, end, batches: writer.made };
       candidate(writer);
       continue;
+    } else if (action === 7 && writer.view.state.doc.lines >= 2) {
+      // Lines start to start + count - 1 go before line target, or to the end.
+      const doc = writer.view.state.doc, total = doc.lines;
+      const start = 1 + pick(total), count = 1 + pick(Math.min(2, total - start + 1));
+      const targets = Array.from({ length: total + 1 }, (_, index) => index + 1).filter((line) => line < start || line > start + count);
+      if (targets.length === 0) continue;
+      const target = targets[pick(targets.length)]!;
+      const moved = doc.sliceString(doc.line(start).from, doc.line(start + count - 1).to);
+      trace.push(`${step}/${writer.index} move lines ${start}+${count} to ${target}`);
+      if (start + count - 1 < total && target <= total) {
+        // As a drop writes it: the lines with their line break, put at the start of another line.
+        const changes = writer.view.state.changes([
+          { from: doc.line(start).from, to: doc.line(start + count).from }, { from: doc.line(target).from, insert: moved + "\n" },
+        ]);
+        const at = doc.line(target).from;
+        writer.view.dispatch({ changes, selection: { anchor: changes.mapPos(at, -1), head: changes.mapPos(at, 1) }, userEvent: "move.drop" });
+      } else {
+        // As a move-line command writes it: the lines between change places, the cursor in the moved ones.
+        const lines = Array.from({ length: total }, (_, index) => doc.line(index + 1).text);
+        const block = lines.splice(start - 1, count);
+        const before = target > start ? target - 1 - count : target - 1;
+        lines.splice(before, 0, ...block);
+        const head = Math.min(start, target), tail = Math.max(start + count, target) - 1;
+        const first = doc.line(head).from, last = doc.line(tail).to;
+        const insert = lines.slice(head - 1, tail).join("\n");
+        const cursor = first + lines.slice(head - 1, before).reduce((sum, line) => sum + line.length + 1, 0);
+        writer.view.dispatch({ changes: { from: first, to: last, insert }, selection: { anchor: cursor }, userEvent: "move.line" });
+      }
     } else if (pick(2) === 0) { trace.push(`${step}/${writer.index} send`); writer.send(); }
     else { trace.push(`${step}/${writer.index} receive`); writer.receive(); }
     await settle();

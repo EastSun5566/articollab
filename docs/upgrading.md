@@ -15,7 +15,7 @@ Keep the original checkpoints until you no longer need to roll back. Once saved 
 
 ### Moving paragraphs
 
-[`moveBlocks()`](collections.md#move-paragraphs) sends `text/insert` and `text/embed` operations with a new `copyOf` field, so follow the order above: a 0.16 server refuses such a batch as invalid. Other batches are unchanged, and commits never carry the field, so 0.16 clients that do not move paragraphs keep working with a 0.17 server.
+[`moveBlocks()`](collections.md#move-paragraphs) sends `text/insert` and `text/embed` operations with a new `copyOf` field, so follow the order above: a 0.16 server refuses such a batch as invalid. Other batches are unchanged, and commits never carry the field, so 0.16 clients that do not move paragraphs keep working with a 0.17 server. The 0.17 [ProseMirror](prosemirror.md#move-paragraphs), Tiptap and [CodeMirror](codemirror.md#move-lines) bindings call it when a writer drags paragraphs or moves lines, so upgrade the server before them too.
 
 Server checkpoints gain `historyCopies`, and log entries `copies`, once history holds a commit with copies. A 0.16 server cannot restore them: roll back from your backups.
 

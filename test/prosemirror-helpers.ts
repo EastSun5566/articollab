@@ -5,7 +5,7 @@ import { addListNodes } from "prosemirror-schema-list";
 import { EditorState, TextSelection, type Command } from "prosemirror-state";
 
 import {
-  createClient, createServer, defineDocument, text, type ClientBatch, type ClientDocument, type DocumentOperation, type PayloadSchema,
+  createClient, createServer, defineDocument, text, type ClientBatch, type ClientDocument, type DocumentOperation, type PayloadSchema, type ServerResolver,
 } from "@articollab/core";
 import { basicMapping, highlights, remoteSelections, textSync, type TextMapping, type TextSyncOptions } from "@articollab/prosemirror";
 
@@ -69,8 +69,8 @@ function keepSafeLinks({ batch }: { batch: { operations: readonly Operation[] } 
 }
 
 /** A server, and writers with editors whose batches and commits move only when a test says so. */
-export function network(schema: Schema = editorSchema) {
-  const server = createServer(Note, { resolve: keepSafeLinks });
+export function network(schema: Schema = editorSchema, resolve: ServerResolver<typeof Note.definition> = keepSafeLinks) {
+  const server = createServer(Note, { resolve });
   const writers: { send(): void; receive(): void; destroy(): void }[] = [];
   /** A writer; `options` can depend on its document, as an undo manager does. */
   function writer(options: TextSyncOptions | ((doc: ClientDocument<typeof Note.definition>) => TextSyncOptions) = {}) {

@@ -30,7 +30,7 @@ The design follows the paper [Text Editing with Character IDs: Collaboration Mad
 | One bolds a word, another types inside it or right after it | Typed text joins the mark inside it, and after it only if the mark [expands](collections.md#format-text) there | Choose each mark's `expand` |
 | One bolds, another unbolds, overlapping | The later wins where they overlap | Nothing to do |
 | One deletes a comment's text, another types inside it | The comment covers only what was typed; with nothing typed, it is empty | Show the thread's quote, as in [Comments](comments.md#limits) |
-| One moves a paragraph, another types in it | The moved copy has new IDs, so the typing stays at the old place, at the end of the paragraph before it, and comments on the paragraph become empty | [Keep typing in a moved paragraph](#keep-typing-in-a-moved-paragraph): move with `moveBlocks()`, and the typing lands in the copy, in either order |
+| One moves a paragraph, another types in it | The moved copy has new IDs, so the typing stays at the old place, at the end of the paragraph before it, and comments on the paragraph become empty | [Keep typing in a moved paragraph](#keep-typing-in-a-moved-paragraph): move with `moveBlocks()`, as the editor bindings do when a writer drags paragraphs, and the typing lands in the copy, in either order |
 | Both move the same paragraph | Without the policy, the paragraph appears twice | With [the policy](#keep-typing-in-a-moved-paragraph), the first move to arrive wins |
 
 Text has no paragraph move: [`moveBlocks()`](collections.md#move-paragraphs) deletes the paragraphs and inserts a copy, and marks each copied character with the one it copies, so a server policy can tell a move from a deletion.
@@ -130,7 +130,7 @@ What it does not cover:
 - Undo knows only its own writer's moves. It follows the paragraph's line break when another writer's move to or from the top took it, but after several writers moved the same paragraphs, an undo can still join a paragraph to its neighbor or leave an empty one, as its writer's copy shows it. Every writer still converges.
 - Comments and cursors on a moved paragraph still become empty.
 - Only whole paragraphs move: `moveBlocks()` has no form for an arbitrary range.
-- The ProseMirror, Tiptap and CodeMirror bindings do not call `moveBlocks()` on drag and drop yet.
+- A writer's typing that the server placed in another writer's copy is not where the writer saw it. A mark the writer then sets from before that text to after it can end before it starts, and the server rejects the batch.
 
 ### Merge Map values set at the same time
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  createClient, createUndoManager, defineDocument, text,
+  createClient, createServer, createUndoManager, defineDocument, text,
   type ClientBatch, type ClientDocument, type DocumentOperation, type TextCopyRange,
 } from "@articollab/core";
 
@@ -106,6 +106,30 @@ describe("Text moveBlocks", () => {
     assert.deepEqual(copies.map(([, source]) => source), [...oldIds.slice(lastStart), null]);
     assert.deepEqual(copies.map(([copy]) => body.cursorIndex({ anchor: copy, bind: "left" })! - 1), [0, 1, 2, 3, 4]);
     assert.equal(body.toString(), `last\n${old.slice(0, lastStart - 1).join("")}`);
+  });
+
+  it("keeps surrogate halves written apart as separate elements, for this writer and another", () => {
+    const server = createServer(Doc);
+    const outbox: ClientBatch<DocumentOperation<Shape>>[] = [];
+    const doc = createClient(Doc, { clientId: server.openClient(), onBatch(batch) { outbox.push(batch); } });
+    const replica = createClient(Doc, { clientId: server.openClient(), onBatch() {} });
+    const body = doc.state.body;
+    // Each half on its own is an element of its own; together in one insertion they would be one emoji.
+    doc.transact(() => {
+      body.insert(0, "x\n\ud83dy");
+      body.insert(3, "\ude00");
+      body.format(2, 3, "bold", true);
+    });
+    body.moveBlocks(1, 1, 0);
+    for (const batch of outbox.splice(0)) {
+      const { commit } = server.receive(batch);
+      doc.receive(commit);
+      replica.receive(commit);
+    }
+    for (const writer of [doc, replica]) {
+      assert.deepEqual(Array.from(writer.state.body), ["\ud83d", "\ude00", "y", "\n", "x"]);
+      assert.deepEqual(writer.state.body.toDelta(), [{ insert: "😀y", attributes: { bold: true } }, { insert: "\nx" }]);
+    }
   });
 
   it("undoes and redoes a move as one step", (t) => {
