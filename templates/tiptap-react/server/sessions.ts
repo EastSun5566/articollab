@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { link, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 /*
@@ -37,14 +37,27 @@ async function secret(file: string): Promise<Buffer> {
   try { return await load(); }
   catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
   const made = randomBytes(32);
-  await mkdir(dirname(file), { recursive: true });
-  // "wx": if another server made one at the same moment, use that one.
-  try { await writeFile(file, made.toString("base64url"), { flag: "wx", mode: 0o600 }); }
-  catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
-    return load();
+  const parent = dirname(file);
+  await mkdir(parent, { recursive: true });
+  const staging = await mkdtemp(join(parent, ".session-secret-"));
+  const temporary = join(staging, "key");
+  let failed = false;
+  try {
+    await writeFile(temporary, made.toString("base64url"), { flag: "wx", mode: 0o600 });
+    // Publish the finished file without replacing another server's key.
+    try { await link(temporary, file); }
+    catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+      return await load();
+    }
+    return made;
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    try { await rm(staging, { recursive: true, force: true }); }
+    catch (error) { if (!failed) throw error; }
   }
-  return made;
 }
 
 /** Signed anonymous sessions: `<id>.<HMAC-SHA256>` in an HttpOnly cookie. */
