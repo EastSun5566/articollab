@@ -29,6 +29,7 @@ import {
   DEFAULT_MAX_SOCKETS,
   failure,
   type Allow,
+  type PresenceOwner,
   type PushEvent,
   type Reply,
   type Subscriber,
@@ -198,7 +199,7 @@ export function createSyncHandler<S extends SchemaShape>(
   const maxSockets = integerOption(options.maxSockets ?? DEFAULT_MAX_SOCKETS, "maxSockets", 0);
   const presenceTtl = options.presence === undefined ? 0 : integerOption(options.presence.ttl ?? 30_000, "presence.ttl", 1);
   /** Writers' current presence, in memory only, with the socket that sent it, if any. */
-  const presence = new Map<string, { readonly state: JsonValue; readonly owner: object | undefined; expiresAt: number }>();
+  const presence = new Map<string, { readonly state: JsonValue; readonly owner: PresenceOwner | undefined; expiresAt: number }>();
   let sweeper: ReturnType<typeof setInterval> | undefined;
   const encoder = new TextEncoder();
   /** Open event streams and subscribed sockets. */
@@ -317,7 +318,7 @@ export function createSyncHandler<S extends SchemaShape>(
     }
     if (presence.size === 0 && sweeper !== undefined) { clearInterval(sweeper); sweeper = undefined; }
   }
-  function setPresence(clientId: string, state: JsonValue | null, owner?: object): void {
+  function setPresence(clientId: string, state: JsonValue | null, owner?: PresenceOwner): void {
     const previous = presence.get(clientId);
     if (state === null) {
       if (previous === undefined) return;
@@ -423,6 +424,9 @@ export function createSyncHandler<S extends SchemaShape>(
         } catch { return failure(400, "Invalid presence state"); }
       }
       if (!(await allowed("presence", clientId))) return failure(403, "Forbidden");
+      if (failed) return failure(503, STORAGE_FAILED);
+      if (closing !== undefined) return failure(503, CLOSED);
+      if (owner?.active === false) return { status: 204 };
       if (!hasOpenClient(server, clientId)) return failure(409, "Unknown client session");
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Checked to be JSON above.
       setPresence(clientId, state as JsonValue | null, owner);

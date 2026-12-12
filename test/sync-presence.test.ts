@@ -65,6 +65,30 @@ function setup(t: TestContext, options: SyncHandlerOptions<Shape> = { presence: 
 const names = (sync: PresenceSyncClient<Shape, State>) => [...sync.presence.peers.values()].map(({ name }) => name).sort();
 
 describe("Presence over the sync channel", () => {
+  for (const end of ["close", "save failure"] as const) {
+    it(`refuses authorized HTTP presence that outlives a handler ${end}`, async (t) => {
+      const entered = Promise.withResolvers<void>(), allow = Promise.withResolvers<boolean>();
+      const { handle, post, server } = setup(t, {
+        presence: { schema: named },
+        authorize(_request, { action }) {
+          if (action !== "presence") return true;
+          entered.resolve();
+          return allow.promise;
+        },
+        saveCheckpoint() { throw new Error("Store failed"); },
+      });
+      t.after(() => { allow.resolve(true); return handle.close(); });
+      const pending = post({ clientId: server.openClient(), state: { name: "Late" } });
+      await entered.promise;
+      if (end === "close") await handle.close();
+      else assert.equal((await handle(new Request(base + "clients", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+      }))).status, 500);
+      allow.resolve(true);
+      assert.equal((await pending).status, 503);
+    });
+  }
+
   it("shares, updates and clears each writer's state with the others, never with itself", async (t) => {
     const { writer } = setup(t);
     const a = await writer(), b = await writer();

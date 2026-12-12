@@ -45,6 +45,11 @@ export interface Reply {
 
 export type Allow = (action: SyncAction, clientId?: string) => Promise<boolean>;
 
+/** The socket that published a presence state, and whether it can still publish. */
+export interface PresenceOwner {
+  readonly active: boolean;
+}
+
 export const failure = (status: number, message: string): Reply => ({ status, body: { error: message } });
 
 /** What `createSyncHandler` shares between its HTTP routes and its sockets. */
@@ -64,13 +69,13 @@ export interface SyncCore {
   catchUp(watermark: number, allow: Allow): Promise<Reply>;
   /** The current snapshot and how far the server got with `clientId`'s batches, after a history gap. */
   resume(clientId: string, allow: Allow): Promise<Reply>;
-  publish(clientId: string, state: unknown, allow: Allow, owner?: object): Promise<Reply>;
+  publish(clientId: string, state: unknown, allow: Allow, owner?: PresenceOwner): Promise<Reply>;
   /** Admits the subscriber `create` makes; an error reply, or undefined once it is receiving. */
   subscribe(watermark: number, allow: Allow, create: () => Subscriber): Promise<Reply | undefined>;
   /** Removes a closed subscriber. */
   drop(subscriber: Subscriber): void;
   /** Clears the presence states `owner` sent that no one has sent since. */
-  release(owner: object): void;
+  release(owner: PresenceOwner): void;
   /** Tracks a socket until it closes. Returns its untrack function, or undefined at capacity. */
   track(socket: { end(code: number, reason: string): void }): (() => void) | undefined;
 }
@@ -84,8 +89,8 @@ const isNonNegativeInteger = (value: unknown): value is number =>
 export function acceptSocket(core: SyncCore, socket: SyncSocket, request: Request): SyncConnection {
   const allowed = core.allow(request);
   /** Identifies this socket as the sender of presence states. */
-  const owner = {};
   let open = true;
+  const owner: PresenceOwner = { get active() { return open; } };
   let subscriber: Subscriber | undefined;
   /** Bumped by every subscribe and unsubscribe, so only the latest subscribe opens. */
   let generation = 0;
@@ -176,10 +181,7 @@ export function acceptSocket(core: SyncCore, socket: SyncSocket, request: Reques
         if (size !== 4 || typeof input.clientId !== "string" || !("state" in input)) {
           return failure(400, "Expected { id, type, clientId, state }");
         }
-        const reply = await core.publish(input.clientId, input.state, allowed, owner);
-        // The socket may have closed while authorize ran, after its states were cleared.
-        if (!open) core.release(owner);
-        return reply;
+        return core.publish(input.clientId, input.state, allowed, owner);
       }
       default:
         return failure(404, "Unknown message type");

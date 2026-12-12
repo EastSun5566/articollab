@@ -14,6 +14,7 @@ import {
   type ServerCommit,
 } from "@articollab/core";
 import {
+  pauseClientEdits,
   readClientProgress,
   integerOption,
 } from "@articollab/core/adapter";
@@ -134,6 +135,15 @@ class SyncFailure extends Error {
   readonly retryable = false;
 }
 
+/** Runs every cleanup even if a callback or resource throws, including `throw undefined`. */
+function finishCleanup(...steps: (() => void)[]): void {
+  let first: { readonly cause: unknown } | undefined;
+  for (const step of steps) {
+    try { step(); } catch (cause) { first ??= { cause }; }
+  }
+  if (first !== undefined) throw first.cause;
+}
+
 function isRetryable(error: unknown): boolean {
   return !(error instanceof ClosedSignal) &&
     !(typeof error === "object" && error !== null && "retryable" in error && error.retryable === false);
@@ -162,7 +172,7 @@ export async function connectSync<S extends SchemaShape>(
   options: ConnectSyncOptions<S>
 ): Promise<SyncClient<S>> {
   try {
-    return await start(schema, options, false);
+    return await start(schema, options);
   } catch (cause) {
     try { options.store?.close(); } catch { /* Preserve the startup error. */ }
     try { options.transport.close?.(); } catch { /* Preserve the startup error. */ }
@@ -170,11 +180,16 @@ export async function connectSync<S extends SchemaShape>(
   }
 }
 
-/** `restarting` registers a new session even when the store holds a checkpoint. */
+/** A replacement borrows the resources until its first save succeeds. */
+interface RestartHandoff {
+  check(): void;
+  complete(): void;
+}
+
 async function start<S extends SchemaShape>(
   schema: DocumentSchema<S>,
   options: ConnectSyncOptions<S>,
-  restarting: boolean
+  handoff?: RestartHandoff
 ): Promise<SyncClient<S>> {
   const { store } = options;
   if (store !== undefined && (options.checkpoint !== undefined || options.save !== undefined)) {
@@ -189,14 +204,18 @@ async function start<S extends SchemaShape>(
     throw new TypeError("presence requires a transport with publishPresence");
   }
   const save = store === undefined ? options.save : (checkpoint: ClientCheckpoint<S>) => store.save(checkpoint);
-  let ownsStore = store !== undefined;
-  let ownsTransport = true;
+  let ownsStore = store !== undefined && handoff === undefined;
+  let ownsTransport = handoff === undefined;
+  let pendingHandoff = handoff;
+  let disposed = false;
+  let mayPublishPresence = true;
   const subscribe = options.push === false ? undefined : transport.subscribe?.bind(transport);
 
   let doc: ClientDocument<S> | undefined;
   let status: SyncStatus = "idle";
   let error: unknown;
   let running: Promise<boolean> | undefined;
+  let restart: Promise<SyncClient<S>> | undefined;
   let rerun = false;
   let scheduled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -217,14 +236,14 @@ async function start<S extends SchemaShape>(
     scheduled = true;
     queueMicrotask(() => {
       scheduled = false;
-      if (status === "closed" || status === "failed") return;
+      if (status === "closed" || status === "failed" || restart !== undefined) return;
       // Save local edits now rather than when a pass gets to them: a pass may be waiting on the network.
       void persist().catch(() => {});
       if (status !== "gap") void sync().catch(() => {});
     });
   };
   let restored = options.checkpoint;
-  if (store !== undefined && !restarting) {
+  if (store !== undefined && handoff === undefined) {
     const saved = await store.load();
     if (saved !== undefined) restored = decodeClientCheckpoint(schema, saved);
   }
@@ -233,7 +252,9 @@ async function start<S extends SchemaShape>(
     clientId = restored.clientId;
     doc = createClient(schema, { clientId, checkpoint: restored, onBatch });
   } else {
+    handoff?.check();
     const registration = await transport.register();
+    handoff?.check();
     clientId = registration.clientId;
     doc = createClient(schema, {
       clientId, snapshot: decodeSnapshot(schema, registration.snapshot), onBatch,
@@ -241,19 +262,31 @@ async function start<S extends SchemaShape>(
   }
   const document = doc;
   const presence: PresenceController<JsonValue> | undefined = options.presence === undefined ? undefined :
-    createPresence(options.presence, clientId, (state) => transport.publishPresence!(clientId, state));
+    createPresence(options.presence, clientId, (state) =>
+      mayPublishPresence && (state === null || (!disposed && status !== "failed"))
+        ? transport.publishPresence!(clientId, state) : Promise.resolve());
 
-  function setStatus(next: SyncStatus): void {
-    if (status === next || status === "closed" || status === "failed") return;
-    status = next;
-    if (next === "gap" || next === "closed" || next === "failed") shutdownPush();
-    if (next === "closed" || next === "failed") presence?.close();
+  function notifyStatus(next: SyncStatus): void {
     let thrown: { readonly cause: unknown } | undefined;
     for (const listener of [...listeners]) {
+      if (status !== next) break;
       try { listener(next); } catch (cause) { thrown ??= { cause }; }
     }
+    if (thrown !== undefined) throw thrown.cause;
+  }
+  function setStatus(next: Exclude<SyncStatus, "closed">): void {
+    if (status === next || status === "closed" || status === "failed") return;
+    status = next;
+    if (next === "failed") {
+      // Cleanup and notification must not replace the failure stored by fail().
+      try { finishCleanup(shutdownPush, () => { presence?.close(); }, () => { notifyStatus(next); }); }
+      catch { /* The original failure remains available as client.error. */ }
+      return;
+    }
+    if (next === "gap") shutdownPush();
     // A listener failure is an application bug, not a network condition: never retry it.
-    if (thrown !== undefined && next !== "failed") fail(new SyncFailure("A status listener threw", thrown));
+    try { notifyStatus(next); }
+    catch (cause) { fail(new SyncFailure("A status listener threw", { cause })); }
   }
   function clearTimer(): void {
     if (timer !== undefined) clearTimeout(timer);
@@ -269,6 +302,7 @@ async function start<S extends SchemaShape>(
   function usable(): void {
     if (status === "closed") throw new ClosedSignal("Sync client is closed");
     if (status === "failed") throw error;
+    pendingHandoff?.check();
   }
   function schedule(delay: number): void {
     usable();
@@ -378,9 +412,13 @@ async function start<S extends SchemaShape>(
     push = next;
     let thrown: { readonly cause: unknown } | undefined;
     for (const listener of [...pushListeners]) {
+      if (push !== next) break;
       try { listener(next); } catch (cause) { thrown ??= { cause }; }
     }
-    if (thrown !== undefined && status !== "failed") fail(new SyncFailure("A push listener threw", thrown));
+    if (thrown !== undefined && status !== "failed") {
+      if (status === "closed") throw thrown.cause;
+      fail(new SyncFailure("A push listener threw", thrown));
+    }
   }
   function armWatchdog(): void {
     if (watchdog !== undefined) clearTimeout(watchdog);
@@ -393,9 +431,11 @@ async function start<S extends SchemaShape>(
     closePush = undefined;
     if (watchdog !== undefined) clearTimeout(watchdog);
     watchdog = undefined;
-    close?.();
-    presence?.closed();
-    setPush("off");
+    finishCleanup(
+      () => { close?.(); },
+      () => { presence?.closed(); },
+      () => { setPush("off"); },
+    );
   }
   function shutdownPush(): void {
     if (pushRetry !== undefined) clearTimeout(pushRetry);
@@ -536,7 +576,7 @@ async function start<S extends SchemaShape>(
   }
 
   function sync(): Promise<boolean> {
-    try { usable(); } catch (cause) { return Promise.reject(cause); }
+    try { usable(); requireNoRestart(); } catch (cause) { return Promise.reject(cause); }
     if (running !== undefined) { rerun = true; return running; }
     clearTimer();
     return exclusive(runSync);
@@ -544,6 +584,7 @@ async function start<S extends SchemaShape>(
 
   async function rejectPending(): Promise<boolean> {
     usable();
+    requireNoRestart();
     const cutoff = readClientProgress(document).lastLocalSeq;
     clearTimer();
     return exclusive(async () => {
@@ -580,6 +621,44 @@ async function start<S extends SchemaShape>(
     });
   }
 
+  function requireNoRestart(): void {
+    if (restart !== undefined) throw new Error("A sync restart is in progress");
+  }
+
+  function checkRestart(): void {
+    if (status === "closed") throw new ClosedSignal("Sync client is closed");
+    if (status !== "gap") throw new Error("restartFromSnapshot() requires a history gap");
+    if (readClientProgress(document).nextPendingBatch !== undefined) {
+      throw new Error("restartFromSnapshot() would discard pending work; preserve the checkpoint instead");
+    }
+  }
+
+  async function replace(): Promise<SyncClient<S>> {
+    checkRestart();
+    const resumeEdits = pauseClientEdits(document);
+    try {
+      // A gap listener may start this while the pass that reported the gap is still finishing.
+      await running;
+      await saving;
+      usable();
+      checkRestart();
+      const { checkpoint: _previous, ...rest } = options;
+      return await start(schema, rest, {
+        check() { usable(); checkRestart(); },
+        complete() {
+          ownsStore = false;
+          ownsTransport = false;
+          try { client.close(); } catch { /* The successful handoff must still return the new client. */ }
+        },
+      });
+    } catch (cause) {
+      usable();
+      throw cause;
+    } finally {
+      resumeEdits();
+    }
+  }
+
   const client: SyncClient<S> & { presence?: SyncPresence } = {
     ...(presence === undefined ? {} : { presence: presence.api }),
     doc: document,
@@ -588,18 +667,8 @@ async function start<S extends SchemaShape>(
     get push() { return push; },
     sync,
     rejectPending,
-    async restartFromSnapshot() {
-      if (status !== "gap") throw new Error("restartFromSnapshot() requires a history gap");
-      if (readClientProgress(document).nextPendingBatch !== undefined) {
-        throw new Error("restartFromSnapshot() would discard pending work; preserve the checkpoint instead");
-      }
-      const { checkpoint: _previous, ...rest } = options;
-      // The new client takes over the store and transport; its first save replaces this session's checkpoint.
-      const next = await start(schema, rest, true);
-      ownsStore = false;
-      ownsTransport = false;
-      client.close();
-      return next;
+    restartFromSnapshot() {
+      return restart ??= replace().finally(() => { restart = undefined; });
     },
     on(event: "status" | "push", listener: ((status: SyncStatus) => void) | ((push: SyncPushState) => void)) {
       if (event !== "status" && event !== "push") throw new Error(`Unknown event: ${event as string}`);
@@ -609,16 +678,35 @@ async function start<S extends SchemaShape>(
       return () => { set.delete(listener); };
     },
     close() {
-      if (ownsStore) { ownsStore = false; store?.close(); }
-      if (status !== "closed") {
-        clearTimer();
-        if (status !== "failed") setStatus("closed");
-      }
-      if (ownsTransport) { ownsTransport = false; transport.close?.(); }
+      if (disposed) return;
+      disposed = true;
+      const notifyClosed = status !== "failed";
+      if (notifyClosed) status = "closed";
+      clearTimer();
+      const closeStore = ownsStore, closeTransport = ownsTransport;
+      ownsStore = false;
+      ownsTransport = false;
+      finishCleanup(
+        shutdownPush,
+        () => { presence?.close(); },
+        () => { if (notifyClosed) notifyStatus("closed"); },
+        () => { if (closeStore) store?.close(); },
+        () => {
+          mayPublishPresence = false;
+          if (closeTransport) transport.close?.();
+        },
+      );
     },
   };
 
   await persist();
+  if (pendingHandoff !== undefined) {
+    pendingHandoff.check();
+    ownsStore = store !== undefined;
+    ownsTransport = true;
+    pendingHandoff.complete();
+    pendingHandoff = undefined;
+  }
   if (readClientProgress(document).nextPendingBatch !== undefined) onBatch();
   else if (pollInterval > 0 || subscribe !== undefined) schedule(0);
   return client;
