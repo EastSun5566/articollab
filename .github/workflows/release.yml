@@ -4,12 +4,23 @@ name: Release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag
+        required: true
+        type: string
+      published_through:
+        description: Last package whose upload was attempted and is now verified in npm
+        required: true
+        type: choice
+        options: [core, sync, react, prosemirror, tiptap, codemirror]
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: npm-release
   cancel-in-progress: false
 
 jobs:
@@ -19,12 +30,39 @@ jobs:
     outputs:
       dist-tag: ${{ steps.release.outputs.dist-tag }}
       packages: ${{ steps.release.outputs.packages }}
+      sha: ${{ steps.source.outputs.sha }}
     steps:
       - name: Check out tag and main history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
+
+      - name: Select release source
+        id: source
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [[ "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
+            echo "::error::Check npm and dispatch a new recovery run for a partial release."
+            exit 1
+          fi
+          tag_pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta\.(0|[1-9][0-9]*))?$'
+          [[ "$RELEASE_TAG" =~ $tag_pattern ]]
+          sha=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
+          git merge-base --is-ancestor "$sha" origin/main
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            test "$GITHUB_REF" = refs/heads/main
+            git diff --exit-code "$sha" "$GITHUB_SHA" -- . \
+              ':(exclude).github/workflows/release.yml' \
+              ':(exclude)CONTRIBUTING.md' \
+              ':(exclude)test/release-verification.test.ts'
+          else
+            test "$GITHUB_REF" = "refs/tags/$RELEASE_TAG"
+            test "$sha" = "$GITHUB_SHA"
+          fi
+          git switch --detach "$sha"
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
 
       - name: Set up Node.js from .nvmrc
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -34,15 +72,15 @@ jobs:
 
       - name: Validate release tag
         id: release
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
           node --input-type=module <<'NODE'
           import assert from "node:assert/strict";
           import { appendFileSync, readFileSync } from "node:fs";
 
           const packages = ["core", "sync", "react", "prosemirror", "tiptap", "codemirror"];
-          const tag = process.env.GITHUB_REF_NAME;
-          assert.match(tag ?? "", /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.(0|[1-9]\d*))?$/);
+          const tag = process.env.RELEASE_TAG;
           for (const name of packages) {
             const manifest = JSON.parse(readFileSync("packages/" + name + "/package.json", "utf8"));
             assert.equal(tag, "v" + manifest.version, "Release tag must match " + name);
@@ -60,9 +98,8 @@ jobs:
 
   publish:
     needs: [validate, verify]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && needs.validate.outputs.dist-tag != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 80
+    timeout-minutes: 150
     permissions:
       contents: read
       id-token: write
@@ -73,7 +110,7 @@ jobs:
       - name: Check out validated source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.validate.outputs.sha }}
           persist-credentials: false
 
       - name: Set up Node.js from .nvmrc
@@ -109,19 +146,10 @@ jobs:
           done
           printf 'directory=%s\n' "$directory" >> "$GITHUB_OUTPUT"
 
-      - name: Dry-run all release tarballs
-        env:
-          RELEASE_DIRECTORY: ${{ steps.pack.outputs.directory }}
-        run: |
-          for package in $RELEASE_PACKAGES; do
-            set -- "$RELEASE_DIRECTORY/$package/"*.tgz
-            test "$#" -eq 1 && test -f "$1" || exit 1
-            npm publish "$1" --dry-run --ignore-scripts --tag "$NPM_DIST_TAG" --access public --registry=https://registry.npmjs.org/
-          done
-
       - name: Publish and verify in dependency order
         env:
           RELEASE_DIRECTORY: ${{ steps.pack.outputs.directory }}
+          PUBLISHED_THROUGH: ${{ inputs.published_through }}
         run: |
           node --input-type=module <<'NODE'
           import assert from "node:assert/strict";
@@ -131,46 +159,82 @@ jobs:
           import { join } from "node:path";
 
           const registry = "--registry=https://registry.npmjs.org/";
-          const { RELEASE_DIRECTORY, RELEASE_PACKAGES, NPM_DIST_TAG } = process.env;
+          const { RELEASE_DIRECTORY, RELEASE_PACKAGES, NPM_DIST_TAG, PUBLISHED_THROUGH } = process.env;
+          const publishOptions = ["--ignore-scripts", "--tag", NPM_DIST_TAG, "--access", "public", registry];
 
-          async function verify(name, version, integrity) {
-            // The registry may expose an accepted release later. Retry reads, never publication.
-            for (let attempt = 1; attempt <= 24; attempt++) {
-              let published;
-              try {
-                published = JSON.parse(execFileSync("npm", [
-                  "view", name + "@" + version, "--json", "--prefer-online", registry,
-                ], { encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"] }));
-              } catch (error) {
-                if (!error.stdout || JSON.parse(error.stdout).error?.code !== "E404") throw error;
+          function readPublished(release) {
+            try {
+              const result = JSON.parse(execFileSync("npm", [
+                "view", release, "--json", "--prefer-online", registry,
+              ], { encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"] }));
+              if (Array.isArray(result)) {
+                assert.equal(result.length, 1, "Expected one npm version for " + release);
+                return result[0];
               }
-              if (published !== undefined) {
-                assert.equal(published.version, version);
-                assert.equal(published.dist.integrity, integrity);
-                if (published["dist-tags"][NPM_DIST_TAG] === version) return;
-              }
-              if (attempt < 24) await new Promise((resolve) => setTimeout(resolve, 15_000));
+              return result;
+            } catch (error) {
+              if (!error.stdout || JSON.parse(error.stdout).error?.code !== "E404") throw error;
             }
-            throw new Error("Registry verification timed out for " + name + "@" + version);
           }
 
-          const verified = [];
-          for (const pkg of RELEASE_PACKAGES.split(" ")) {
+          function matchesRelease(published, { version, integrity }) {
+            assert.equal(published.version, version);
+            assert.equal(published.dist.integrity, integrity);
+            return published["dist-tags"][NPM_DIST_TAG] === version;
+          }
+
+          async function verify(entry) {
+            // The registry may expose an accepted release later. Retry reads, never publication.
+            for (let attempt = 1; attempt <= 31; attempt++) {
+              const published = readPublished(entry.release);
+              if (published !== undefined && matchesRelease(published, entry)) return;
+              if (attempt < 31) await new Promise((resolve) => setTimeout(resolve, 30_000));
+            }
+            throw new Error("Registry verification timed out for " + entry.release);
+          }
+
+          const entries = RELEASE_PACKAGES.split(" ").map((pkg) => {
             const { name, version } = JSON.parse(readFileSync("packages/" + pkg + "/package.json", "utf8"));
             const directory = join(RELEASE_DIRECTORY, pkg);
             const files = readdirSync(directory);
             assert.equal(files.length, 1);
             const tarball = join(directory, files[0]);
             const integrity = "sha512-" + createHash("sha512").update(readFileSync(tarball)).digest("base64");
-            const release = name + "@" + version;
+            return { pkg, release: name + "@" + version, version, tarball, integrity };
+          });
+
+          let start = 0;
+          const verified = [];
+          if (process.env.GITHUB_EVENT_NAME === "workflow_dispatch") {
+            start = entries.findIndex(({ pkg }) => pkg === PUBLISHED_THROUGH) + 1;
+            assert.ok(start > 0, "Unknown last attempted package: " + PUBLISHED_THROUGH);
+            for (const [index, entry] of entries.entries()) {
+              const published = readPublished(entry.release);
+              if (index < start) {
+                assert.ok(published !== undefined && matchesRelease(published, entry),
+                  entry.release + " must be verified on " + NPM_DIST_TAG + " before resuming");
+                verified.push(entry.release);
+                console.log("Already verified " + entry.release + " on " + NPM_DIST_TAG);
+              } else {
+                assert.equal(published, undefined, entry.release + " already exists; check the last attempted package");
+              }
+            }
+          }
+
+          const remaining = entries.slice(start);
+          for (const { tarball } of remaining) {
+            execFileSync("npm", ["publish", tarball, "--dry-run", ...publishOptions], { stdio: "inherit" });
+          }
+
+          for (const entry of remaining) {
             try {
-              execFileSync("npm", ["publish", tarball, "--ignore-scripts", "--tag", NPM_DIST_TAG, "--access", "public", registry], { stdio: "inherit" });
-              await verify(name, version, integrity);
-              verified.push(release);
-              console.log("Verified " + release + " on " + NPM_DIST_TAG);
+              execFileSync("npm", ["publish", entry.tarball, ...publishOptions], { stdio: "inherit" });
+              await verify(entry);
+              verified.push(entry.release);
+              console.log("Verified " + entry.release + " on " + NPM_DIST_TAG);
             } catch (error) {
               console.error("Verified before failure: " + (verified.join(", ") || "none"));
-              console.error("Check the registry for " + release + " before retrying anything. Later packages were not attempted.");
+              console.error("Check the registry for " + entry.release + " before resuming. Later packages were not attempted.");
               throw error;
             }
           }
