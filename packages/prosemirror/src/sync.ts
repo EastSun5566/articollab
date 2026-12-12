@@ -22,6 +22,7 @@ interface SyncedText {
   delete(index: number, count?: number): void;
   format(index: number, count: number, key: string, value: JsonValue | null): void;
   formatBlocks(index: number, count: number, key: string, value: JsonValue | null): void;
+  moveBlocks(index: number, count: number, to: number): void;
   toDelta(index?: number, count?: number): readonly { readonly insert: string | Attributes; readonly attributes?: Attributes }[];
   attributesAt(index: number): Attributes;
   blockAt(index: number): Attributes;
@@ -175,6 +176,66 @@ function changedWindow(a: Node, b: Node): { from: number; toA: number; toB: numb
     toA: Math.min(a.childCount, after(a, endA) + 1),
     toB: Math.min(b.childCount, after(b, endB) + 1),
   };
+}
+
+/** What a line holds, its text, marks and embeds, as a string to compare; not its paragraph attributes. */
+function lineContent(line: Line): string {
+  return JSON.stringify(line.runs);
+}
+
+/** A move of lines `[index, index + count)` to right before line `to`, numbered within some lines. */
+interface LineMove { readonly index: number; readonly count: number; readonly to: number }
+
+/**
+ * The move that turns `before` into `after`, both some lines in order, when `after` only reorders
+ * whole lines of `before`, by their text, marks and embeds: the lines that differ are a rotation of
+ * the old ones. Their paragraph attributes may change too. Of the two ways to read a rotation, the
+ * lines that moved are those that hold line `selected` of `after`, where the selection is after a
+ * drop or a move command; otherwise those with fewer elements.
+ */
+function lineMove(before: readonly Line[], after: readonly Line[], selected?: number): LineMove | undefined {
+  if (before.length !== after.length || before.length < 2) return undefined;
+  const old = before.map(lineContent), now = after.map(lineContent);
+  const same = (index: number) => old[index] === now[index] && sameJson(before[index]!.attributes, after[index]!.attributes);
+  let start = 0, end = before.length;
+  while (start < end && same(start)) start++;
+  while (end > start && same(end - 1)) end--;
+  const count = end - start;
+  // Only paragraph attributes changed: nothing moved.
+  if (count < 2 || old.slice(start, end).every((content, index) => content === now[start + index])) return undefined;
+  for (let shift = 1; shift < count; shift++) {
+    // `after` holds the old lines from `start + shift` first, then those before them.
+    if (now[start] !== old[start + shift]) continue;
+    let rotated = true;
+    for (let index = 0; index < count && rotated; index++) rotated = now[start + index] === old[start + (index + shift) % count];
+    if (!rotated) continue;
+    const up: LineMove = { index: start + shift, count: count - shift, to: start };
+    const down: LineMove = { index: start, count: shift, to: end };
+    if (selected !== undefined && selected >= start && selected < end) return selected < start + count - shift ? up : down;
+    const size = (from: number, to: number) => before.slice(from, to).reduce((sum, line) => sum + lineLength(line) + 1, 0);
+    return size(start + shift, end) <= size(start, start + shift) ? up : down;
+  }
+  return undefined;
+}
+
+/** `lines` after `move`. */
+function movedLines(lines: readonly Line[], move: LineMove): Line[] {
+  const moved = lines.slice(move.index, move.index + move.count);
+  const rest = [...lines.slice(0, move.index), ...lines.slice(move.index + move.count)];
+  const at = move.to > move.index ? move.to - move.count : move.to;
+  rest.splice(at, 0, ...moved);
+  return rest;
+}
+
+/** The line of `lines`, starting at element `offset`, that holds element gap `element`. */
+function lineAt(lines: readonly Line[], offset: number, element: number): number | undefined {
+  let start = offset;
+  for (const [index, line] of lines.entries()) {
+    const end = start + lineLength(line);
+    if (element >= start && element <= end) return index;
+    start = end + 1;
+  }
+  return undefined;
 }
 
 /** Keeps one editor and one Text in step; created when the plugin's view starts. */
@@ -357,6 +418,13 @@ export class TextBinding {
     return lines;
   }
 
+  /** The number of the Text's lines before child `child` of `doc`. */
+  private linesBefore(doc: Node, child: number): number {
+    let count = 0;
+    for (let index = 0; index < child; index++) count += this.shape.nodeLines(doc.child(index)).length;
+    return count;
+  }
+
   /** The Text element where children `[from, …)` of `doc` start: their first line's. */
   private windowStart(doc: Node, from: number, to: number): number | undefined {
     const layout = this.shape.layout(doc);
@@ -397,11 +465,24 @@ export class TextBinding {
       from = 0; to = after.childCount;
     }
     const caret = head === undefined ? undefined : this.shape.elementAt(after, head);
-    const plain = allowPlainInsertion && this.plainParagraph(before) && this.plainParagraph(after) && before.firstChild!.sameMarkup(after.firstChild!);
+    // A change that only reorders whole paragraphs is a move, so that typing in them can follow.
+    const move = lineMove(oldLines, newLines, caret === undefined ? undefined : lineAt(newLines, offset, caret));
+    const plain = move === undefined && allowPlainInsertion && this.plainParagraph(before) && this.plainParagraph(after) &&
+      before.firstChild!.sameMarkup(after.firstChild!);
     let embeds = false;
     this.writing = true;
-    try { this.doc.transact(() => { embeds = this.writeLines(offset, oldLines, newLines, caret, plain); }); }
-    finally { this.writing = false; }
+    try {
+      this.doc.transact(() => {
+        let base = oldLines;
+        if (move !== undefined) {
+          const first = this.linesBefore(before, from);
+          this.text.moveBlocks(first + move.index, move.count, first + move.to);
+          // What else changed, such as the attributes of a paragraph dropped into a list.
+          base = movedLines(oldLines, move);
+        }
+        embeds = this.writeLines(offset, base, newLines, caret, plain);
+      });
+    } finally { this.writing = false; }
     // Only a Text with embeds can show otherwise than the editor's own lines.
     if (!embeds) return undefined;
     const nodes = this.shape.nodes(textLines(this.text, offset, textLength(newLines))), layout = this.shape.layout(after);

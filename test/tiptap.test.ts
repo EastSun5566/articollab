@@ -263,6 +263,26 @@ describe("Tiptap", () => {
     assert.equal(json(a.editor), JSON.stringify(textToDoc(body, a.editor.schema, mapping).toJSON()));
   });
 
+  it("writes a paragraph dragged to another place as a move, which another writer receives", () => {
+    const { writer, sync } = network();
+    const a = writer(), b = writer();
+    a.doc.state.body.insert(0, "One\nTwo\nThree");
+    a.doc.state.body.formatBlocks(4, 0, "heading", 2);
+    sync();
+    a.outbox.splice(0);
+    // A drag handle drops "Two", a heading, before "One".
+    const { state } = a.editor, second = state.doc.child(0).nodeSize, node = state.doc.child(1);
+    const tr = state.tr.delete(second, second + node.nodeSize).insert(0, node);
+    a.editor.view.dispatch(tr.setMeta("uiEvent", "drop"));
+    assert.equal(a.doc.state.body.toString(), "Two\nOne\nThree");
+    assert.ok(a.outbox.at(-1)!.operations.some((operation) => operation.type === "text/insert" && operation.copyOf !== undefined));
+    assert.deepEqual(blocks(a.doc), [{ heading: 2 }, {}, {}]);
+    sync();
+    assert.equal(json(b.editor), json(a.editor));
+    assert.equal(a.editor.commands.undo(), true);
+    assert.equal(a.doc.state.body.toString(), "One\nTwo\nThree");
+  });
+
   it("stores TaskList's items as list \"task\" lines, checked while their box is", () => {
     const { writer, sync } = network();
     const mapping = { ...starterKitMapping, lists: { ...starterKitMapping.lists!, task: taskListMapping } };
