@@ -44,6 +44,12 @@ Do not add CodeMirror's `history()` extension: undo and redo go through the Text
 
 Pass the same undo manager as `history` to `textSync`. Then text confirmed from an input method is its own undo step.
 
+## Move lines
+
+When a transaction only reorders whole lines, as dropping dragged lines or the move-line commands of `@codemirror/commands` (<kbd>Alt</kbd>+<kbd>↑</kbd> and <kbd>Alt</kbd>+<kbd>↓</kbd>) do, the extension writes it as [`moveBlocks()`](collections.md#move-paragraphs) instead of a deletion and an insertion. The lines keep their marks, embeds and line attributes, which writing their text again would lose. Undo moves them back in one step. With [`followMoves`](concurrency.md#keep-typing-in-a-moved-paragraph) on the server, what other writers type in them meanwhile follows them.
+
+Of the lines that changed places, the ones the selection is in afterwards are the ones moved; without a selection in them, the shorter part. Writers need a 0.17 server: see [Upgrading](upgrading.md#moving-paragraphs).
+
 ## Input methods
 
 While an input method such as Zhuyin or Pinyin is composing, its candidates stay in the editor and are not sent. Changes from other writers wait until the composition ends, so the input method's text is left alone.
@@ -124,7 +130,7 @@ The change is written as a batch like any other, and the editor shows it through
 
 - One editor shows one Text, the whole of it.
 - An embed shows as `"￼"` unless `decorate.embed` draws it. Deleting that character deletes the embed. Typing `"￼"` inserts a character, not an embed.
-- The extension writes only text. Marks, paragraph attributes and embeds change through the Text.
+- The extension writes only text and [line moves](#move-lines). Marks, paragraph attributes and embeds change through the Text.
 
 The [text editor example](https://github.com/EastSun5566/articollab/blob/main/examples/README.md#text-editor) uses every part of the extension, with a toolbar for marks and paragraphs. See the [reference](reference.md#codemirror) for the exact rules.
 

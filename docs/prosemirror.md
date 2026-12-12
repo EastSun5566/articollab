@@ -85,6 +85,12 @@ Do not add ProseMirror's `history` plugin: undo and redo go through the Text, so
 
 Pass the same undo manager as `history` to `textSync`. Then text confirmed from an input method is its own undo step.
 
+## Move paragraphs
+
+When a transaction only reorders whole paragraphs, as dropping a dragged paragraph or list item does, the plugin writes it as [`moveBlocks()`](collections.md#move-paragraphs) instead of a deletion and an insertion. In the same batch it writes what else changed, such as the list attribute of a paragraph dropped into a list. Undo moves the paragraphs back in one step. With [`followMoves`](concurrency.md#keep-typing-in-a-moved-paragraph) on the server, what other writers type in them meanwhile follows them.
+
+Of the paragraphs that changed places, the ones the selection is in afterwards are the ones moved, as after a drop; without a selection in them, the shorter part. Writers need a 0.17 server: see [Upgrading](upgrading.md#moving-paragraphs).
+
 ## Input methods
 
 While an input method such as Zhuyin or Pinyin is composing, its candidates stay in the editor and are not sent. Changes from other writers wait until the composition ends, so the input method's text is left alone.

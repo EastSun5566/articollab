@@ -116,6 +116,10 @@ The extension makes new plugins for each editor, so StrictMode and a new editor 
 
 The change reaches the editor as a transaction of its own, so other commands in the same `chain()` are not applied with it.
 
+## Move paragraphs
+
+A paragraph dragged to another place, with Tiptap's drag and drop or a drag handle extension, is written as a move, as in [ProseMirror](prosemirror.md#move-paragraphs).
+
 ## Show other writers' selections
 
 Share the selection through [presence](sync.md#share-presence) after each transaction, and draw the others' with `setRemoteSelections`:
