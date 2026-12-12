@@ -129,8 +129,12 @@ function applyMarks(ranges: readonly MarkRange[], runs: readonly MarkRange[]): M
     if (Object.keys(run.attributes).length !== 0 && run.from < run.to) next.push(run);
     result = next.toSorted((left, right) => left.from - right.from);
   }
-  // Join touching runs with the same marks; the Text sorts attribute keys, so JSON compares them.
-  return result.reduce((joined: MarkRange[], range) => {
+  return joinMarks(result);
+}
+
+/** Joins touching runs with the same marks; the Text sorts attribute keys, so JSON compares them. */
+function joinMarks(ranges: readonly MarkRange[]): MarkRange[] {
+  return ranges.reduce((joined: MarkRange[], range) => {
     const last = joined.at(-1);
     if (last !== undefined && last.to === range.from && JSON.stringify(last.attributes) === JSON.stringify(range.attributes)) {
       joined[joined.length - 1] = { ...last, to: range.to };
@@ -151,10 +155,11 @@ const formatting = StateField.define<TextFormatting>({
     for (const effect of tr.effects) if (effect.is(restoreFormatting)) return effect.value;
     let { marks, lines, embeds } = value;
     if (tr.docChanged) {
-      marks = marks.flatMap((range) => {
+      // Deleting the text between two runs with the same marks makes them one.
+      marks = joinMarks(marks.flatMap((range) => {
         const from = tr.changes.mapPos(range.from, 1), to = tr.changes.mapPos(range.to, -1);
         return from < to ? [{ ...range, from, to }] : [];
-      });
+      }));
       const kept = new Map<number, Attributes>();
       for (const line of lines) {
         // A line whose "\n" was deleted, even if replaced, loses its entry: the Text says what a new one has.
@@ -432,17 +437,25 @@ export class TextBinding {
 
   /**
    * Writes lines the editor reordered as a move, which keeps their formatting and lets typing in them
-   * follow. The editor mapped each line's attributes through its own changes, which can leave them on
-   * a line that did not move, so every line between the two places, and the one after, takes its attributes from the Text.
+   * follow. The editor mapped the formatting through its own changes, which can drop the marks and
+   * embeds of lines that did not move and leave a line's attributes on another line. So every line
+   * between the two places, the one after and the line break before take their formatting from the Text.
    */
   private writeMove({ index, count, to }: LineMove, doc: Text): void {
     this.local = true;
     try {
       this.doc.transact(() => { this.text.moveBlocks(index, count, to); });
     } finally { this.local = false; }
-    const start = elementIndexAt(this.mirror, doc.line(Math.min(index, to) + 1).from);
-    // Deleting a line with the break after it leaves its attributes on the line after the moved ones.
+    // From the line break before them, which the move can replace.
+    const start = elementIndexAt(this.mirror, Math.max(0, doc.line(Math.min(index, to) + 1).from - 1));
     const end = elementIndexAt(this.mirror, doc.line(Math.min(Math.max(index + count, to) + 1, doc.lines)).to);
+    let from = editorOffset(this.mirror, start);
+    for (const { insert, attributes } of this.text.toDelta(start, end - start)) {
+      const to = from + (typeof insert === "string" ? insert.length : 1);
+      this.localMarks.push({ from, to, attributes: attributes ?? {} });
+      if (typeof insert !== "string") this.localEmbeds.push({ from, embed: insert });
+      from = to;
+    }
     for (const block of this.text.blocks(start, end - start)) {
       this.localLines.push({ from: editorOffset(this.mirror, block.index), attributes: block.attributes });
     }
@@ -517,10 +530,10 @@ export class TextBinding {
     for (const { index, deleteCount, insert } of event.changes.toReversed()) {
       let position = index + shift;
       for (const { insert: run, attributes } of insert.length === 0 ? [] : this.text.toDelta(position, insert.length)) {
-        // oxlint-disable-next-line typescript/no-misused-spread -- The Text counts code points, as the spread does.
-        const count = typeof run === "string" ? [...run].length : 1;
-        marks.push({ from: editorOffset(this.mirror, position), to: editorOffset(this.mirror, position + count), attributes: attributes ?? {} });
-        position += count;
+        const from = editorOffset(this.mirror, position), to = from + (typeof run === "string" ? run.length : 1);
+        marks.push({ from, to, attributes: attributes ?? {} });
+        // A run can join the two halves of a surrogate pair, each its own element, so the mirror counts them.
+        position = elementIndexAt(this.mirror, to);
       }
       insert.forEach((element, offset) => {
         const at = index + shift + offset;

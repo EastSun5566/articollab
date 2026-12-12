@@ -712,6 +712,29 @@ describe("CodeMirror line moves", () => {
     assert.deepEqual(b.doc.state.body.blocks(), a.doc.state.body.blocks());
   });
 
+  it("shows the marks of a moved line whose text joins the halves of a surrogate pair, in both editors", async (t) => {
+    const { writer, deliver } = moveNetwork();
+    const a = writer(), b = writer();
+    // Each half typed on its own is an element of its own, which the Text's runs join into one emoji.
+    a.doc.transact(() => {
+      a.doc.state.body.insert(0, "x\n\ud83dy");
+      a.doc.state.body.insert(3, "\ude00");
+      a.doc.state.body.format(2, 3, "bold", true);
+    });
+    a.send();
+    deliver();
+    const ea = editor(t, a.doc), eb = editor(t, b.doc);
+    ea.edit({ changes: { from: 0, to: 5, insert: "😀y\nx" }, selection: { anchor: 0 }, userEvent: "move.line" });
+    assert.equal(copied(a.outbox)?.trim(), "😀y");
+    a.send();
+    deliver();
+    await settle();
+    for (const e of [ea, eb]) {
+      e.check();
+      assert.deepEqual(marks(e.view), [[0, 3, { bold: true }]]);
+    }
+  });
+
   it("writes lines moved up and down with the cursor in them as a move of those lines", async (t) => {
     const { writer } = moveNetwork();
     const a = writer();
