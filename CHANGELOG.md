@@ -2,6 +2,32 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [0.17.0](https://github.com/EastSun5566/articollab/compare/v0.16.0...v0.17.0) (2026-12-13)
+
+### Upgrading from 0.16
+
+* Back up checkpoints and upgrade the server before the editor bindings. Paragraph moves send a new `copyOf` field that 0.16 servers reject.
+* Servers can save `historyCopies` and `historyMapBefore` in checkpoints and `copies` in log entries. A 0.16 server cannot read data with these fields. Keep the original backups for rollback. See the [upgrade guide](docs/upgrading.md#upgrading-from-016-to-017).
+
+### Features
+
+* [Move paragraphs](docs/collections.md#move-paragraphs) through `Text.moveBlocks()` or from ProseMirror, Tiptap and CodeMirror. Use [`followMoves()`](docs/concurrency.md#keep-typing-in-a-moved-paragraph) in a resolver to keep concurrent typing and its formatting with the moved paragraph.
+* Use [`mergeMapSets()`](docs/concurrency.md#merge-map-values-set-at-the-same-time) in a resolver to combine concurrent changes to different fields of the same Map value.
+
+### Bug Fixes
+
+* Restore and undo Text marks and block attributes whose names match inherited JavaScript properties. Counter and CounterMap restore, undo and redo can cross zero even when the total change needs two safe integer operations.
+* Keep sync resources with the active client during restart and close them when closing the connection. Close and restart handle overlapping work without reopening a closed connection.
+* Keep validated saved ID ranges when decoding snapshots.
+
+### Performance
+
+* Decode saved ID ranges faster and avoid repeating ID list validation during snapshot restore. Store Text payloads in chunks per bunch.
+
+### Examples
+
+* Publish the initial session signing key atomically in both React starter templates so concurrent first starts use the same complete key.
+
 ## [0.16.0](https://github.com/EastSun5566/articollab/compare/v0.15.0...v0.16.0) (2026-12-08)
 
 ### Upgrading from 0.15
