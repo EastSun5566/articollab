@@ -102,7 +102,7 @@ const followMoves: Policy = ({ batch, concurrent }) => concurrent?.followMoves("
 
 `followMoves` returns the batch's operations with concurrent moves taken into account, in either order:
 
-- **The move arrived first.** What this batch typed, deleted, formatted or set in a paragraph that a concurrent commit moved applies to the copy. A paragraph moved twice is followed to its last copy.
+- **The move arrived first.** What this batch typed, deleted, formatted or set in a paragraph that a concurrent commit moved applies to the copy. A paragraph moved twice is followed to its last copy. A mark the writer then sets over what it typed there follows it into the copy too, even before the writer has seen the move, and one reaching outside the moved text keeps to what did not move, as when the typing arrives first.
 - **The typing arrived first.** When this batch moves paragraphs, what concurrent commits typed in them is typed again in the copy, after the copy of what its writer saw before it. Their deletions, paragraph attributes, marks and embed values carry over too. The text typed again marks what it copies, so the writer's later typing after it follows it as well.
 - **Two writers move the same paragraphs, or both move paragraphs to or from the top.** The first move to arrive wins, and the later one is taken back as a whole: what it moved stays, its copy goes, and the writer's later typing in its copy follows back. Every paragraph appears once. A move from the top also loses when another writer has since put a paragraph right after the paragraphs it moves, which its writer did not see.
 - **Undo and redo.** [Undoing](transactions.md#undo-and-redo) a move moves the paragraphs back, marked as a move too: they come from where they are now, with their attributes, marks and the text typed in them since, so typing concurrent with the undo follows them like any move. Paragraphs another writer moved or deleted since stay where they are. A step that also typed or deleted, such as typing right after the move within `captureTimeout`, takes that back too, and the server still sees a move. Redo moves them again. When the undo finds the paragraphs there again, for example because the server took the move back, it only takes the copy away, with the text typed in it since going to the paragraph, and redo leaves all of it so.
@@ -130,7 +130,8 @@ What it does not cover:
 - Undo knows only its own writer's moves. It follows the paragraph's line break when another writer's move to or from the top took it, but after several writers moved the same paragraphs, an undo can still join a paragraph to its neighbor or leave an empty one, as its writer's copy shows it. Every writer still converges.
 - Comments and cursors on a moved paragraph still become empty.
 - Only whole paragraphs move: `moveBlocks()` has no form for an arbitrary range.
-- A writer's typing that the server placed in another writer's copy is not where the writer saw it. A mark the writer then sets from before that text to after it can end before it starts, and the server rejects the batch.
+- A mark whose ends moves took apart the other way round keeps to the old place, where it marks nothing of the moved text. Where the server placed a writer's typing apart from text the writer saw next to it, a mark over both can end before it starts wherever it goes: `followMoves` drops that mark rather than have the batch rejected.
+- The ProseMirror and CodeMirror bindings can show the wrong text or formatting when the server rewrites a writer's batch while an input method is composing.
 
 ### Merge Map values set at the same time
 
