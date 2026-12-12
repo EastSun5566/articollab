@@ -367,6 +367,62 @@ describe("concurrent.followMoves()", () => {
       assert.equal(settled(marked("link")), "Ccc\nAaa\nDdd\nBbb");
     });
 
+    describe("and a mark over text typed at the text start", () => {
+      /**
+       * One writer moves paragraphs while the other types "xy" at the text start and then marks
+       * `[from, from + count)`, in the typing's batch or the next one, with the move arriving first
+       * or once it marked.
+       */
+      const markAtStart = (key: Key, move: readonly [number, number, number], from: number, count: number, order: "move" | "mark", batches: 1 | 2) => {
+        const { a, b, send, settled } = writers(Marked, followMarked, (doc) => { doc.state.body.insert(0, "Aaa\nBbb\nCcc"); });
+        b.doc.state.body.moveBlocks(...move);
+        if (order === "move") send(b);
+        const mark = () => { a.doc.state.body.format(from, count, key, key === "link" ? "u" : true); };
+        if (batches === 1) a.doc.transact(() => { a.doc.state.body.insert(0, "xy"); mark(); });
+        else {
+          a.doc.state.body.insert(0, "xy");
+          send(a);
+          mark();
+        }
+        send(a);
+        return settled(marked(key));
+      };
+      for (const [what, move, from, count, expected] of [
+        // The typing stays in the first paragraph, which did not move.
+        ["with a paragraph moved to the top before it", [2, 1, 0], 0, 2, "Ccc\n[xy]Aaa\nBbb"],
+        ["inside it, with a paragraph moved to the top", [2, 1, 0], 1, 1, "Ccc\nx[y]Aaa\nBbb"],
+        // The typing goes with the first paragraph.
+        ["with the first paragraph moved away", [0, 1, 3], 0, 2, "Bbb\nCcc\n[xy]Aaa"],
+        ["and the first paragraph, moved away", [0, 1, 3], 0, 3, "Bbb\nCcc\n[xyA]aa"],
+        ["and all of the first paragraph, moved away", [0, 1, 3], 0, 5, "Bbb\nCcc\n[xyAaa]"],
+      ] as const) {
+        it(what, () => {
+          for (const key of ["link", "bold"] as const) for (const order of ["move", "mark"] as const) for (const batches of [1, 2] as const) {
+            assert.equal(markAtStart(key, move, from, count, order, batches), expected, `${key}, ${order} first, ${batches} batch(es)`);
+          }
+        });
+      }
+    });
+
+    it("in a batch whose own move loses, as without that move", () => {
+      // Both move to the top: the second move loses, and the rest of its batch follows the first.
+      const markAndMoveToo = (move: boolean) => {
+        const { a, b, send, settled } = writers(Marked, followMarked, (doc) => { doc.state.body.insert(0, "Aaa\nBbb\nCcc"); });
+        b.doc.state.body.moveBlocks(2, 1, 0);
+        send(b);
+        a.doc.state.body.insert(11, "xyz");
+        send(a);
+        a.doc.transact(() => {
+          a.doc.state.body.format(8, 5, "link", "u");
+          if (move) a.doc.state.body.moveBlocks(1, 1, 0);
+        });
+        send(a);
+        return settled(marked("link"));
+      };
+      assert.equal(markAndMoveToo(false), "[Cccxy]z\nAaa\nBbb");
+      assert.equal(markAndMoveToo(true), markAndMoveToo(false));
+    });
+
     describe("and a mark from the text start or to its end, over a paragraph moved away from there", () => {
       /** One writer moves paragraphs while the other marks `[from, from + count)`, the move arriving first or last. */
       const markAndMove = (key: Key, move: readonly [number, number, number], from: number, count: number, order: "move" | "mark") => {

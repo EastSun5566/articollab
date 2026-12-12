@@ -676,6 +676,20 @@ function textAfter(state: TextState, path: string, operations: TextOperations): 
 }
 
 /**
+ * Whether the line break a move swapped with the text start starts that move's copy, as `isCopy`
+ * tells, past the typing `typed` tells: the move took the first paragraph away, rather than placing
+ * paragraphs before it.
+ */
+function startsCopy(state: TextState, start: ElementId, isCopy: (id: ElementId) => boolean, typed: (id: ElementId) => boolean): boolean {
+  if (!state.knows(start)) return false;
+  for (let index = state.knownIndexOf(start) + 1; index < state.knownLength; index++) {
+    const id = state.knownIdAt(index);
+    if (!typed(id)) return isCopy(id);
+  }
+  return false;
+}
+
+/**
  * This batch's operations at `path`, on where concurrent moves sent what they name. A mark that
  * has no place left, its ends out of order wherever it goes, goes in `unplaced` for the caller to drop.
  */
@@ -685,6 +699,8 @@ function followConcurrentMoves(
 ): TextOperations {
   if (follow.edges.size === 0 && follow.swaps.length === 0 && placedBefore.home.size === 0) return operations;
   const placed = copyPlaced(placedBefore);
+  let copies: Set<string> | undefined;
+  const isCopy = (id: ElementId) => (copies ??= new Set([...follow.edges.values()].map(elementKey))).has(elementKey(id));
   // The Text as the operations so far leave it, once the batch has a mark to place in it; null
   // when one of them does not apply, which the server refuses anyway.
   const results: DocumentOperation<SchemaShape>[] = [];
@@ -692,6 +708,8 @@ function followConcurrentMoves(
   return operations.map((operation): DocumentOperation<SchemaShape> => {
     const result = followOne(operation);
     // Kept in place, so the operations still line up with the ones sent, until followMoves drops it.
+    // The same object, so followMoves finds it after any later step, and after a second call for
+    // a batch whose move loses: that call places the same marks the same way.
     if (result === undefined) { unplaced.add(operation); return operation; }
     results.push(result);
     if (running && result.path === path) running = textApplying(running, path, [result]);
@@ -704,7 +722,11 @@ function followConcurrentMoves(
       case "text/insert": case "text/embed": {
         const before = movedAnchor(follow, state, operation.before, undefined, unseen);
         // Typed where moved text was, or after typing the server placed in a copy: it stands in the copy.
-        if (operation.copyOf === undefined && (before !== undefined || (operation.before !== null && placed.home.has(elementKey(operation.before))))) {
+        // Typed at the text start, it does only when the first paragraph moved, not one moved to the top.
+        const typed = (id: ElementId) => placed.home.has(elementKey(id)) || unseen.has(elementKey(id));
+        const inCopy = operation.before === null ? before !== undefined && before !== null && startsCopy(state, before, isCopy, typed)
+          : before !== undefined || placed.home.has(elementKey(operation.before));
+        if (operation.copyOf === undefined && inCopy) {
           addPlaced(placed, operation, operation.before, before ?? operation.before);
         }
         return before === undefined ? operation : Object.freeze({ ...operation, before });
@@ -1090,13 +1112,17 @@ function writerPlaced(source: ConcurrentSource<SchemaShape>, path: string, state
   // Each copy the writer had not seen until the commit that made it: other writers' moves, and what
   // the server typed again in the writer's own. With what it copies and when.
   const sources = new Map<string, { readonly source: ElementId; readonly seq: number }>();
+  // The line breaks other writers' moves swapped with the text start, and when.
+  const starts = new Map<string, number>();
   for (const { commit, copies, baseSeq } of source.retained(floor).commits) {
     if (commit.serverSeq <= floor) continue;
     const mine = commit.source.clientId === source.clientId;
     const record = () => {
-      for (const { source: moved, copy } of commitMoves(commit.operations, copies ?? [], path, state)?.moved ?? []) {
+      const moves = commitMoves(commit.operations, copies ?? [], path, state);
+      for (const { source: moved, copy } of moves?.moved ?? []) {
         if (!mine || localBunchSeq(copy.bunchId, source.clientId, path) === undefined) sources.set(elementKey(copy), { source: moved, seq: commit.serverSeq });
       }
+      if (!mine && moves?.swap !== undefined) starts.set(elementKey(moves.swap.start), commit.serverSeq);
     };
     if (!mine || commit.serverSeq <= source.baseSeq) { record(); continue; }
     const copied = new Set((copies ?? []).filter((copy) => copy.path === path).map((copy) => elementKey(copy.id)));
@@ -1104,6 +1130,13 @@ function writerPlaced(source: ConcurrentSource<SchemaShape>, path: string, state
       if (operation.path !== path || (operation.type !== "text/insert" && operation.type !== "text/embed") || copied.has(elementKey(operation.id)) ||
         localBunchSeq(operation.id.bunchId, source.clientId, path) === undefined || operation.before === null) continue;
       if (placed.home.has(elementKey(operation.before))) { addPlaced(placed, operation, operation.before, operation.before); continue; }
+      // Typed at the text start, which a move the writer had not seen took away with the first paragraph.
+      const swapped = starts.get(elementKey(operation.before));
+      if (swapped !== undefined && swapped > baseSeq && startsCopy(state, operation.before, (id) => sources.get(elementKey(id))?.seq === swapped,
+        (id) => localBunchSeq(id.bunchId, source.clientId, path) !== undefined)) {
+        addPlaced(placed, operation, null, operation.before);
+        continue;
+      }
       // After a copy its writer had not seen: it saw the text after what the copy copies.
       let home: ElementId | undefined;
       for (let copy = sources.get(elementKey(operation.before)), steps = sources.size; copy !== undefined && copy.seq > baseSeq && steps > 0; steps--) {
