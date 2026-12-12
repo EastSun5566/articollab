@@ -11,10 +11,10 @@ on:
         required: true
         type: string
       published_through:
-        description: Last package whose upload was attempted and is now verified in npm
+        description: Last attempted upload verified in npm, or none if uploads never started
         required: true
         type: choice
-        options: [core, sync, react, prosemirror, tiptap, codemirror]
+        options: [none, core, sync, react, prosemirror, tiptap, codemirror]
 
 permissions:
   contents: read
@@ -206,8 +206,10 @@ jobs:
           let start = 0;
           const verified = [];
           if (process.env.GITHUB_EVENT_NAME === "workflow_dispatch") {
-            start = entries.findIndex(({ pkg }) => pkg === PUBLISHED_THROUGH) + 1;
-            assert.ok(start > 0, "Unknown last attempted package: " + PUBLISHED_THROUGH);
+            if (PUBLISHED_THROUGH !== "none") {
+              start = entries.findIndex(({ pkg }) => pkg === PUBLISHED_THROUGH) + 1;
+              assert.ok(start > 0, "Unknown last attempted package: " + PUBLISHED_THROUGH);
+            }
             for (const [index, entry] of entries.entries()) {
               const published = readPublished(entry.release);
               if (index < start) {

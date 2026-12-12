@@ -141,11 +141,18 @@ it("resumes only after checking the attempted prefix and the entire unpublished 
   await complete.run();
   assert.deepEqual(complete.operations, ["read core", "read sync"]);
 
+  const beforeUploads = fixture([missing, missing, JSON.stringify(ready), JSON.stringify(ready)], "core sync", "none");
+  await beforeUploads.run();
+  assert.deepEqual(beforeUploads.operations, [
+    "read core", "read sync", "preview core", "preview sync", "publish core", "read core", "publish sync", "read sync",
+  ]);
+
   for (const [responses, through, reason] of [
     [[missing], "core", /must be verified/],
     [[stale], "core", /must be verified/],
     [[JSON.stringify({ ...ready, dist: { integrity: "different" } })], "core", /different/],
     [[JSON.stringify(ready), missing, JSON.stringify(ready)], "core", /already exists/],
+    [[JSON.stringify(ready)], "none", /already exists/],
     [[], "", /Unknown last attempted package/],
   ] as const) {
     const rejected = fixture(responses, "core sync react", through);

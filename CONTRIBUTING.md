@@ -182,4 +182,6 @@ Run **Release** from `main` with the existing tag and the last package whose upl
 gh workflow run release.yml --ref main -f tag=vX.Y.Z -f published_through=core
 ```
 
+Use `published_through=none` only when the run log confirms that uploads never started.
+
 The workflow builds from the tag and checks that `main` differs only in the release workflow, its tests and this guide. It checks the published tarballs and dist-tags through the last attempted package, then checks that the remaining versions are absent before publishing them. Each upload happens once. Registry checks allow up to 15 minutes of waiting per package. Keep the original tag and run a new dispatch when resuming.
