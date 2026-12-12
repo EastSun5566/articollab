@@ -1132,8 +1132,9 @@ function writerPlaced(source: ConcurrentSource<SchemaShape>, path: string, state
       if (placed.home.has(elementKey(operation.before))) { addPlaced(placed, operation, operation.before, operation.before); continue; }
       // Typed at the text start, which a move the writer had not seen took away with the first paragraph.
       const swapped = starts.get(elementKey(operation.before));
+      // Right after that line break, what is not a copy is typing, the writer's own or another's.
       if (swapped !== undefined && swapped > baseSeq && startsCopy(state, operation.before, (id) => sources.get(elementKey(id))?.seq === swapped,
-        (id) => localBunchSeq(id.bunchId, source.clientId, path) !== undefined)) {
+        (id) => !sources.has(elementKey(id)))) {
         addPlaced(placed, operation, null, operation.before);
         continue;
       }

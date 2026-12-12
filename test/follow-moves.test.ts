@@ -404,6 +404,20 @@ describe("concurrent.followMoves()", () => {
       }
     });
 
+    it("over text typed at the text start, after typing another writer placed in the first paragraph it moved", () => {
+      for (const key of ["link", "bold", "italic"] as const) {
+        const { a, b, send, settled } = writers(Marked, followMarked, (doc) => { doc.state.body.insert(0, "Aaa\nBbb\nCcc"); });
+        b.doc.state.body.moveBlocks(0, 1, 3);
+        b.doc.state.body.insert(8, "z");
+        send(b);
+        a.doc.state.body.insert(0, "xy");
+        send(a);
+        a.doc.state.body.format(0, 3, key, key === "link" ? "u" : true);
+        send(a);
+        assert.equal(settled(marked(key)), "Bbb\nCcc\n[xyzA]aa", key);
+      }
+    });
+
     it("in a batch whose own move loses, as without that move", () => {
       // Both move to the top: the second move loses, and the rest of its batch follows the first.
       const markAndMoveToo = (move: boolean) => {
