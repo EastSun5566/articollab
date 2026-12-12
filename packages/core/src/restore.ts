@@ -1,15 +1,13 @@
 import type { ElementId } from "articulated";
 import { jsonEquals } from "./json.ts";
-import { RuntimeCounter, RuntimeCounterMap } from "./counter.ts";
+import { counterDeltas, RuntimeCounter, RuntimeCounterMap } from "./counter.ts";
 import { RuntimeList } from "./list.ts";
 import { RuntimeMap } from "./map.ts";
+import { attributeValue, type TextAttributes } from "./marks.ts";
 import { clientSchemas, createClient, type ClientDocument, type Value } from "./runtime.ts";
 import type { JsonValue, SchemaShape } from "./schema.ts";
 import { RuntimeText } from "./text.ts";
 import { decodeSnapshot } from "./wire.ts";
-
-/** Marks or paragraph attributes; an absent key is unformatted. */
-type Attributes = { readonly [key: string]: JsonValue | undefined };
 
 type Collection =
   | RuntimeList<JsonValue> | RuntimeText | RuntimeMap<JsonValue> | RuntimeCounter | RuntimeCounterMap | Value<JsonValue>;
@@ -98,8 +96,9 @@ function restoreList(list: RuntimeList<JsonValue>, target: RuntimeList<JsonValue
 }
 
 /** Keys of the attributes that differ between two attribute sets. */
-function differingKeys(left: Attributes, right: Attributes): string[] {
-  return [...new Set([...Object.keys(left), ...Object.keys(right)])].filter((key) => !jsonEquals(left[key], right[key]));
+function differingKeys(left: Partial<TextAttributes>, right: Partial<TextAttributes>): string[] {
+  return [...new Set([...Object.keys(left), ...Object.keys(right)])]
+    .filter((key) => !jsonEquals(attributeValue(left, key), attributeValue(right, key)));
 }
 
 /**
@@ -163,10 +162,11 @@ function restoreText(text: RuntimeText, target: RuntimeText): void {
   for (const attributes of new Set([...have, ...want])) for (const key of Object.keys(attributes)) keys.add(key);
   for (const key of keys) {
     for (let index = 0; index < have.length;) {
-      const value = want[index]![key] ?? null;
-      if (jsonEquals(have[index]![key] ?? null, value)) { index++; continue; }
+      const value = attributeValue(want[index]!, key) ?? null;
+      if (jsonEquals(attributeValue(have[index]!, key) ?? null, value)) { index++; continue; }
       let end = index + 1;
-      while (end < have.length && jsonEquals(want[end]![key] ?? null, value) && !jsonEquals(have[end]![key] ?? null, value)) end++;
+      while (end < have.length && jsonEquals(attributeValue(want[end]!, key) ?? null, value) &&
+        !jsonEquals(attributeValue(have[end]!, key) ?? null, value)) end++;
       text.format(index, end - index, key, value);
       index = end;
     }
@@ -174,9 +174,9 @@ function restoreText(text: RuntimeText, target: RuntimeText): void {
   // Paragraph attributes: both now have the same paragraphs.
   const targetBlocks = target.blocks();
   text.blocks().forEach((block, paragraph) => {
-    const wantedAttributes: Attributes = targetBlocks[paragraph]?.attributes ?? {};
+    const wantedAttributes = targetBlocks[paragraph]?.attributes ?? {};
     for (const key of differingKeys(block.attributes, wantedAttributes)) {
-      text.formatBlocks(block.index, 0, key, wantedAttributes[key] ?? null);
+      text.formatBlocks(block.index, 0, key, attributeValue(wantedAttributes, key) ?? null);
     }
   });
   // Embed values: both now have an embed of the same kind at the same index.
@@ -225,8 +225,9 @@ export function restoreFrom<S extends SchemaShape, T extends SchemaShape>(doc: C
       } else if (current instanceof RuntimeCounterMap) {
         if (!(goal instanceof RuntimeCounterMap)) continue;
         for (const key of new Set([...current.keys(), ...goal.keys()])) {
-          const delta = goal.get(key) - current.get(key);
-          if (delta !== 0) current.add(key, delta);
+          const count = current.get(key);
+          const delta = BigInt(goal.get(key)) - BigInt(count);
+          for (const part of counterDeltas(count, delta, `${path}/${key}`)) current.add(key, part);
         }
       } else if (current instanceof RuntimeMap) {
         if (!(goal instanceof RuntimeMap)) continue;
@@ -236,8 +237,9 @@ export function restoreFrom<S extends SchemaShape, T extends SchemaShape>(doc: C
         }
       } else if (current instanceof RuntimeCounter) {
         if (!(goal instanceof RuntimeCounter)) continue;
-        const delta = goal.value - current.value;
-        if (delta !== 0) current.add(delta);
+        const count = current.value;
+        const delta = BigInt(goal.value) - BigInt(count);
+        for (const part of counterDeltas(count, delta, path)) current.add(part);
       } else if ("value" in current && "value" in goal && !jsonEquals(current.value, goal.value)) {
         current.value = goal.value;
       }

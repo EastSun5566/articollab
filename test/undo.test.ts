@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 
 import {
-  createClient, createServer, createUndoManager, decodeServerCommit, defineDocument, list, map, text, value,
+  createClient, createServer, createUndoManager, decodeClientBatch, decodeServerCommit, defineDocument, list, map, text, value,
   type ClientBatch, type ClientDocument, type DocumentOperation, type ServerCommit, type UndoManager,
   type UndoManagerOptions,
 } from "@articollab/core";
@@ -374,8 +374,9 @@ function randomEdit(doc: ClientDocument<Shape>, pick: (length: number) => number
 
 describe("Undo Text formatting", () => {
   const Rich = defineDocument({
-    body: text({ marks: { bold: { expand: "after" }, italic: { expand: "both" }, link: { expand: "none" } },
-      blocks: { heading: {}, list: {} } }),
+    body: text({ marks: { bold: { expand: "after" }, italic: { expand: "both" }, link: { expand: "none" },
+      toString: { expand: "none" }, ["__proto__"]: { expand: "none" } },
+      blocks: { heading: {}, list: {}, constructor: {} } }),
   });
   type RichShape = typeof Rich.definition;
   type RichBatch = ClientBatch<DocumentOperation<RichShape>>;
@@ -392,8 +393,8 @@ describe("Undo Text formatting", () => {
       let received = server.snapshot().serverSeq;
       const history = createUndoManager(doc, { captureTimeout: 0 });
       return {
-        doc, history,
-        send() { for (const batch of batches.splice(0)) log.push(server.receive(batch).commit); },
+        doc, history, batches,
+        send() { for (const batch of batches.splice(0)) log.push(server.receive(decodeClientBatch(Rich, json(batch))).commit); },
         receive() {
           for (const commit of log) {
             if (commit.serverSeq <= received) continue;
@@ -404,6 +405,35 @@ describe("Undo Text formatting", () => {
       };
     };
   }
+
+  it("undoes and redoes formatting whose keys are also on Object.prototype", () => {
+    const open = richSetup();
+    const a = open(), b = open();
+    const body = a.doc.state.body;
+    body.insert(0, "Line");
+    a.send(); a.receive(); b.receive();
+    const plain = both(a.doc);
+    a.doc.transact(() => {
+      body.format(0, 4, "toString", true);
+      body.format(0, 4, "__proto__", "own");
+      body.formatBlocks(0, 0, "constructor", 1);
+    });
+    a.send(); a.receive(); b.receive();
+    const formatted = both(a.doc);
+    assert.notEqual(formatted, plain);
+    assert.equal(a.history.undo(), true);
+    assert.equal(a.batches.length, 1);
+    const { operations } = decodeClientBatch(Rich, json(a.batches[0]));
+    assert.equal(operations.length, 3);
+    assert.ok(operations.every((op) => (op.type === "text/mark" || op.type === "text/block") && op.value === null));
+    a.send(); a.receive(); b.receive();
+    assert.equal(both(a.doc), plain);
+    assert.equal(both(b.doc), plain);
+    assert.equal(a.history.redo(), true);
+    a.send(); a.receive(); b.receive();
+    assert.equal(both(a.doc), formatted);
+    assert.equal(both(b.doc), formatted);
+  });
 
   it("undoes and redoes a mark, restoring each element's earlier value", () => {
     const a = richSetup()();

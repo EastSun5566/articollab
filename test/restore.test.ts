@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  counter, counterMap, createClient, createServer, defineDocument, list, map, restoreSnapshot, text, value,
+  counter, counterMap, createClient, createServer, decodeClientBatch, decodeServerCommit, defineDocument, list, map, restoreSnapshot, text, value,
   WireDecodeError, type ClientBatch, type DocumentOperation, type ServerResolver,
 } from "@articollab/core";
 import { ListState } from "../packages/core/dist/list.js";
@@ -15,9 +15,11 @@ const Board = defineDocument({
   votes: counterMap(),
   tags: map<string>(),
   items: list<string>(),
-  body: text({ marks: { bold: { expand: "after" } }, blocks: { heading: {} }, embeds: { image: {} } }),
+  body: text({ marks: { bold: { expand: "after" }, toString: { expand: "none" }, ["__proto__"]: { expand: "none" } },
+    blocks: { heading: {}, constructor: {} }, embeds: { image: {} } }),
 });
 type Shape = typeof Board.definition;
+const wire = (input: unknown): unknown => JSON.parse(JSON.stringify(input));
 
 function network(resolve?: ServerResolver<Shape>) {
   const server = createServer(Board, resolve === undefined ? {} : { resolve });
@@ -35,6 +37,59 @@ function network(resolve?: ServerResolver<Shape>) {
 const types = (batch: ClientBatch<DocumentOperation<Shape>> | undefined) => batch?.operations.map((operation) => operation.type) ?? [];
 
 describe("restoreSnapshot", () => {
+  it("restores Counter and CounterMap across zero in one batch of safe additions", () => {
+    const { server, a, b, deliver, outbox } = network();
+    const max = Number.MAX_SAFE_INTEGER;
+    const add = (delta: number) => { a.state.likes.add(delta); a.state.votes.add("card", delta); };
+    a.transact(() => { add(1 - max); });
+    deliver();
+    const version = server.snapshot();
+    a.transact(() => { add(max); add(max - 1); });
+    deliver();
+    restoreSnapshot(a, wire(version));
+    assert.equal(outbox.length, 1);
+    const { commit } = server.receive(decodeClientBatch(Board, wire(outbox.shift())));
+    assert.deepEqual(commit.operations.map((op) => "delta" in op ? op.delta : undefined),
+      [-max, 1 - max, -max, 1 - max]);
+    const decoded = decodeServerCommit(Board, wire(commit));
+    for (const doc of [a, b]) {
+      doc.receive(decoded);
+      assert.deepEqual([doc.state.likes.value, doc.state.votes.get("card")], [1 - max, 1 - max]);
+    }
+  });
+
+  it("restores absent formatting keys without reading inherited properties", () => {
+    const { server, a, b, deliver, outbox } = network();
+    a.state.body.insert(0, "Line");
+    deliver();
+    const plain = server.snapshot();
+    a.transact(() => {
+      a.state.body.format(0, 4, "toString", true);
+      a.state.body.format(0, 4, "__proto__", { level: 1 });
+      a.state.body.formatBlocks(0, 0, "constructor", 2);
+    });
+    deliver();
+    const formatted = server.snapshot();
+    for (const version of [plain, formatted]) {
+      restoreSnapshot(a, wire(version));
+      assert.equal(outbox.length, 1);
+      const batch = decodeClientBatch(Board, wire(outbox.shift()));
+      const { commit } = server.receive(batch);
+      const decoded = decodeServerCommit(Board, wire(commit));
+      assert.equal(decoded.operations.length, 3);
+      a.receive(decoded);
+      b.receive(decoded);
+      if (version === plain) {
+        assert.ok(decoded.operations.every((op) => (op.type === "text/mark" || op.type === "text/block") && op.value === null));
+        assert.deepEqual(b.state.body.toDelta(), [{ insert: "Line" }]);
+        assert.deepEqual(b.state.body.blockAt(0), {});
+      } else {
+        assert.deepEqual(b.state.body.toDelta(), [{ insert: "Line", attributes: { toString: true, ["__proto__"]: { level: 1 } } }]);
+        assert.deepEqual(b.state.body.blockAt(0), { constructor: 2 });
+      }
+    }
+  });
+
   it("restores values, counters, counter maps and maps with as few operations as differ", () => {
     const { server, a, deliver } = network();
     a.transact(() => {

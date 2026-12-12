@@ -17,6 +17,11 @@ export type TextAttributes = Readonly<Record<string, JsonValue>>;
 
 export const NO_ATTRIBUTES: TextAttributes = Object.freeze({});
 
+/** An unset attribute is absent, even if its name is on Object.prototype. */
+export function attributeValue(attributes: Partial<TextAttributes>, key: string): JsonValue | undefined {
+  return Object.hasOwn(attributes, key) ? attributes[key] : undefined;
+}
+
 function idKey(id: Readonly<ElementId>): string {
   return JSON.stringify([id.bunchId, id.counter]);
 }

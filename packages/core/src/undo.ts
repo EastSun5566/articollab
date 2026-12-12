@@ -3,13 +3,13 @@ import { historyWriter } from "./history-access.ts";
 import { canonicalJson, isJsonObject, jsonEquals } from "./json.ts";
 import { RuntimeList, type ListState } from "./list.ts";
 import { RuntimeMap, type MapState } from "./map.ts";
-import { RuntimeCounter, RuntimeCounterMap, type CounterMapState } from "./counter.ts";
+import { counterDeltas, RuntimeCounter, RuntimeCounterMap, type CounterMapState } from "./counter.ts";
 import { attachHistory, isTransacting, type ClientDocument, type LocalStep, type Value } from "./runtime.ts";
 import type { JsonValue, SchemaShape } from "./schema.ts";
 import type { CollectionState } from "./state.ts";
 import { RuntimeText, type EmbedJson, type TextCopyRange, type TextIdRange, type TextState } from "./text.ts";
 import type { Cursor } from "./cursor.ts";
-import type { TextAttributes } from "./marks.ts";
+import { attributeValue, type TextAttributes } from "./marks.ts";
 
 export interface UndoManagerOptions<S extends SchemaShape = SchemaShape> {
   /** Local batches less than this many milliseconds apart form one step. Default 500; 0 never merges. */
@@ -77,7 +77,7 @@ interface PathStep {
    */
   readonly kept: Set<string>;
   /** Counter paths: the net amount each key changed, summed over the step's batches ("" for a Counter). */
-  readonly deltas: Map<string, number>;
+  readonly deltas: Map<string, bigint>;
 }
 
 interface Step {
@@ -153,10 +153,10 @@ function restoreAttributes(
     ...current.flatMap((attributes) => Object.keys(attributes))]);
   for (const key of keys) {
     for (let start = 0; start < elements.length;) {
-      const wanted = elements[start]!.attributes[key];
+      const wanted = attributeValue(elements[start]!.attributes, key);
       let end = start + 1;
-      while (end < elements.length && sameEntry(elements[end]!.attributes[key], wanted)) end++;
-      if (current.slice(start, end).some((attributes) => !sameEntry(attributes[key], wanted))) {
+      while (end < elements.length && sameEntry(attributeValue(elements[end]!.attributes, key), wanted)) end++;
+      if (current.slice(start, end).some((attributes) => !sameEntry(attributeValue(attributes, key), wanted))) {
         format(...exactly(elements[start]!.id, elements[end - 1]!.id), key, wanted ?? null);
       }
       start = end;
@@ -322,11 +322,11 @@ export function createUndoManager<S extends SchemaShape>(
       const collection = collections[path];
       if (collection instanceof RuntimeCounter) {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Counter paths keep their total as state.
-        entry.deltas.set("", (entry.after as number) - (entry.before as number));
+        entry.deltas.set("", BigInt(entry.after as number) - BigInt(entry.before as number));
       } else if (collection instanceof RuntimeCounterMap) {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- CounterMap paths keep CounterMapState snapshots.
         const before = entry.before as CounterMapState, after = entry.after as CounterMapState;
-        for (const key of entry.keys) entry.deltas.set(key, after.get(key) - before.get(key));
+        for (const key of entry.keys) entry.deltas.set(key, BigInt(after.get(key)) - BigInt(before.get(key)));
       }
     }
     return entries.size === 0 ? undefined : { paths: entries, stamp: ++clock };
@@ -350,7 +350,7 @@ export function createUndoManager<S extends SchemaShape>(
       existing.embeds.push(...entry.embeds);
       existing.copies.push(...entry.copies);
       for (const id of entry.kept) existing.kept.add(id);
-      for (const [key, delta] of entry.deltas) existing.deltas.set(key, (existing.deltas.get(key) ?? 0) + delta);
+      for (const [key, delta] of entry.deltas) existing.deltas.set(key, (existing.deltas.get(key) ?? 0n) + delta);
     }
   }
 
@@ -385,11 +385,15 @@ export function createUndoManager<S extends SchemaShape>(
         writes.push(...textReverts(path, collection, entry, step.stamp));
       } else if (collection instanceof RuntimeCounter) {
         // Additions commute, so the inverse applies whatever other writers added since.
-        const delta = entry.deltas.get("") ?? 0;
-        if (delta !== 0) writes.push(() => { collection.add(-delta); });
+        const delta = entry.deltas.get("") ?? 0n;
+        if (delta !== 0n) writes.push(() => {
+          for (const part of counterDeltas(collection.value, -delta, path)) collection.add(part);
+        });
       } else if (collection instanceof RuntimeCounterMap) {
         for (const [key, delta] of entry.deltas) {
-          if (delta !== 0) writes.push(() => { collection.add(key, -delta); });
+          if (delta !== 0n) writes.push(() => {
+            for (const part of counterDeltas(collection.get(key), -delta, `${path}/${key}`)) collection.add(key, part);
+          });
         }
       } else if (collection instanceof RuntimeMap) {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Map paths keep MapState snapshots.
@@ -774,7 +778,8 @@ export function createUndoManager<S extends SchemaShape>(
       writes.push(() => {
         const has = text.state.blockAttributesOf(null);
         for (const key of new Set([...Object.keys(has), ...Object.keys(wanted)])) {
-          if (!sameEntry(has[key], wanted[key])) writer.block(null, key, wanted[key] ?? null);
+          const value = attributeValue(wanted, key);
+          if (!sameEntry(attributeValue(has, key), value)) writer.block(null, key, value ?? null);
         }
       });
     }
@@ -784,7 +789,8 @@ export function createUndoManager<S extends SchemaShape>(
       writes.push(() => {
         const has = text.state.blockAttributesOf(null);
         for (const key of new Set([...Object.keys(has), ...Object.keys(wanted)])) {
-          if (!sameEntry(has[key], wanted[key])) writer.block(null, key, wanted[key] ?? null);
+          const value = attributeValue(wanted, key);
+          if (!sameEntry(attributeValue(has, key), value)) writer.block(null, key, value ?? null);
         }
       });
     }
@@ -828,11 +834,11 @@ export function createUndoManager<S extends SchemaShape>(
         .sort((left, right) => left.index - right.index);
       /** Each element's value now, the value the step left, and the value it should get. */
       const plan = ordered.map(({ id, index, covered }) => {
-        const value = now.attributesOf(id)[key], source = original.get(idKey(id))?.source;
+        const value = attributeValue(now.attributesOf(id), key), source = original.get(idKey(id))?.source;
         let target = value, stepValue = value;
         if (source !== undefined && before.has(source)) {
-          const was = before.attributesOf(source)[key];
-          stepValue = after.attributesOf(source)[key];
+          const was = attributeValue(before.attributesOf(source), key);
+          stepValue = attributeValue(after.attributesOf(source), key);
           if (!sameEntry(was, stepValue) && sameEntry(value, stepValue)) target = was;
         }
         // Only text new since the step follows its neighbors; text undo or redo put back keeps its value.
@@ -893,8 +899,8 @@ export function createUndoManager<S extends SchemaShape>(
       if (id !== null && !(before.has(id) && after.has(id))) continue;
       const target = id === null ? null : resolveId(id);
       if (target !== null && !now.has(target)) continue;
-      const was = before.blockAttributesOf(id)[key], is = after.blockAttributesOf(id)[key];
-      if (sameEntry(was, is) || !sameEntry(now.blockAttributesOf(target)[key], is)) continue;
+      const was = attributeValue(before.blockAttributesOf(id), key), is = attributeValue(after.blockAttributesOf(id), key);
+      if (sameEntry(was, is) || !sameEntry(attributeValue(now.blockAttributesOf(target), key), is)) continue;
       writes.push(() => { block(target, key, was ?? null); });
     }
     return writes;

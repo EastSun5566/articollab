@@ -204,6 +204,93 @@ describe("Counter wire format", () => {
 });
 
 describe("Counter outcomes and undo", () => {
+  for (const grouped of [false, true]) {
+    it(`keeps exact Counter and CounterMap deltas across zero in ${grouped ? "a group" : "one transaction"}`, () => {
+      const { client, server, submit } = setup();
+      const a = client(), b = client();
+      const max = Number.MAX_SAFE_INTEGER;
+      const add = (doc: Doc, delta: number) => {
+        doc.state.likes.add(delta);
+        doc.state.votes.add("card", delta);
+      };
+      const totals = (doc: Doc) => [doc.state.likes.value, doc.state.votes.get("card")];
+      b.doc.transact(() => { add(b.doc, 1 - max); });
+      submit(b, b.doc, a.doc);
+      const history = createUndoManager(a.doc, { captureTimeout: 0 });
+      if (grouped) {
+        const end = history.startGroup();
+        a.doc.transact(() => { add(a.doc, max); });
+        a.doc.transact(() => { add(a.doc, max - 1); });
+        end();
+      } else {
+        a.doc.transact(() => { add(a.doc, max); add(a.doc, max - 1); });
+      }
+      while (a.batches.length > 0) submit(a, a.doc, b.doc);
+      assert.deepEqual(totals(a.doc), [max, max]);
+      b.doc.transact(() => { add(b.doc, -1); });
+      submit(b, b.doc, a.doc);
+      for (const [action, sign, expected] of [["undo", -1, -max], ["redo", 1, max - 1]] as const) {
+        assert.equal(history[action](), true);
+        assert.equal(a.batches.length, 1);
+        const { operations } = submit(a, a.doc, b.doc);
+        assert.deepEqual(operations.map((op) => "delta" in op ? op.delta : undefined),
+          [sign * max, sign * (max - 1), sign * max, sign * (max - 1)]);
+        assert.deepEqual(totals(a.doc), [expected, expected]);
+        assert.deepEqual(totals(b.doc), [expected, expected]);
+        assert.deepEqual([server.snapshot().data.likes, server.snapshot().data.votes.card], [expected, expected]);
+      }
+    });
+  }
+
+  for (const action of ["undo", "redo"] as const) {
+    it(`rolls back the whole ${action} when a peer's edit makes its total unsafe`, () => {
+      const { client, submit } = setup();
+      const a = client(), b = client();
+      const max = Number.MAX_SAFE_INTEGER;
+      const history = createUndoManager(a.doc, { captureTimeout: 0 });
+      a.doc.transact(() => {
+        a.doc.state.title.set("edited");
+        a.doc.state.stock.add(1);
+        if (action === "undo") a.doc.state.votes.add("card", -1);
+        else a.doc.state.likes.add(1);
+      });
+      submit(a, a.doc, b.doc);
+      if (action === "redo") {
+        assert.equal(history.undo(), true);
+        submit(a, a.doc, b.doc);
+      }
+      b.doc.transact(() => {
+        if (action === "undo") {
+          b.doc.state.votes.add("card", max);
+          b.doc.state.votes.add("card", 1);
+        } else b.doc.state.likes.add(max);
+      });
+      submit(b, b.doc, a.doc);
+      const before = a.doc.checkpoint();
+      let changes = 0;
+      const stop = a.doc.on("change", () => { changes++; });
+      const stopHistory = history.on("change", () => { changes++; });
+      assert.throws(() => history[action](), RangeError);
+      assert.equal(changes, 0);
+      assert.deepEqual(a.doc.checkpoint(), before);
+      assert.deepEqual([history.canUndo, history.canRedo], [action === "undo", action === "redo"]);
+      assert.equal(a.batches.length, 0);
+      assert.equal(a.doc.state.title.value, action === "undo" ? "edited" : "");
+      assert.equal(a.doc.state.stock.value, action === "undo" ? 11 : 10);
+      stop();
+      stopHistory();
+
+      if (action === "undo") b.doc.state.votes.add("card", -1);
+      else b.doc.state.likes.add(-1);
+      submit(b, b.doc, a.doc);
+      assert.equal(history[action](), true);
+      assert.equal(a.batches.length, 1);
+      submit(a, a.doc, b.doc);
+      assert.equal(action === "undo" ? b.doc.state.votes.get("card") : b.doc.state.likes.value, max);
+      assert.equal(a.doc.state.title.value, action === "undo" ? "" : "edited");
+    });
+  }
+
   it("reports a delta the server changed as a transform", async () => {
     // The server allows at most 3 votes per batch.
     const { client, submit } = setup((batch) => batch.operations.map((operation) =>
