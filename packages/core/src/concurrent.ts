@@ -754,10 +754,11 @@ function followConcurrentMoves(
  * The operations without the marks whose ends the rewritten operations before them leave out of
  * order, which the server would refuse: where the server placed text elsewhere than its writer
  * saw it, the ends of a mark over it can come apart. Operations that nothing changed, from a writer
- * whose typing the server placed where it saw it, are returned as they are.
+ * with no batch the server committed since its base, are returned as they are: only the batches a
+ * writer still waits for can stand elsewhere than it sees them.
  */
-function inOrderMarks(state: TextState, path: string, sent: TextOperations, operations: TextOperations, placed: Placed): TextOperations {
-  const changed = placed.home.size > 0 || operations.length !== sent.length || operations.some((operation, index) => operation !== sent[index]);
+function inOrderMarks(state: TextState, path: string, sent: TextOperations, operations: TextOperations, pending: boolean): TextOperations {
+  const changed = pending || operations.length !== sent.length || operations.some((operation, index) => operation !== sent[index]);
   if (!changed || !operations.some((operation) => operation.path === path && operation.type === "text/mark")) return operations;
   let running: TextState | null = state;
   return operations.filter((operation) => {
@@ -1086,16 +1087,18 @@ function writerPlaced(source: ConcurrentSource<SchemaShape>, path: string, state
   const own = source.retained(source.baseSeq).commits.filter(({ commit }) => commit.serverSeq > source.baseSeq && commit.source.clientId === source.clientId);
   if (own.length === 0) return placed;
   const floor = Math.min(...own.map((entry) => entry.baseSeq));
-  // Each copy other writers' moves made, with what it copies and when.
+  // Each copy the writer had not seen until the commit that made it: other writers' moves, and what
+  // the server typed again in the writer's own. With what it copies and when.
   const sources = new Map<string, { readonly source: ElementId; readonly seq: number }>();
   for (const { commit, copies, baseSeq } of source.retained(floor).commits) {
     if (commit.serverSeq <= floor) continue;
-    if (commit.source.clientId !== source.clientId) {
-      const moves = commitMoves(commit.operations, copies ?? [], path, state);
-      for (const { source: moved, copy } of moves?.moved ?? []) sources.set(elementKey(copy), { source: moved, seq: commit.serverSeq });
-      continue;
-    }
-    if (commit.serverSeq <= source.baseSeq) continue;
+    const mine = commit.source.clientId === source.clientId;
+    const record = () => {
+      for (const { source: moved, copy } of commitMoves(commit.operations, copies ?? [], path, state)?.moved ?? []) {
+        if (!mine || localBunchSeq(copy.bunchId, source.clientId, path) === undefined) sources.set(elementKey(copy), { source: moved, seq: commit.serverSeq });
+      }
+    };
+    if (!mine || commit.serverSeq <= source.baseSeq) { record(); continue; }
     const copied = new Set((copies ?? []).filter((copy) => copy.path === path).map((copy) => elementKey(copy.id)));
     for (const operation of commit.operations) {
       if (operation.path !== path || (operation.type !== "text/insert" && operation.type !== "text/embed") || copied.has(elementKey(operation.id)) ||
@@ -1109,6 +1112,7 @@ function writerPlaced(source: ConcurrentSource<SchemaShape>, path: string, state
       }
       if (home !== undefined) addPlaced(placed, operation, home, operation.before);
     }
+    record();
   }
   return placed;
 }
@@ -1123,6 +1127,7 @@ function followMoves(
   const follow: Follow = { edges: new Map(), swaps: [], undone: new Set(), earlier: new Map() };
   let undone = false;
   const placed = writerPlaced(source, path, before);
+  const pending = commits.some(({ commit }) => commit.source.clientId === source.clientId);
   for (const { commit, copies } of commits) {
     const moves = commitMoves(commit.operations, copies ?? [], path, before);
     if (moves === undefined) continue;
@@ -1168,11 +1173,11 @@ function followMoves(
   const moved = followConcurrentMoves(operations, path, follow, before, ownMoved, typing, placed, unplaced);
   // What the writer saw: nothing of this batch's own is needed for it.
   const edits = own === undefined ? undefined : new TextEdits(before, path, [], source);
-  const followed = inOrderMarks(before, path, operations, placedOnly(edits === undefined ? moved : atParagraphEnd(path, before, moved, operations, edits, follow.undone!)), placed);
+  const followed = inOrderMarks(before, path, operations, placedOnly(edits === undefined ? moved : atParagraphEnd(path, before, moved, operations, edits, follow.undone!)), pending);
   if (own === undefined || own.moved.length === 0 && own.swap === undefined) return followed;
   // A move of a paragraph that a concurrent commit moved or merged first, or to or from the top
   // while a concurrent commit changed the first paragraph, loses as a whole.
-  const lost = () => inOrderMarks(before, path, operations, placedOnly(followConcurrentMoves(withoutMoves(operations, path, ownMoved, own.swap !== undefined), path, follow, before, ownMoved, typing, placed, unplaced)), placed);
+  const lost = () => inOrderMarks(before, path, operations, placedOnly(followConcurrentMoves(withoutMoves(operations, path, ownMoved, own.swap !== undefined), path, follow, before, ownMoved, typing, placed, unplaced)), pending);
   if ([...own.lineBreaks, ...own.swap === undefined ? [] : [own.swap.taker]].some((id) => !before.has(id)) || (own.swap !== undefined && follow.swaps.length > 0)) {
     return lost();
   }
