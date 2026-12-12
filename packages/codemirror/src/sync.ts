@@ -312,14 +312,21 @@ function lineMove(tr: Transaction): LineMove | undefined {
     }
     return undefined;
   };
-  // Unchanged lines at the edges can belong to the move all the same, when their text repeats.
+  // Unchanged lines at the edges can belong to the move all the same, when their text repeats. The
+  // smallest rotation is the move, unless a larger one holds the selection: of two equal lines, the
+  // one the selection is in moved.
+  let smallest: LineMove | undefined;
   for (let from = start; from >= Math.max(0, start - MOVE_REACH); from--) {
     for (let to = end; to <= Math.min(old.length, end + MOVE_REACH); to++) {
+      const selects = selected !== undefined && selected >= from && selected < to;
+      if (smallest !== undefined && !selects) continue;
       const move = rotation(from, to);
-      if (move !== undefined) return move;
+      if (move === undefined) continue;
+      if (selects || selected === undefined) return move;
+      smallest = move;
     }
   }
-  return undefined;
+  return smallest;
 }
 
 /** Keeps one editor and one Text in step. */

@@ -816,6 +816,21 @@ describe("CodeMirror line moves", () => {
     assert.deepEqual(marks(e.view), [[4, 5, { bold: true }]]);
   });
 
+  it("moves the twin the selection is in, when the move reaches past a repeated line", async (t) => {
+    const { writer } = moveNetwork();
+    const a = writer();
+    a.doc.state.body.insert(0, "x\ny\nx");
+    a.doc.state.body.format(0, 1, "bold", true);
+    const e = editor(t, a.doc);
+    // The bold first line goes to the end and stays selected. The last lines read "x" before and after.
+    e.edit({ changes: [{ from: 0, to: 2 }, { from: 5, insert: "\nx" }], selection: { anchor: 4, head: 5 }, userEvent: "move.drop" });
+    assert.equal(copied(a.outbox), "\nx");
+    await settle();
+    e.check();
+    assert.deepEqual(marks(e.view), [[4, 5, { bold: true }]]);
+    assert.deepEqual(a.doc.state.body.toDelta(), [{ insert: "y\nx\n" }, { insert: "x", attributes: { bold: true } }]);
+  });
+
   it("keeps the formatting of text the editor replaced with the same text", async (t) => {
     const { writer } = moveNetwork();
     const a = writer();

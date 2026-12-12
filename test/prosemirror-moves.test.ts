@@ -167,6 +167,23 @@ describe("ProseMirror paragraph moves", () => {
     showsText(a);
   });
 
+  it("moves the twin the selection is in, when the move reaches past a repeated paragraph", () => {
+    const { a, writer, sync } = paragraphs(["x", "Y", "x"], follow);
+    const b = writer();
+    sync();
+    // The first paragraph goes to the end, where it is selected; the last paragraph reads "x" before and after.
+    drop(a, 0, child(a, 3));
+    b.select(2);
+    b.type("!");
+    a.send();
+    b.send();
+    sync();
+    for (const w of [a, b]) {
+      assert.deepEqual(lines(w), ["Y", "x", "x!"]);
+      showsText(w);
+    }
+  });
+
   it("writes typing, a dropped run of text and attribute changes as before", () => {
     const { a } = paragraphs(["One", "Two"]);
     a.select(child(a, 1) + 4);
