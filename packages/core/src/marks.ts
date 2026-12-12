@@ -40,13 +40,21 @@ export function gapRank(idList: IdList, cursor: Cursor): number {
   return cursor.bind === "left" ? position + 1 : position - 1;
 }
 
+/** A mark whose start does not come before its end. */
+export class InvertedMarkError extends Error {
+  constructor() {
+    super("Text mark start must come before its end");
+    this.name = "InvertedMarkError";
+  }
+}
+
 /**
  * Appends `mark`, dropping earlier marks of its key whose range lies inside it: the new mark
  * decides every element they cover, now and after any later insertion.
  */
 export function addMark(idList: IdList, marks: readonly TextMark[], mark: TextMark): readonly TextMark[] {
   const start = gapRank(idList, mark.start), end = gapRank(idList, mark.end);
-  if (start >= end) throw new Error("Text mark start must come before its end");
+  if (start >= end) throw new InvertedMarkError();
   const kept = marks.filter((earlier) => earlier.key !== mark.key ||
     gapRank(idList, earlier.start) < start || gapRank(idList, earlier.end) > end);
   kept.push(mark);

@@ -68,6 +68,10 @@ function keepSafeLinks({ batch }: { batch: { operations: readonly Operation[] } 
     operation.value === null || (typeof operation.value === "string" && /^https?:\/\//.test(operation.value)));
 }
 
+/** keepSafeLinks after `concurrent.followMoves()`: typing in a paragraph moved meanwhile follows it. */
+export const followMovesSafely: ServerResolver<typeof Note.definition> = ({ batch, concurrent }) =>
+  keepSafeLinks({ batch: { operations: concurrent?.followMoves("body", batch.operations) ?? batch.operations } });
+
 /** A server, and writers with editors whose batches and commits move only when a test says so. */
 export function network(schema: Schema = editorSchema, resolve: ServerResolver<typeof Note.definition> = keepSafeLinks) {
   const server = createServer(Note, { resolve });

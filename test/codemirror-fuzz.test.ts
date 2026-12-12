@@ -54,13 +54,13 @@ after(() => { for (const view of views) view.destroy(); });
  * Two writers edit at random, each in a CodeMirror editor: typed text at UTF-16 offsets (sometimes
  * inside a surrogate pair), formatting and embeds through the Text, compositions that confirm or
  * cancel while the other writer's changes arrive, whole lines moved as a drop or a move-line command
- * writes them, and random delivery. After every step outside a composition the editor shows its Text
+ * writes them, which the server follows with `followMoves()`, and random delivery. After every step outside a composition the editor shows its Text
  * and the Text's formatting; at the end both converge.
  */
 async function run(seed: number, steps: number) {
   let state = seed >>> 0;
   const pick = (n: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state % n; };
-  const server = createServer(Note);
+  const server = createServer(Note, { resolve: ({ batch, concurrent }) => concurrent?.followMoves("body", batch.operations) ?? batch.operations });
   const outbox: Batch[] = [];
   const writers = [0, 1].map((index) => {
     let produced = 0;
@@ -216,9 +216,11 @@ async function run(seed: number, steps: number) {
   assert.deepEqual(textFormatting(a!.view.state), textFormatting(b!.view.state), `seed ${seed}`);
 }
 
-// More seeds locally with CODEMIRROR_FUZZ_SEEDS=300.
+// More seeds locally with CODEMIRROR_FUZZ_SEEDS=300; seeds 128 and 272 still fail there, while a
+// composition is open when the server rewrites the writer's batch (docs/concurrency.md). Seed 3 marks
+// typing the server placed in the writer's own copy.
 const count = Number(process.env.CODEMIRROR_FUZZ_SEEDS ?? 0);
-const seeds = count > 0 ? Array.from({ length: count }, (_, index) => index + 1) : [1, 7, 42, 2026];
+const seeds = count > 0 ? Array.from({ length: count }, (_, index) => index + 1) : [1, 3, 7, 42, 2026];
 
 describe("CodeMirror sync under random edits", () => {
   for (const seed of seeds) it(`shows the Text and its formatting and converges for seed ${seed}`, async () => { await run(seed, 300); });

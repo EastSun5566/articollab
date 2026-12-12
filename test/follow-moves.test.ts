@@ -323,6 +323,180 @@ describe("concurrent.followMoves()", () => {
     }
   });
 
+  describe("keeps a mark over text typed in a moved paragraph as its writer saw it, whichever arrives first", () => {
+    const Marked = defineDocument({ body: text({ marks: { link: { expand: "none" }, bold: { expand: "after" }, italic: { expand: "both" } } }) });
+    type MarkedDoc = ClientDocument<typeof Marked.definition>;
+    const followMarked: ServerResolver<typeof Marked.definition> = ({ batch, concurrent: changes }) =>
+      changes === null ? batch.operations : changes.followMoves("body", batch.operations);
+    /** The text, with what has `key` in brackets. */
+    type Key = "link" | "bold" | "italic";
+    const marked = (key: Key) => (doc: MarkedDoc) =>
+      doc.state.body.toDelta().map(({ insert, attributes }) => (attributes?.[key] === undefined ? insert : `[${insert}]`)).join("");
+    type Order = "move" | "typing" | "mark";
+    /**
+     * One writer moves the last paragraph to the top while the other types "xyz" at its end and then
+     * marks `[from, from + count)`, in the typing's batch or the next one. The move arrives first,
+     * between the typing and the mark, or last.
+     */
+    const markAfterTyping = (key: Key, from: number, count: number, order: Order, batches: 1 | 2) => {
+      const { a, b, send, settled } = writers(Marked, followMarked, (doc) => { doc.state.body.insert(0, "Aaa\nBbb\nCcc"); });
+      b.doc.state.body.moveBlocks(2, 1, 0);
+      if (order === "move") send(b);
+      const mark = () => { a.doc.state.body.format(from, count, key, key === "link" ? "u" : true); };
+      if (batches === 1) a.doc.transact(() => { a.doc.state.body.insert(11, "xyz"); mark(); });
+      else {
+        a.doc.state.body.insert(11, "xyz");
+        send(a);
+        if (order === "typing") send(b);
+        mark();
+      }
+      send(a);
+      return settled(marked(key));
+    };
+    const orders = (expected: string, markFirst = expected) => (["move", "typing", "mark"] as const).flatMap((order) =>
+      ([1, 2] as const).filter((batches) => order !== "typing" || batches === 2).map((batches) => ({ order, batches, expected: order === "mark" ? markFirst : expected })));
+    for (const [what, from, count, expected, markFirst] of [
+      ["the moved paragraph and the typing", 8, 6, "[Cccxyz]\nAaa\nBbb"],
+      ["from inside the moved paragraph to the typing's end", 9, 5, "C[ccxyz]\nAaa\nBbb"],
+      ["from inside the moved paragraph into the typing", 9, 3, "C[ccx]yz\nAaa\nBbb"],
+      ["inside the typing", 12, 1, "Cccx[y]z\nAaa\nBbb"],
+      ["the moved paragraph before the typing", 8, 3, "[Ccc]xyz\nAaa\nBbb"],
+      // Reaching outside the moved text, a mark keeps to what did not move, unless it came first:
+      // then the moved text takes it along.
+      ["from before the moved paragraph into the typing", 1, 12, "Cccxyz\nA[aa\nBbb]", "[Cccxy]z\nA[aa\nBbb]"],
+      ["from before the moved paragraph to the typing's start", 1, 11, "Cccxyz\nA[aa\nBbb]", "[Cccx]yz\nA[aa\nBbb]"],
+    ] as const) {
+      it(what, () => {
+        // A key that expands after the text ends the mark at the text end when it reaches it.
+        for (const key of ["link", "bold"] as const) for (const { order, batches, expected: each } of orders(expected, markFirst)) {
+          assert.equal(markAfterTyping(key, from, count, order, batches), each, `${key}, ${order} first, ${batches} batch(es)`);
+        }
+      });
+    }
+
+    it("from text that moves to typing the writer still sees where it typed it, having seen the move", () => {
+      const { a, b, send, settled } = writers(Marked, followMarked, (doc) => { doc.state.body.insert(0, "Aaa\nBbb\nCcc"); });
+      b.doc.state.body.moveBlocks(2, 1, 0);
+      send(b);
+      a.doc.state.body.insert(11, "xyz");
+      send(a);
+      // The move arrives, but not yet the commit of the typing, which a still shows at the end of the text.
+      a.doc.receive(a.inbox.shift()!);
+      assert.equal(a.doc.state.body.toString(), "Ccc\nAaa\nBbbxyz");
+      a.doc.state.body.format(8, 6, "link", "u");
+      send(a);
+      assert.equal(settled(marked("link")), "Cccxyz\nAaa\n[Bbb]");
+    });
+
+    it("whose ends two moves took apart the other way round: it keeps to the old place", () => {
+      const { a, b, send, deliver, settled } = writers(Marked, followMarked, (doc) => { doc.state.body.insert(0, "Aaa\nBbb\nCcc\nDdd"); });
+      b.doc.state.body.moveBlocks(1, 1, 4);
+      send(b);
+      deliver(b);
+      b.doc.state.body.moveBlocks(1, 1, 0);
+      send(b);
+      assert.equal(b.doc.state.body.toString(), "Ccc\nAaa\nDdd\nBbb");
+      a.doc.state.body.format(5, 5, "link", "u");
+      send(a);
+      assert.equal(settled(marked("link")), "Ccc\nAaa\nDdd\nBbb");
+    });
+
+    describe("and a mark over text typed at the text start", () => {
+      /**
+       * One writer moves paragraphs while the other types "xy" at the text start and then marks
+       * `[from, from + count)`, in the typing's batch or the next one, with the move arriving first
+       * or once it marked.
+       */
+      const markAtStart = (key: Key, move: readonly [number, number, number], from: number, count: number, order: "move" | "mark", batches: 1 | 2) => {
+        const { a, b, send, settled } = writers(Marked, followMarked, (doc) => { doc.state.body.insert(0, "Aaa\nBbb\nCcc"); });
+        b.doc.state.body.moveBlocks(...move);
+        if (order === "move") send(b);
+        const mark = () => { a.doc.state.body.format(from, count, key, key === "link" ? "u" : true); };
+        if (batches === 1) a.doc.transact(() => { a.doc.state.body.insert(0, "xy"); mark(); });
+        else {
+          a.doc.state.body.insert(0, "xy");
+          send(a);
+          mark();
+        }
+        send(a);
+        return settled(marked(key));
+      };
+      for (const [what, move, from, count, expected] of [
+        // The typing stays in the first paragraph, which did not move.
+        ["with a paragraph moved to the top before it", [2, 1, 0], 0, 2, "Ccc\n[xy]Aaa\nBbb"],
+        ["inside it, with a paragraph moved to the top", [2, 1, 0], 1, 1, "Ccc\nx[y]Aaa\nBbb"],
+        // The typing goes with the first paragraph.
+        ["with the first paragraph moved away", [0, 1, 3], 0, 2, "Bbb\nCcc\n[xy]Aaa"],
+        ["and the first paragraph, moved away", [0, 1, 3], 0, 3, "Bbb\nCcc\n[xyA]aa"],
+        ["and all of the first paragraph, moved away", [0, 1, 3], 0, 5, "Bbb\nCcc\n[xyAaa]"],
+      ] as const) {
+        it(what, () => {
+          for (const key of ["link", "bold"] as const) for (const order of ["move", "mark"] as const) for (const batches of [1, 2] as const) {
+            assert.equal(markAtStart(key, move, from, count, order, batches), expected, `${key}, ${order} first, ${batches} batch(es)`);
+          }
+        });
+      }
+    });
+
+    it("over text typed at the text start, after typing another writer placed in the first paragraph it moved", () => {
+      for (const key of ["link", "bold", "italic"] as const) {
+        const { a, b, send, settled } = writers(Marked, followMarked, (doc) => { doc.state.body.insert(0, "Aaa\nBbb\nCcc"); });
+        b.doc.state.body.moveBlocks(0, 1, 3);
+        b.doc.state.body.insert(8, "z");
+        send(b);
+        a.doc.state.body.insert(0, "xy");
+        send(a);
+        a.doc.state.body.format(0, 3, key, key === "link" ? "u" : true);
+        send(a);
+        assert.equal(settled(marked(key)), "Bbb\nCcc\n[xyzA]aa", key);
+      }
+    });
+
+    it("in a batch whose own move loses, as without that move", () => {
+      // Both move to the top: the second move loses, and the rest of its batch follows the first.
+      const markAndMoveToo = (move: boolean) => {
+        const { a, b, send, settled } = writers(Marked, followMarked, (doc) => { doc.state.body.insert(0, "Aaa\nBbb\nCcc"); });
+        b.doc.state.body.moveBlocks(2, 1, 0);
+        send(b);
+        a.doc.state.body.insert(11, "xyz");
+        send(a);
+        a.doc.transact(() => {
+          a.doc.state.body.format(8, 5, "link", "u");
+          if (move) a.doc.state.body.moveBlocks(1, 1, 0);
+        });
+        send(a);
+        return settled(marked("link"));
+      };
+      assert.equal(markAndMoveToo(false), "[Cccxy]z\nAaa\nBbb");
+      assert.equal(markAndMoveToo(true), markAndMoveToo(false));
+    });
+
+    describe("and a mark from the text start or to its end, over a paragraph moved away from there", () => {
+      /** One writer moves paragraphs while the other marks `[from, from + count)`, the move arriving first or last. */
+      const markAndMove = (key: Key, move: readonly [number, number, number], from: number, count: number, order: "move" | "mark") => {
+        const { a, b, send, settled } = writers(Marked, followMarked, (doc) => { doc.state.body.insert(0, "Aaa\nBbb\nCcc"); });
+        b.doc.state.body.moveBlocks(...move);
+        if (order === "move") send(b);
+        a.doc.state.body.format(from, count, key, key === "link" ? "u" : true);
+        send(a);
+        return settled(marked(key));
+      };
+      for (const [what, key, move, from, count, expected, markFirst] of [
+        ["the last paragraph, to the text end", "bold", [2, 1, 0], 8, 3, "[Ccc]\nAaa\nBbb"],
+        ["the first paragraph, from the text start", "italic", [0, 1, 3], 0, 3, "Bbb\nCcc\n[Aaa]"],
+        // Reaching outside the moved text, it keeps to what did not move.
+        ["from before the last paragraph to the text end", "bold", [2, 1, 0], 1, 10, "Ccc\nA[aa\nBbb]", "[Ccc]\nA[aa\nBbb]"],
+        // The paragraph at the text end did not move: the mark stays.
+        ["the last paragraph, which stayed at the text end", "bold", [0, 1, 2], 8, 3, "Bbb\nAaa\n[Ccc]"],
+      ] as const) {
+        it(what, () => {
+          assert.equal(markAndMove(key, move, from, count, "move"), expected, "move first");
+          assert.equal(markAndMove(key, move, from, count, "mark"), markFirst ?? expected, "mark first");
+        });
+      }
+    });
+  });
+
   it("does nothing without a move", () => {
     assert.deepEqual(run(typeAt("X", 0), typeAt("Y", 13)), twice({ text: "XOne\nTwo\nThreeY", headings: [null, 2, null] }));
   });
