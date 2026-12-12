@@ -11,6 +11,7 @@ import type {
   PendingReplayConflict,
 } from "./runtime.ts";
 import { CollectionConflictError, PendingReplayError } from "./conflict.ts";
+import { InvertedMarkError } from "./marks.ts";
 import { validateJsonValue } from "./json.ts";
 
 /** Collection states that are not plain Value payloads. */
@@ -187,6 +188,10 @@ export function replayPending<TOperation extends Operation>(
       try {
         if (!applyOperations(next, [operation])) applies = false;
       } catch (error) {
+        // The server's followMoves() can place this writer's earlier typing in another writer's
+        // copy, where a mark it set over that typing ends before it starts. The server rewrites the
+        // mark; until its commit arrives, the mark shows nothing.
+        if (error instanceof InvertedMarkError) continue;
         if (!(error instanceof CollectionConflictError)) {
           throw new PendingReplayError(batchIndex, operationIndex, error);
         }

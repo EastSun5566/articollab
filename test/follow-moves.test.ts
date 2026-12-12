@@ -289,6 +289,56 @@ describe("concurrent.followMoves()", () => {
     }
   });
 
+  describe("keeps a mark over text typed in a moved paragraph as its writer saw it, whichever arrives first", () => {
+    const Marked = defineDocument({ body: text({ marks: { link: { expand: "none" }, bold: { expand: "after" } } }) });
+    type MarkedDoc = ClientDocument<typeof Marked.definition>;
+    const followMarked: ServerResolver<typeof Marked.definition> = ({ batch, concurrent: changes }) =>
+      changes === null ? batch.operations : changes.followMoves("body", batch.operations);
+    /** The text, with what has `key` in brackets. */
+    const marked = (key: "link" | "bold") => (doc: MarkedDoc) =>
+      doc.state.body.toDelta().map(({ insert, attributes }) => (attributes?.[key] === undefined ? insert : `[${insert}]`)).join("");
+    type Order = "move" | "typing" | "mark";
+    /**
+     * One writer moves the last paragraph to the top while the other types "xyz" at its end and then
+     * marks `[from, from + count)`, in the typing's batch or the next one. The move arrives first,
+     * between the typing and the mark, or last.
+     */
+    const markAfterTyping = (key: "link" | "bold", from: number, count: number, order: Order, batches: 1 | 2) => {
+      const { a, b, send, settled } = writers(Marked, followMarked, (doc) => { doc.state.body.insert(0, "Aaa\nBbb\nCcc"); });
+      b.doc.state.body.moveBlocks(2, 1, 0);
+      if (order === "move") send(b);
+      const mark = () => { a.doc.state.body.format(from, count, key, key === "bold" ? true : "u"); };
+      if (batches === 1) a.doc.transact(() => { a.doc.state.body.insert(11, "xyz"); mark(); });
+      else {
+        a.doc.state.body.insert(11, "xyz");
+        send(a);
+        if (order === "typing") send(b);
+        mark();
+      }
+      send(a);
+      return settled(marked(key));
+    };
+    const orders = (expected: string, markFirst = expected) => (["move", "typing", "mark"] as const).flatMap((order) =>
+      ([1, 2] as const).filter((batches) => order !== "typing" || batches === 2).map((batches) => ({ order, batches, expected: order === "mark" ? markFirst : expected })));
+    for (const [what, from, count, expected, markFirst] of [
+      ["the moved paragraph and the typing", 8, 6, "[Cccxyz]\nAaa\nBbb"],
+      ["from inside the moved paragraph to the typing's end", 9, 5, "C[ccxyz]\nAaa\nBbb"],
+      ["from inside the moved paragraph into the typing", 9, 3, "C[ccx]yz\nAaa\nBbb"],
+      ["inside the typing", 12, 1, "Cccx[y]z\nAaa\nBbb"],
+      ["the moved paragraph before the typing", 8, 3, "[Ccc]xyz\nAaa\nBbb"],
+      // Reaching outside the moved text, a mark keeps to what did not move, unless it came first:
+      // then the moved text takes it along.
+      ["from before the moved paragraph into the typing", 1, 12, "Cccxyz\nA[aa\nBbb]", "[Cccxy]z\nA[aa\nBbb]"],
+      ["from before the moved paragraph to the typing's start", 1, 11, "Cccxyz\nA[aa\nBbb]", "[Cccx]yz\nA[aa\nBbb]"],
+    ] as const) {
+      it(what, () => {
+        for (const { order, batches, expected: each } of orders(expected, markFirst)) {
+          assert.equal(markAfterTyping("link", from, count, order, batches), each, `${order} first, ${batches} batch(es)`);
+        }
+      });
+    }
+  });
+
   it("does nothing without a move", () => {
     assert.deepEqual(run(typeAt("X", 0), typeAt("Y", 13)), twice({ text: "XOne\nTwo\nThreeY", headings: [null, 2, null] }));
   });
