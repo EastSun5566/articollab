@@ -1,6 +1,6 @@
 import {
   Annotation, ChangeSet, EditorState, Facet, MapMode, StateEffect, StateField, Transaction,
-  type ChangeSpec, type Extension, type Range, type StateEffectType,
+  type ChangeSpec, type Extension, type Range, type StateEffectType, type Text,
 } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type Command, type ViewUpdate } from "@codemirror/view";
 
@@ -69,6 +69,7 @@ interface SyncedText extends Iterable<string> {
   readonly length: number;
   insert(index: number, value: string): void;
   delete(index: number, count?: number): void;
+  moveBlocks(index: number, count: number, to: number): void;
   toString(): string;
   toDelta(index?: number, count?: number): readonly { readonly insert: string | Embed; readonly attributes?: Attributes }[];
   blocks(index?: number, count?: number): readonly { readonly index: number; readonly attributes: Attributes }[];
@@ -258,6 +259,47 @@ interface Composition {
   incoming: ChangeSet;
 }
 
+/** Lines a transaction moved: `count` lines at `index` go before line `to` of the old document, counted from 0. */
+interface LineMove { readonly index: number; readonly count: number; readonly to: number }
+
+/**
+ * The lines a transaction only reordered, as one move, or undefined. The lines its changes touch must
+ * be a rotation of the old ones. Of the two parts that swapped places, the moved one holds the
+ * selection; without a selection in them, it is the shorter one.
+ */
+function lineMove(tr: Transaction): LineMove | undefined {
+  const before = tr.startState.doc, after = tr.newDoc;
+  if (before.length !== after.length || before.lines < 2) return undefined;
+  let fromA = Infinity, toA = -1, toB = -1;
+  tr.changes.iterChangedRanges((from, to, _fromB, end) => { fromA = Math.min(fromA, from); toA = to; toB = end; });
+  if (toA < 0) return undefined;
+  const first = before.lineAt(fromA).number;
+  const lastA = before.lineAt(toA).number, lastB = after.lineAt(toB).number;
+  if (lastA !== lastB || lastA - first < 1) return undefined;
+  const old: string[] = [], now: string[] = [];
+  for (let number = first; number <= lastA; number++) { old.push(before.line(number).text); now.push(after.line(number).text); }
+  let start = 0, end = old.length;
+  while (start < end && old[start] === now[start]) start++;
+  while (end > start && old[end - 1] === now[end - 1]) end--;
+  const count = end - start;
+  if (count < 2) return undefined;
+  for (let shift = 1; shift < count; shift++) {
+    let rotated = true;
+    for (let index = 0; index < count && rotated; index++) rotated = now[start + index] === old[start + (index + shift) % count];
+    if (!rotated) continue;
+    const base = first - 1;
+    const up = { index: base + start + shift, count: count - shift, to: base + start };
+    const down = { index: base + start, count: shift, to: base + end };
+    const range = tr.selection?.main;
+    // A selection over a dropped "line\n" ends on the next line, and one over "\nline" starts on the line before.
+    const selected = range === undefined ? undefined : after.lineAt(range.empty ? range.from : Math.min(range.to, range.from + 1)).number - first;
+    if (selected !== undefined && selected >= start && selected < end) return selected < start + count - shift ? up : down;
+    const size = (head: number, tail: number) => old.slice(head, tail).reduce((sum, line) => sum + line.length + 1, 0);
+    return size(start + shift, end) <= size(start, start + shift) ? up : down;
+  }
+  return undefined;
+}
+
 /** Keeps one editor and one Text in step. */
 export class TextBinding {
   private mirror: TextMirror;
@@ -388,6 +430,24 @@ export class TextBinding {
     } finally { this.local = false; }
   }
 
+  /**
+   * Writes lines the editor reordered as a move, which keeps their formatting and lets typing in them
+   * follow. The editor mapped each line's attributes through its own changes, which can leave them on
+   * a line that did not move, so every line between the two places, and the one after, takes its attributes from the Text.
+   */
+  private writeMove({ index, count, to }: LineMove, doc: Text): void {
+    this.local = true;
+    try {
+      this.doc.transact(() => { this.text.moveBlocks(index, count, to); });
+    } finally { this.local = false; }
+    const start = elementIndexAt(this.mirror, doc.line(Math.min(index, to) + 1).from);
+    // Deleting a line with the break after it leaves its attributes on the line after the moved ones.
+    const end = elementIndexAt(this.mirror, doc.line(Math.min(Math.max(index + count, to) + 1, doc.lines)).to);
+    for (const block of this.text.blocks(start, end - start)) {
+      this.localLines.push({ from: editorOffset(this.mirror, block.index), attributes: block.attributes });
+    }
+  }
+
   /** The formatting the Text gave this writer's own edits, as effects; the pending lists empty. */
   private takeLocalFormatting(): StateEffect<unknown>[] {
     const effects = [setMarks.of(this.localMarks), setLines.of(this.localLines), setEmbeds.of(this.localEmbeds)];
@@ -502,7 +562,9 @@ export class TextBinding {
           continue;
         }
         if (!tr.docChanged) continue;
-        this.writeEdits(editorEdits(this.mirror, tr));
+        const move = lineMove(tr);
+        if (move === undefined) this.writeEdits(editorEdits(this.mirror, tr));
+        else this.writeMove(move, tr.newDoc);
       }
     });
     if (this.hasLocalFormatting) this.scheduleFlush();

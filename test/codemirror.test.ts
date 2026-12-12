@@ -4,7 +4,7 @@ import { Window } from "happy-dom";
 
 import {
   createClient, createServer, createUndoManager, defineDocument, text, value, type ClientBatch, type ClientDocument,
-  type DocumentOperation, type UndoManager,
+  type DocumentOperation, type ServerResolver, type UndoManager,
 } from "@articollab/core";
 
 // A DOM for @codemirror/view: it reads it when it is first imported.
@@ -639,5 +639,160 @@ describe("CodeMirror formatting", () => {
     a.doc.state.body.format(start, end - start, "bold", true);
     assert.deepEqual(marks(e.view), [[3, 6, { bold: true }]]);
     assert.deepEqual(a.doc.state.body.toDelta(), [{ insert: "😀 " }, { insert: "one", attributes: { bold: true } }, { insert: " two" }]);
+  });
+});
+
+describe("CodeMirror line moves", () => {
+  type RichShape = typeof Rich.definition;
+  type RichBatch = ClientBatch<DocumentOperation<RichShape>>;
+  const follow: ServerResolver<RichShape> = ({ batch, concurrent }) => concurrent?.followMoves("body", batch.operations) ?? batch.operations;
+
+  /** Writers on a server, each with its own outbox, which `send` submits. */
+  function moveNetwork(resolve?: ServerResolver<RichShape>) {
+    const server = createServer(Rich, resolve === undefined ? {} : { resolve });
+    const writers: { doc: ClientDocument<RichShape>; seen: number }[] = [];
+    const writer = () => {
+      const outbox: RichBatch[] = [];
+      const doc = createClient(Rich, { clientId: server.openClient(), onBatch(batch) { outbox.push(batch); } });
+      const entry = { doc, seen: 0 };
+      writers.push(entry);
+      return { doc, outbox, send() { for (const batch of outbox.splice(0)) server.receive(batch); } };
+    };
+    const deliver = () => {
+      for (const entry of writers) {
+        for (const commit of server.commitsSince(entry.seen) ?? []) { entry.doc.receive(commit); entry.seen = commit.serverSeq; }
+      }
+    };
+    return { writer, deliver };
+  }
+
+  /** The text the last batch copied as a move, or undefined when it moved nothing. */
+  const copied = (outbox: readonly RichBatch[]) => {
+    const copies = (outbox.at(-1)?.operations ?? []).flatMap((operation) =>
+      operation.type === "text/insert" && operation.copyOf !== undefined ? [operation.value] : []);
+    return copies.length === 0 ? undefined : copies.join("");
+  };
+
+  /** Moves the text from `from` to `to` to position `at`, as CodeMirror's drop does, selecting it. */
+  const drop = (e: ReturnType<typeof editor>, from: number, to: number, at: number) => {
+    const changes = e.view.state.changes([{ from, to }, { from: at, insert: e.view.state.sliceDoc(from, to) }]);
+    e.edit({ changes, selection: { anchor: changes.mapPos(at, -1), head: changes.mapPos(at, 1) }, userEvent: "move.drop" });
+  };
+
+  it("writes whole lines dropped elsewhere as a move, which keeps their marks and line attributes", async (t) => {
+    const { writer, deliver } = moveNetwork();
+    const a = writer(), b = writer();
+    a.doc.transact(() => {
+      a.doc.state.body.insert(0, "One\nTwo\nThree");
+      a.doc.state.body.format(4, 3, "bold", true);
+      a.doc.state.body.formatBlocks(4, 0, "heading", 1);
+    });
+    a.send();
+    deliver();
+    const e = editor(t, a.doc);
+    drop(e, 4, 8, 0);
+    assert.equal(copied(a.outbox)?.trim(), "Two");
+    await settle();
+    e.check();
+    assert.deepEqual(marks(e.view), [[0, 3, { bold: true }]]);
+    assert.deepEqual(lines(e.view), [[0, { heading: 1 }]]);
+    // Back down, then past the last line, which has no line break after it.
+    drop(e, 0, 4, 8);
+    assert.equal(copied(a.outbox)?.trim(), "Two");
+    drop(e, 3, 7, 13);
+    assert.equal(copied(a.outbox)?.trim(), "Two");
+    await settle();
+    e.check();
+    assert.equal(e.view.state.doc.toString(), "One\nThree\nTwo");
+    assert.deepEqual(marks(e.view), [[10, 13, { bold: true }]]);
+    assert.deepEqual(lines(e.view), [[10, { heading: 1 }]]);
+    a.send();
+    deliver();
+    assert.deepEqual(b.doc.state.body.toDelta(), a.doc.state.body.toDelta());
+    assert.deepEqual(b.doc.state.body.blocks(), a.doc.state.body.blocks());
+  });
+
+  it("writes lines moved up and down with the cursor in them as a move of those lines", async (t) => {
+    const { writer } = moveNetwork();
+    const a = writer();
+    a.doc.state.body.insert(0, "A\nB\nC");
+    a.doc.state.body.formatBlocks(4, 0, "list", "bullet");
+    const e = editor(t, a.doc);
+    // The last line up, as a move-line command writes it: the line above it goes below.
+    e.edit({ changes: [{ from: 2, to: 4 }, { from: 5, insert: "\nB" }], selection: { anchor: 3 }, userEvent: "move.line" });
+    assert.equal(copied(a.outbox)?.trim(), "C");
+    assert.equal(a.doc.state.body.toString(), "A\nC\nB");
+    // The first line down.
+    e.edit({ changes: [{ from: 1, to: 3 }, { from: 0, insert: "C\n" }], selection: { anchor: 2 }, userEvent: "move.line" });
+    assert.equal(copied(a.outbox)?.trim(), "A");
+    assert.equal(a.doc.state.body.toString(), "C\nA\nB");
+    // Two lines at once, past a third.
+    e.edit({ changes: [{ from: 3, to: 5 }, { from: 0, insert: "B\n" }], selection: { anchor: 2, head: 5 }, userEvent: "move.line" });
+    // The moved lines end the Text, so the line break before them is the one copied.
+    assert.equal(copied(a.outbox), "\nC\nA");
+    await settle();
+    e.check();
+    assert.equal(a.doc.state.body.toString(), "B\nC\nA");
+    assert.deepEqual(lines(e.view), [[2, { list: "bullet" }]]);
+  });
+
+  it("undoes and redoes a move in one step, as a move back", async (t) => {
+    const { writer } = moveNetwork();
+    const a = writer();
+    a.doc.state.body.insert(0, "One\nTwo\nThree");
+    a.doc.state.body.formatBlocks(4, 0, "heading", 2);
+    const history: UndoManager = createUndoManager(a.doc);
+    t.after(() => { history.destroy(); });
+    const e = editor(t, a.doc, { history });
+    drop(e, 4, 8, 0);
+    assert.notEqual(copied(a.outbox), undefined);
+    assert.equal(a.doc.state.body.toString(), "Two\nOne\nThree");
+    assert.equal(undo(history)(e.view), true);
+    assert.notEqual(copied(a.outbox), undefined);
+    await settle();
+    e.check();
+    assert.equal(a.doc.state.body.toString(), "One\nTwo\nThree");
+    assert.deepEqual(lines(e.view), [[4, { heading: 2 }]]);
+    assert.equal(redo(history)(e.view), true);
+    await settle();
+    e.check();
+    assert.equal(a.doc.state.body.toString(), "Two\nOne\nThree");
+    assert.deepEqual(lines(e.view), [[0, { heading: 2 }]]);
+  });
+
+  it("with followMoves on the server, another writer's typing in the moved line follows it, in either order", (t) => {
+    for (const first of ["move", "typing"] as const) {
+      const { writer, deliver } = moveNetwork(follow);
+      const a = writer(), b = writer();
+      a.doc.state.body.insert(0, "One\nTwo\nThree");
+      a.send();
+      deliver();
+      const ea = editor(t, a.doc), eb = editor(t, b.doc);
+      drop(ea, 4, 8, 0);
+      eb.edit({ changes: { from: 7, insert: "!" } });
+      if (first === "move") { a.send(); b.send(); } else { b.send(); a.send(); }
+      deliver();
+      for (const e of [ea, eb]) {
+        assert.equal(e.view.state.doc.toString(), "Two!\nOne\nThree", first);
+        e.check();
+      }
+    }
+  });
+
+  it("writes typing, a dropped run of text and rewritten lines as before", (t) => {
+    const { writer } = moveNetwork();
+    const a = writer();
+    a.doc.state.body.insert(0, "One\nTwo");
+    const e = editor(t, a.doc);
+    e.edit({ changes: { from: 7, insert: "s" } });
+    assert.equal(copied(a.outbox), undefined);
+    drop(e, 4, 6, 0);
+    assert.equal(a.doc.state.body.toString(), "TwOne\nos");
+    assert.equal(copied(a.outbox), undefined);
+    // The same lines, one of them changed.
+    e.edit({ changes: { from: 0, to: 8, insert: "os\nTwOnf" } });
+    assert.equal(a.doc.state.body.toString(), "os\nTwOnf");
+    assert.equal(copied(a.outbox), undefined);
+    e.check();
   });
 });
