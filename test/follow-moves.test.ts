@@ -340,6 +340,33 @@ describe("concurrent.followMoves()", () => {
       });
     }
 
+    it("from text that moves to typing the writer still sees where it typed it, having seen the move", () => {
+      const { a, b, send, settled } = writers(Marked, followMarked, (doc) => { doc.state.body.insert(0, "Aaa\nBbb\nCcc"); });
+      b.doc.state.body.moveBlocks(2, 1, 0);
+      send(b);
+      a.doc.state.body.insert(11, "xyz");
+      send(a);
+      // The move arrives, but not yet the commit of the typing, which a still shows at the end of the text.
+      a.doc.receive(a.inbox.shift()!);
+      assert.equal(a.doc.state.body.toString(), "Ccc\nAaa\nBbbxyz");
+      a.doc.state.body.format(8, 6, "link", "u");
+      send(a);
+      assert.equal(settled(marked("link")), "Cccxyz\nAaa\n[Bbb]");
+    });
+
+    it("whose ends two moves took apart the other way round: it keeps to the old place", () => {
+      const { a, b, send, deliver, settled } = writers(Marked, followMarked, (doc) => { doc.state.body.insert(0, "Aaa\nBbb\nCcc\nDdd"); });
+      b.doc.state.body.moveBlocks(1, 1, 4);
+      send(b);
+      deliver(b);
+      b.doc.state.body.moveBlocks(1, 1, 0);
+      send(b);
+      assert.equal(b.doc.state.body.toString(), "Ccc\nAaa\nDdd\nBbb");
+      a.doc.state.body.format(5, 5, "link", "u");
+      send(a);
+      assert.equal(settled(marked("link")), "Ccc\nAaa\nDdd\nBbb");
+    });
+
     describe("and a mark from the text start or to its end, over a paragraph moved away from there", () => {
       /** One writer moves paragraphs while the other marks `[from, from + count)`, the move arriving first or last. */
       const markAndMove = (key: Key, move: readonly [number, number, number], from: number, count: number, order: "move" | "mark") => {
