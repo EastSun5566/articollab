@@ -112,7 +112,7 @@ describe("Text moveBlocks", () => {
     const server = createServer(Doc);
     const outbox: ClientBatch<DocumentOperation<Shape>>[] = [];
     const doc = createClient(Doc, { clientId: server.openClient(), onBatch(batch) { outbox.push(batch); } });
-    const replica = createClient(Doc, { clientId: server.openClient() });
+    const replica = createClient(Doc, { clientId: server.openClient(), onBatch() {} });
     const body = doc.state.body;
     // Each half on its own is an element of its own; together in one insertion they would be one emoji.
     doc.transact(() => {

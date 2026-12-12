@@ -449,12 +449,12 @@ export class TextBinding {
     // From the line break before them, which the move can replace.
     const start = elementIndexAt(this.mirror, Math.max(0, doc.line(Math.min(index, to) + 1).from - 1));
     const end = elementIndexAt(this.mirror, doc.line(Math.min(Math.max(index + count, to) + 1, doc.lines)).to);
-    let from = editorOffset(this.mirror, start);
+    let offset = editorOffset(this.mirror, start);
     for (const { insert, attributes } of this.text.toDelta(start, end - start)) {
-      const to = from + (typeof insert === "string" ? insert.length : 1);
-      this.localMarks.push({ from, to, attributes: attributes ?? {} });
-      if (typeof insert !== "string") this.localEmbeds.push({ from, embed: insert });
-      from = to;
+      const next = offset + (typeof insert === "string" ? insert.length : 1);
+      this.localMarks.push({ from: offset, to: next, attributes: attributes ?? {} });
+      if (typeof insert !== "string") this.localEmbeds.push({ from: offset, embed: insert });
+      offset = next;
     }
     for (const block of this.text.blocks(start, end - start)) {
       this.localLines.push({ from: editorOffset(this.mirror, block.index), attributes: block.attributes });

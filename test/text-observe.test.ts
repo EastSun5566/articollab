@@ -189,7 +189,7 @@ describe("Text visible changes", () => {
     const server = createServer(Rich);
     const outbox: ClientBatch<DocumentOperation<typeof Rich.definition>>[] = [];
     const writer = createClient(Rich, { clientId: server.openClient(), onBatch(batch) { outbox.push(batch); } });
-    const peer = createClient(Rich, { clientId: server.openClient() });
+    const peer = createClient(Rich, { clientId: server.openClient(), onBatch() {} });
     const deliver = () => {
       for (const batch of outbox.splice(0)) {
         const { commit } = server.receive(batch);
