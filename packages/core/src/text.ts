@@ -1646,9 +1646,10 @@ export class RuntimeText implements Text<MarkShape, BlockShape, EmbedShape> {
       // Insert runs of characters, and each embed on its own, each copy naming its source.
       const inserted: ElementId[] = [];
       let run: Piece[] = [];
+      const valueOf = (piece: Piece) => "source" in piece ? state.valueFor(piece.source) : "\n";
       const flush = () => {
         if (run.length === 0) return;
-        const value = run.map((piece) => "source" in piece ? state.valueFor(piece.source) : "\n").join("");
+        const value = run.map(valueOf).join("");
         const copyOf: TextCopyRange[] = [];
         run.forEach((piece, offset) => {
           // A new line break takes the place of the text start.
@@ -1672,7 +1673,14 @@ export class RuntimeText implements Text<MarkShape, BlockShape, EmbedShape> {
       };
       for (const piece of pieces) {
         const embed = "source" in piece ? state.embedOf(piece.source) : undefined;
-        if (embed === undefined || !("source" in piece)) { run.push(piece); continue; }
+        if (embed === undefined || !("source" in piece)) {
+          // Separate surrogate halves would join into one code point in one insertion, so they go in two.
+          const last = run.at(-1);
+          const left = last === undefined ? "" : valueOf(last);
+          if (isHighSurrogate(left.charCodeAt(left.length - 1)) && isLowSurrogate(valueOf(piece).charCodeAt(0))) flush();
+          run.push(piece);
+          continue;
+        }
         flush();
         this.beforeMutation();
         const id = this.idGenerator.generateAfter(before, 1);
