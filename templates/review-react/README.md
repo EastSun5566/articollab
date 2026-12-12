@@ -19,6 +19,8 @@ Open http://localhost:5173 in two different browsers, or in a normal and a priva
 
 To run it as in production, `npm run build`, then `npm start`. `PORT` changes the port, and documents are saved in `data/`.
 
+On first startup, the server publishes the completed signing key at `data/.session-secret` using a hard link so concurrent starts share one key. If your filesystem lacks hard-link support, set `SESSION_SECRET` to a random value of at least 32 bytes.
+
 ## Try it
 
 **Replace text**

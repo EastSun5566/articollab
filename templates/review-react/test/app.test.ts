@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import fs, { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -9,8 +10,8 @@ import { Review } from "../src/schema.ts";
 import { start } from "../server/server.ts";
 
 /** The session cookie a browser gets when it loads the page. */
-async function session(url: string): Promise<string> {
-  const response = await fetch(url + "/");
+async function session(url: string, existingCookie?: string): Promise<string> {
+  const response = await fetch(url + "/", existingCookie === undefined ? undefined : { headers: { cookie: existingCookie } });
   await response.text();
   const cookie = response.headers.getSetCookie()[0]?.split(";")[0] ?? "";
   assert.ok(cookie.startsWith("session="), "the page sets a session cookie");
@@ -65,6 +66,92 @@ test("refuses weak session signing keys at startup", async (t) => {
   await writeFile(join(data, ".session-secret"), "");
   await refusesStartup(data, /Session key file must contain at least 32 decoded bytes/);
 });
+
+test("concurrent startup publishes one complete key and both servers recognize its cookies", async (t) => {
+  const data = await mkdtemp(join(tmpdir(), "articollab-review-"));
+  t.after(() => rm(data, { recursive: true, force: true }));
+  restoreEnv(t, "SESSION_SECRET", "SESSION_COOKIE_SECURE");
+  delete process.env.SESSION_SECRET;
+  process.env.SESSION_COOKIE_SECURE = "true";
+
+  const file = join(data, ".session-secret");
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const originalWrite = fs.writeFile;
+  let firstWrite = true;
+  const write = t.mock.method(fs, "writeFile", async (...args: Parameters<typeof fs.writeFile>) => {
+    if (!firstWrite) return originalWrite(...args);
+    firstWrite = false;
+    const [path, bytes] = args;
+    assert.ok(typeof path === "string" && typeof bytes === "string");
+    const handle = await fs.open(path, "wx", 0o600);
+    try {
+      entered.resolve();
+      await release.promise;
+      await handle.writeFile(bytes);
+    } finally {
+      await handle.close();
+    }
+  });
+  syncBuiltinESMExports();
+
+  const open = async () => {
+    const server = await start({ port: 0, data });
+    t.after(() => server.close());
+    return server;
+  };
+  const first = open();
+  try {
+    await Promise.race([entered.promise, first.then(() => assert.fail("The first write did not wait"))]);
+    await assert.rejects(stat(file), { code: "ENOENT" });
+    const second = await open();
+    const winner = await readFile(file, "utf8");
+    assert.equal(Buffer.from(winner, "base64url").byteLength, 32);
+    if (process.platform !== "win32") assert.equal((await stat(file)).mode & 0o077, 0);
+
+    release.resolve();
+    const late = await first;
+    assert.equal(await readFile(file, "utf8"), winner);
+    assert.deepEqual(await readdir(data), [".session-secret"]);
+    const fromFirst = await session(late.url), fromSecond = await session(second.url);
+    assert.equal(await session(second.url, fromFirst), fromFirst);
+    assert.equal(await session(late.url, fromSecond), fromSecond);
+  } finally {
+    release.resolve();
+    await first.catch(() => {});
+    write.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+for (const phase of ["write", "publish"] as const) {
+  test(`removes the temporary session key after a ${phase} failure and can start again`, async (t) => {
+    const data = await mkdtemp(join(tmpdir(), "articollab-review-"));
+    t.after(() => rm(data, { recursive: true, force: true }));
+    restoreEnv(t, "SESSION_SECRET", "SESSION_COOKIE_SECURE");
+    delete process.env.SESSION_SECRET;
+    delete process.env.SESSION_COOKIE_SECURE;
+    const failure = Object.assign(new Error(`Session key ${phase} failed`), { code: phase === "write" ? "EIO" : "ENOTSUP" });
+    const originalWrite = fs.writeFile;
+    const fault = phase === "write"
+      ? t.mock.method(fs, "writeFile", async (...args: Parameters<typeof fs.writeFile>) => {
+        await originalWrite(args[0], "partial", args[2]);
+        throw failure;
+      })
+      : t.mock.method(fs, "link", async () => { throw failure; });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(start({ port: 0, data }), (error) => error === failure);
+      assert.deepEqual(await readdir(data), []);
+    } finally {
+      fault.mock.restore();
+      syncBuiltinESMExports();
+    }
+    const server = await start({ port: 0, data });
+    t.after(() => server.close());
+    assert.deepEqual(await readdir(data), [".session-secret"]);
+    await session(server.url);
+  });
+}
 
 test("adds Secure with HTTPS deployment configured and preserves existing session IDs", async (t) => {
   const data = await mkdtemp(join(tmpdir(), "articollab-review-"));
