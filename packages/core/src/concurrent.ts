@@ -630,9 +630,9 @@ function addPlaced(placed: Placed, operation: DocumentOperation<SchemaShape>, se
 function movedCursor(follow: Follow, state: TextState, cursor: Cursor, placed?: Placed): Cursor | undefined {
   const { anchor, bind } = cursor;
   if (anchor !== null) {
-    if (placed?.home.has(elementKey(anchor))) return cursor;
     const moved = followElement(follow, anchor);
     if (moved !== anchor) return { anchor: moved, bind };
+    if (placed?.home.has(elementKey(anchor))) return cursor;
     if (!state.knows(anchor)) return undefined;
   }
   // The gap is before a right-bound anchor and after a left-bound one: a null one is the text end
