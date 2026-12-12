@@ -623,20 +623,24 @@ function addPlaced(placed: Placed, operation: DocumentOperation<SchemaShape>, se
 
 /**
  * Where a cursor goes, or undefined when it stays: to where its anchor ended up, or the element on
- * the other side of its gap when that one moved, with its bind turned to it. The writer's typing
- * that the server placed in a copy already stands there; the writer saw it after its home.
+ * the other side of its gap when that one moved, with its bind turned to it. A cursor at the text
+ * start or end goes with the element next to it there. The writer's typing that the server placed
+ * in a copy already stands there; the writer saw it after its home.
  */
 function movedCursor(follow: Follow, state: TextState, cursor: Cursor, placed?: Placed): Cursor | undefined {
   const { anchor, bind } = cursor;
-  if (anchor === null) return undefined;
-  if (placed?.home.has(elementKey(anchor))) return cursor;
-  const moved = followElement(follow, anchor);
-  if (moved !== anchor) return { anchor: moved, bind };
-  if (!state.knows(anchor)) return undefined;
-  // The gap is before a right-bound anchor and after a left-bound one.
+  if (anchor !== null) {
+    if (placed?.home.has(elementKey(anchor))) return cursor;
+    const moved = followElement(follow, anchor);
+    if (moved !== anchor) return { anchor: moved, bind };
+    if (!state.knows(anchor)) return undefined;
+  }
+  // The gap is before a right-bound anchor and after a left-bound one: a null one is the text end
+  // or start.
   const step = bind === "right" ? -1 : 1;
+  const from = anchor !== null ? state.knownIndexOf(anchor) : step < 0 ? state.knownLength : -1;
   let passed: Anchor = anchor;
-  for (let index = state.knownIndexOf(anchor) + step; index >= 0 && index < state.knownLength; index += step) {
+  for (let index = from + step; index >= 0 && index < state.knownLength; index += step) {
     const id = state.knownIdAt(index);
     // The writer saw the typing placed from what the walk passed right after it.
     const placedFirst = step > 0 ? placed?.first.get(anchorKey(passed)) : undefined;
