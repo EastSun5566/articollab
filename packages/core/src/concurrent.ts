@@ -7,6 +7,7 @@ import { applyOperations } from "./state.ts";
 import { localBunchSeq } from "./namespace.ts";
 import { isJsonObject, jsonEquals } from "./json.ts";
 import { applyMapUpdate, MapState, type MapOperation, type MapSetOperation } from "./map.ts";
+import { attributeValue } from "./marks.ts";
 import { TextState, type TextCopy, type TextCopyRange, type TextIdRange } from "./text.ts";
 
 type TextPath<S extends SchemaShape> = { [K in keyof S]: S[K] extends TextSchema ? K : never }[keyof S] & string;
@@ -778,8 +779,10 @@ function followIntoCopies(
     const seen = JSON.stringify([id === null ? null : elementKey(id), key]);
     if (sameAnchor(target, id) || seenBlocks.has(seen) || (target !== null && !after.has(target))) continue;
     seenBlocks.add(seen);
-    const value = before.blockAttributesOf(id)[key] ?? null;
-    if (!jsonEquals(after.blockAttributesOf(target)[key] ?? null, value)) resynced.push(Object.freeze({ type: "text/block", path, id: target, key, value }));
+    const value = attributeValue(before.blockAttributesOf(id), key) ?? null;
+    if (!jsonEquals(attributeValue(after.blockAttributesOf(target), key) ?? null, value)) {
+      resynced.push(Object.freeze({ type: "text/block", path, id: target, key, value }));
+    }
   }
   for (const id of embedChanges) {
     const target = followElement(follow, id);
@@ -795,8 +798,8 @@ function followIntoCopies(
     if (!before.has(source) || !after.has(copy)) continue;
     const had = before.attributesOf(source), has = after.attributesOf(copy);
     for (const key of keys) {
-      const value = had[key] ?? null;
-      if (jsonEquals(has[key] ?? null, value)) continue;
+      const value = attributeValue(had, key) ?? null;
+      if (jsonEquals(attributeValue(has, key) ?? null, value)) continue;
       let list = marks.get(key);
       if (list === undefined) marks.set(key, list = []);
       list.push({ id: copy, index: after.indexOf(copy), value });

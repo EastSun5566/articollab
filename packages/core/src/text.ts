@@ -15,7 +15,7 @@ import { cursorAt, cursorIndex, requireCursor, type Cursor, type CursorRange } f
 import { historyWriter } from "./history-access.ts";
 import { requireNumber } from "./options.ts";
 import {
-  addMark, attributesAtKnown, changedIntervals, knownAttributes, gapRank, NO_ATTRIBUTES, sameMarks, withAttribute,
+  addMark, attributesAtKnown, attributeValue, changedIntervals, knownAttributes, gapRank, NO_ATTRIBUTES, sameMarks, withAttribute,
   type TextAttributes, type TextMark,
 } from "./marks.ts";
 import { checkPayload } from "./payload.ts";
@@ -1609,7 +1609,7 @@ export class RuntimeText implements Text<MarkShape, BlockShape, EmbedShape> {
       const id = this.current.idAt(position);
       if (this.current.valueFor(id) === "\n") starts.push(id);
     }
-    const changed = starts.filter((id) => !jsonEquals(this.current.blockAttributesOf(id)[key] ?? null, value));
+    const changed = starts.filter((id) => !jsonEquals(attributeValue(this.current.blockAttributesOf(id), key) ?? null, value));
     if (changed.length === 0) return;
     // One batch for the whole range.
     this.transact(() => {
@@ -1752,8 +1752,8 @@ export class RuntimeText implements Text<MarkShape, BlockShape, EmbedShape> {
       const setBlock = (id: Readonly<ElementId> | null, wanted: TextAttributes) => {
         const current = this.current.blockAttributesOf(id);
         for (const key of new Set([...Object.keys(current), ...Object.keys(wanted)])) {
-          const value = wanted[key] ?? null;
-          if (jsonEquals(current[key] ?? null, value)) continue;
+          const value = attributeValue(wanted, key) ?? null;
+          if (jsonEquals(attributeValue(current, key) ?? null, value)) continue;
           this.beforeMutation();
           const operation = freezeTextOperation({ type: "text/block", path: this.path, id, key, value });
           this.current = this.current.block(operation);
@@ -1771,15 +1771,15 @@ export class RuntimeText implements Text<MarkShape, BlockShape, EmbedShape> {
       for (const key of Object.keys(this.markConfigs)) {
         let from = 0;
         while (from < pieces.length) {
-          const wanted = sourceAttributes[from]![key] ?? null;
+          const wanted = attributeValue(sourceAttributes[from]!, key) ?? null;
           let end = from + 1;
-          while (end < pieces.length && jsonEquals(sourceAttributes[end]![key] ?? null, wanted)) end++;
+          while (end < pieces.length && jsonEquals(attributeValue(sourceAttributes[end]!, key) ?? null, wanted)) end++;
           // Only where the copy differs from what it should read.
           let at = from;
           while (at < end) {
-            if (jsonEquals(this.current.attributesAt(first + at)[key] ?? null, wanted)) { at++; continue; }
+            if (jsonEquals(attributeValue(this.current.attributesAt(first + at), key) ?? null, wanted)) { at++; continue; }
             let stop = at + 1;
-            while (stop < end && !jsonEquals(this.current.attributesAt(first + stop)[key] ?? null, wanted)) stop++;
+            while (stop < end && !jsonEquals(attributeValue(this.current.attributesAt(first + stop), key) ?? null, wanted)) stop++;
             this.format(first + at, stop - at, key, wanted);
             at = stop;
           }

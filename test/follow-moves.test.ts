@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  createClient, createServer, createUndoManager, defineDocument, text,
+  createClient, createServer, createUndoManager, decodeClientBatch, decodeServerCommit, defineDocument, text,
   type ClientBatch, type ClientDocument, type DocumentOperation, type DocumentSchema, type SchemaShape, type ServerCommit,
   type ServerResolver, type UndoManager, type UndoManagerOptions,
 } from "@articollab/core";
@@ -12,7 +12,8 @@ import { concurrent } from "./fixtures/concurrency.ts";
 import { Draft, resolveConcurrent } from "./fixtures/concurrent-policies.ts";
 
 const Rich = defineDocument({
-  body: text({ marks: { bold: { expand: "after" } }, blocks: { heading: {} }, embeds: { image: {} } }),
+  body: text({ marks: { bold: { expand: "after" }, toString: { expand: "none" } },
+    blocks: { heading: {}, constructor: {} }, embeds: { image: {} } }),
 });
 type Doc = ClientDocument<typeof Rich.definition>;
 
@@ -79,6 +80,39 @@ function writers<S extends SchemaShape>(
 }
 
 describe("concurrent.followMoves()", () => {
+  it("keeps a concurrent format clear on moved text in either arrival order", () => {
+    const wire = (input: unknown): unknown => JSON.parse(JSON.stringify(input));
+    for (const moveFirst of [true, false]) {
+      const { a, b, send, deliver, settled } = writers(Rich, follow, (doc) => {
+        doc.transact(() => {
+          doc.state.body.insert(0, "One\nTwo\nThree");
+          doc.state.body.format(4, 3, "toString", true);
+          doc.state.body.formatBlocks(4, 0, "constructor", 1);
+        });
+      });
+      a.doc.state.body.moveBlocks(1, 1, 0);
+      b.doc.transact(() => {
+        b.doc.state.body.format(4, 3, "toString", null);
+        b.doc.state.body.formatBlocks(4, 0, "constructor", null);
+      });
+      for (const writer of moveFirst ? [a, b] : [b, a]) {
+        writer.outbox.push(decodeClientBatch(Rich, wire(writer.outbox.shift())));
+        send(writer);
+      }
+      for (const writer of [a, b]) {
+        const commits = writer.inbox.splice(0).map((commit) => decodeServerCommit(Rich, wire(commit)));
+        const cleared = commits[1]!.operations.filter((op) =>
+          (op.type === "text/mark" && op.key === "toString" || op.type === "text/block" && op.key === "constructor") && op.value === null);
+        assert.deepEqual(new Set(cleared.map((op) => op.type)), new Set(["text/mark", "text/block"]));
+        writer.inbox.push(...commits);
+        deliver(writer);
+      }
+      assert.deepEqual(settled((doc) => ({
+        delta: doc.state.body.toDelta(), blocks: doc.state.body.blocks().map(({ attributes }) => attributes),
+      })), { delta: [{ insert: "Two\nOne\nThree" }], blocks: [{}, {}, {}] });
+    }
+  });
+
   describe("keeps text typed in a moved paragraph in it", () => {
     for (const [where, index, expected] of [
       ["start", 4, "XTwo"], ["middle", 5, "TXwo"], ["end", 7, "TwoX"],

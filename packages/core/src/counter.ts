@@ -81,6 +81,20 @@ function requireDelta(delta: unknown, path: readonly string[]): asserts delta is
   }
 }
 
+const MAX_COUNT = BigInt(Number.MAX_SAFE_INTEGER);
+
+/** Splits a restore or undo into ordinary adds, checking the total before any write. */
+export function counterDeltas(current: number, delta: bigint, path: string): readonly number[] {
+  const total = BigInt(current) + delta;
+  if (total < -MAX_COUNT || total > MAX_COUNT) {
+    throw new RangeError(`Counter total leaves the safe integer range: ${path}`);
+  }
+  // Both totals are safe, so at most two same-direction adds are needed.
+  if (delta > MAX_COUNT) return [Number.MAX_SAFE_INTEGER, Number(delta - MAX_COUNT)];
+  if (delta < -MAX_COUNT) return [-Number.MAX_SAFE_INTEGER, Number(delta + MAX_COUNT)];
+  return delta === 0n ? [] : [Number(delta)];
+}
+
 /** The total after an addition; outside the safe integer range it is a state conflict. */
 export function addCount(current: number, delta: number, path: string): number {
   const total = current + delta;

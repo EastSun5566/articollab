@@ -496,6 +496,7 @@ A non-number option throws `TypeError`, and an out-of-range one `RangeError`. A 
 | Text marks | an element still has the value the step left for that key; text typed into the mark since follows its neighbor | `text/mark` over the step's own range with the most common earlier value, so the old mark stops expanding, then `text/mark` on exactly each run that needs another value |
 
 - All writes of one undo form one transaction, so one batch.
+- Undo and redo split large Counter and CounterMap deltas into safe integer additions in the same batch. If the resulting total would be unsafe, they throw `RangeError`, roll back the transaction and keep the step.
 - A reinserted element or text gets new IDs. The manager maps old IDs to new ones for the steps recorded before, so they keep following it; cursors and application references to the old IDs do not. A step recorded after names the old ID only when the element is there again, after the server dropped its deletion, and keeps it.
 - A step with nothing left to revert, because others changed or deleted all of it or the server never applied it, is dropped, and `undo()` tries the next one. It returns whether it changed anything.
 - `redo()` works the same way on undone steps: each undo records a redo step, and each redo an undo step. A moved paragraph that an undo found there again, so that it only deleted the copy, stays as it is on redo, with the text typed in the copy where the undo put it, and the first paragraph's attributes when the move went to the top.

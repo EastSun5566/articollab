@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  createClient, createServer, createUndoManager, defineDocument, text,
+  createClient, createServer, createUndoManager, decodeClientBatch, decodeServerCommit, defineDocument, text,
   type ClientBatch, type ClientDocument, type DocumentOperation, type TextCopyRange,
 } from "@articollab/core";
 
 const Doc = defineDocument({
   body: text({
-    marks: { bold: { expand: "after" }, link: { expand: "none" } },
-    blocks: { heading: {}, list: {} },
+    marks: { bold: { expand: "after" }, link: { expand: "none" }, ["__proto__"]: { expand: "none" } },
+    blocks: { heading: {}, list: {}, constructor: {} },
     embeds: { image: {} },
   }),
 });
@@ -58,6 +58,42 @@ function build(seed: number, count: number, onBatch: (batch: ClientBatch<Documen
 }
 
 describe("Text moveBlocks", () => {
+  it("moves and restores own formatting keys without copying inherited values", () => {
+    const server = createServer(Doc);
+    const batches: ClientBatch<DocumentOperation<Shape>>[] = [];
+    const doc = createClient(Doc, { clientId: server.openClient(), onBatch(batch) { batches.push(batch); } });
+    const peer = createClient(Doc, { clientId: server.openClient(), onBatch() {} });
+    const wire = (input: unknown): unknown => JSON.parse(JSON.stringify(input));
+    const submit = () => {
+      assert.equal(batches.length, 1);
+      const { commit } = server.receive(decodeClientBatch(Doc, wire(batches.shift())));
+      const decoded = decodeServerCommit(Doc, wire(commit));
+      doc.receive(decoded);
+      peer.receive(decoded);
+      return decoded;
+    };
+    doc.transact(() => {
+      doc.state.body.insert(0, "One\nTwo");
+      doc.state.body.formatBlocks(0, 0, "constructor", 1);
+      doc.state.body.format(4, 3, "__proto__", { level: 2 });
+    });
+    submit();
+    const before = paragraphs(doc);
+    const moved = before.toReversed();
+    const history = createUndoManager(doc, { captureTimeout: 0 });
+    doc.state.body.moveBlocks(1, 1, 0);
+    const { operations } = submit();
+    assert.ok(operations.some((op) => op.type === "text/block" && op.id === null && op.key === "constructor" && op.value === null));
+    assert.deepEqual(paragraphs(peer), moved);
+    assert.equal(history.undo(), true);
+    submit();
+    assert.deepEqual(paragraphs(peer), before);
+    assert.equal(history.redo(), true);
+    submit();
+    assert.deepEqual(paragraphs(peer), moved);
+    assert.deepEqual(paragraphs(doc), moved);
+  });
+
   it("moves paragraphs with their text, marks, embeds and attributes, for every index, count and target", () => {
     for (let seed = 1; seed <= 40; seed++) {
       for (let count = 1; count <= 4; count++) {
