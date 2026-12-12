@@ -802,6 +802,36 @@ describe("CodeMirror line moves", () => {
     }
   });
 
+  it("finds a move past lines whose text repeats at its edges, and shows where their formatting went", async (t) => {
+    const { writer } = moveNetwork();
+    const a = writer();
+    a.doc.state.body.insert(0, "x\nY\nx\nZ");
+    a.doc.state.body.format(0, 1, "bold", true);
+    const e = editor(t, a.doc);
+    // The first two lines go to the end; the first line still reads "x", so the change starts later.
+    e.edit({ changes: { from: 2, to: 7, insert: "Z\nx\nY" }, selection: { anchor: 6 }, userEvent: "move.line" });
+    assert.equal(copied(a.outbox)?.trim(), "x\nY");
+    await settle();
+    e.check();
+    assert.deepEqual(marks(e.view), [[4, 5, { bold: true }]]);
+  });
+
+  it("keeps the formatting of text the editor replaced with the same text", async (t) => {
+    const { writer } = moveNetwork();
+    const a = writer();
+    a.doc.state.body.insertEmbed(0, "image", "a.png");
+    a.doc.state.body.insert(1, "\nb");
+    a.doc.state.body.insertEmbed(3, "image", "c.png");
+    a.doc.state.body.format(2, 1, "bold", true);
+    a.doc.state.body.formatBlocks(2, 0, "heading", 1);
+    const e = editor(t, a.doc);
+    const before = textFormatting(e.view.state), sent = a.outbox.length;
+    e.edit({ changes: { from: 0, to: 4, insert: "\ufffc\nb\ufffc" } });
+    assert.equal(a.outbox.length, sent, "nothing to write");
+    await settle();
+    assert.deepEqual(textFormatting(e.view.state), before);
+  });
+
   it("writes typing, a dropped run of text and rewritten lines as before", (t) => {
     const { writer } = moveNetwork();
     const a = writer();

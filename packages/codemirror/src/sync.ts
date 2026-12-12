@@ -1,6 +1,6 @@
 import {
   Annotation, ChangeSet, EditorState, Facet, MapMode, StateEffect, StateField, Transaction,
-  type ChangeSpec, type Extension, type Range, type StateEffectType, type Text,
+  type ChangeSpec, type Extension, type Range, type StateEffectType,
 } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type Command, type ViewUpdate } from "@codemirror/view";
 
@@ -267,9 +267,12 @@ interface Composition {
 /** Lines a transaction moved: `count` lines at `index` go before line `to` of the old document, counted from 0. */
 interface LineMove { readonly index: number; readonly count: number; readonly to: number }
 
+/** How many unchanged lines past each edge of a change a move is looked for in. */
+const MOVE_REACH = 8;
+
 /**
- * The lines a transaction only reordered, as one move, or undefined. The lines its changes touch must
- * be a rotation of the old ones. Of the two parts that swapped places, the moved one holds the
+ * The lines a transaction only reordered, as one move, or undefined. The lines its changes touch,
+ * with repeated ones around them, must be a rotation of the old ones. Of the two parts that swapped places, the moved one holds the
  * selection; without a selection in them, it is the shorter one.
  */
 function lineMove(tr: Transaction): LineMove | undefined {
@@ -278,29 +281,43 @@ function lineMove(tr: Transaction): LineMove | undefined {
   let fromA = Infinity, toA = -1, toB = -1;
   tr.changes.iterChangedRanges((from, to, _fromB, end) => { fromA = Math.min(fromA, from); toA = to; toB = end; });
   if (toA < 0) return undefined;
-  const first = before.lineAt(fromA).number;
+  const changed = before.lineAt(fromA).number;
   const lastA = before.lineAt(toA).number, lastB = after.lineAt(toB).number;
-  if (lastA !== lastB || lastA - first < 1) return undefined;
+  if (lastA !== lastB || lastA - changed < 1) return undefined;
+  // The changed lines, and unchanged ones around them, which can belong to the move when their text repeats.
+  const first = Math.max(1, changed - MOVE_REACH), last = Math.min(before.lines, lastA + MOVE_REACH);
   const old: string[] = [], now: string[] = [];
-  for (let number = first; number <= lastA; number++) { old.push(before.line(number).text); now.push(after.line(number).text); }
+  for (let number = first; number <= last; number++) { old.push(before.line(number).text); now.push(after.line(number).text); }
   let start = 0, end = old.length;
   while (start < end && old[start] === now[start]) start++;
   while (end > start && old[end - 1] === now[end - 1]) end--;
-  const count = end - start;
-  if (count < 2) return undefined;
-  for (let shift = 1; shift < count; shift++) {
-    let rotated = true;
-    for (let index = 0; index < count && rotated; index++) rotated = now[start + index] === old[start + (index + shift) % count];
-    if (!rotated) continue;
-    const base = first - 1;
-    const up = { index: base + start + shift, count: count - shift, to: base + start };
-    const down = { index: base + start, count: shift, to: base + end };
-    const range = tr.selection?.main;
-    // A selection over a dropped "line\n" ends on the next line, and one over "\nline" starts on the line before.
-    const selected = range === undefined ? undefined : after.lineAt(range.empty ? range.from : Math.min(range.to, range.from + 1)).number - first;
-    if (selected !== undefined && selected >= start && selected < end) return selected < start + count - shift ? up : down;
-    const size = (head: number, tail: number) => old.slice(head, tail).reduce((sum, line) => sum + line.length + 1, 0);
-    return size(start + shift, end) <= size(start, start + shift) ? up : down;
+  // One changed line is no reordering.
+  if (end - start < 2) return undefined;
+  const base = first - 1;
+  const range = tr.selection?.main;
+  // A selection over a dropped "line\n" ends on the next line, and one over "\nline" starts on the line before.
+  const selected = range === undefined ? undefined : after.lineAt(range.empty ? range.from : Math.min(range.to, range.from + 1)).number - first;
+  /** The move that turns the old lines from `from` to `to` into the new ones, if they are a rotation. */
+  const rotation = (from: number, to: number): LineMove | undefined => {
+    const count = to - from;
+    for (let shift = 1; shift < count; shift++) {
+      let rotated = true;
+      for (let index = 0; index < count && rotated; index++) rotated = now[from + index] === old[from + (index + shift) % count];
+      if (!rotated) continue;
+      const up = { index: base + from + shift, count: count - shift, to: base + from };
+      const down = { index: base + from, count: shift, to: base + to };
+      if (selected !== undefined && selected >= from && selected < to) return selected < from + count - shift ? up : down;
+      const size = (head: number, tail: number) => old.slice(head, tail).reduce((sum, line) => sum + line.length + 1, 0);
+      return size(from + shift, to) <= size(from, from + shift) ? up : down;
+    }
+    return undefined;
+  };
+  // Unchanged lines at the edges can belong to the move all the same, when their text repeats.
+  for (let from = start; from >= Math.max(0, start - MOVE_REACH); from--) {
+    for (let to = end; to <= Math.min(old.length, end + MOVE_REACH); to++) {
+      const move = rotation(from, to);
+      if (move !== undefined) return move;
+    }
   }
   return undefined;
 }
@@ -435,20 +452,28 @@ export class TextBinding {
     } finally { this.local = false; }
   }
 
-  /**
-   * Writes lines the editor reordered as a move, which keeps their formatting and lets typing in them
-   * follow. The editor mapped the formatting through its own changes, which can drop the marks and
-   * embeds of lines that did not move and leave a line's attributes on another line. So every line
-   * between the two places, the one after and the line break before take their formatting from the Text.
-   */
-  private writeMove({ index, count, to }: LineMove, doc: Text): void {
+  /** Writes lines the editor reordered as a move, which keeps their formatting and lets typing in them follow. */
+  private writeMove({ index, count, to }: LineMove, tr: Transaction): void {
     this.local = true;
     try {
       this.doc.transact(() => { this.text.moveBlocks(index, count, to); });
     } finally { this.local = false; }
-    // From the line break before them, which the move can replace.
-    const start = elementIndexAt(this.mirror, Math.max(0, doc.line(Math.min(index, to) + 1).from - 1));
-    const end = elementIndexAt(this.mirror, doc.line(Math.min(Math.max(index + count, to) + 1, doc.lines)).to);
+    // The editor mapped the formatting through its own changes, which can differ from the move when
+    // lines repeat, and can leave a line's attributes on another line. What it changed, the lines
+    // between the two places, the one after and the line break before take theirs from the Text.
+    const doc = tr.newDoc;
+    let from = Math.max(0, doc.line(Math.min(index, to) + 1).from - 1);
+    let end = doc.line(Math.min(Math.max(index + count, to) + 1, doc.lines)).to;
+    tr.changes.iterChangedRanges((_fromA, _toA, fromB, toB) => { from = Math.min(from, fromB); end = Math.max(end, toB); });
+    this.refresh(from, end);
+  }
+
+  /**
+   * Shows the Text's marks, embeds and paragraph attributes from UTF-16 offset `from` to `to` again,
+   * once the update ends: what the editor replaced it dropped, though the Text can have kept it.
+   */
+  private refresh(from: number, to: number): void {
+    const start = elementIndexAt(this.mirror, from), end = elementIndexAt(this.mirror, to);
     let offset = editorOffset(this.mirror, start);
     for (const { insert, attributes } of this.text.toDelta(start, end - start)) {
       const next = offset + (typeof insert === "string" ? insert.length : 1);
@@ -456,7 +481,8 @@ export class TextBinding {
       if (typeof insert !== "string") this.localEmbeds.push({ from: offset, embed: insert });
       offset = next;
     }
-    for (const block of this.text.blocks(start, end - start)) {
+    // With the paragraph that holds `to`, which a line break just before it starts.
+    for (const block of [...this.text.blocks(start, end - start), ...this.text.blocks(end, 0)]) {
       this.localLines.push({ from: editorOffset(this.mirror, block.index), attributes: block.attributes });
     }
   }
@@ -577,7 +603,16 @@ export class TextBinding {
         if (!tr.docChanged) continue;
         const move = lineMove(tr);
         if (move === undefined) this.writeEdits(editorEdits(this.mirror, tr));
-        else this.writeMove(move, tr.newDoc);
+        else this.writeMove(move, tr);
+        // Text the editor replaced with the same text keeps its formatting in the Text, which sends no change.
+        const shown = tr.startState.field(formatting, false);
+        if (shown !== undefined) {
+          tr.changes.iterChangedRanges((fromA, toA, fromB, toB) => {
+            if (toA > fromA && (shown.embeds.some(({ from }) => from >= fromA && from < toA) ||
+              shown.lines.some(({ from }) => from > fromA && from <= toA) ||
+              shown.marks.some(({ from, to }) => from < toA && to > fromA))) this.refresh(fromB, toB);
+          });
+        }
       }
     });
     if (this.hasLocalFormatting) this.scheduleFlush();

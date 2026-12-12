@@ -193,6 +193,9 @@ interface LineMove { readonly index: number; readonly count: number; readonly to
  * lines that moved are those that hold line `selected` of `after`, where the selection is after a
  * drop or a move command; otherwise those with fewer elements.
  */
+/** How many unchanged lines past each edge of a change a move is looked for in. */
+const MOVE_REACH = 8;
+
 function lineMove(before: readonly Line[], after: readonly Line[], selected?: number): LineMove | undefined {
   if (before.length !== after.length || before.length < 2) return undefined;
   const old = before.map(lineContent), now = after.map(lineContent);
@@ -200,20 +203,33 @@ function lineMove(before: readonly Line[], after: readonly Line[], selected?: nu
   let start = 0, end = before.length;
   while (start < end && same(start)) start++;
   while (end > start && same(end - 1)) end--;
-  const count = end - start;
-  // Only paragraph attributes changed: nothing moved.
-  if (count < 2 || old.slice(start, end).every((content, index) => content === now[start + index])) return undefined;
-  for (let shift = 1; shift < count; shift++) {
-    // `after` holds the old lines from `start + shift` first, then those before them.
-    if (now[start] !== old[start + shift]) continue;
-    let rotated = true;
-    for (let index = 0; index < count && rotated; index++) rotated = now[start + index] === old[start + (index + shift) % count];
-    if (!rotated) continue;
-    const up: LineMove = { index: start + shift, count: count - shift, to: start };
-    const down: LineMove = { index: start, count: shift, to: end };
-    if (selected !== undefined && selected >= start && selected < end) return selected < start + count - shift ? up : down;
-    const size = (from: number, to: number) => before.slice(from, to).reduce((sum, line) => sum + lineLength(line) + 1, 0);
-    return size(start + shift, end) <= size(start, start + shift) ? up : down;
+  // One changed line is no reordering.
+  if (end - start < 2) return undefined;
+  /** The move that turns the old lines from `from` to `to` into the new ones, if they are a rotation. */
+  const rotation = (from: number, to: number): LineMove | undefined => {
+    const count = to - from;
+    // Only paragraph attributes changed: nothing moved.
+    if (old.slice(from, to).every((content, index) => content === now[from + index])) return undefined;
+    for (let shift = 1; shift < count; shift++) {
+      // `after` holds the old lines from `from + shift` first, then those before them.
+      if (now[from] !== old[from + shift]) continue;
+      let rotated = true;
+      for (let index = 0; index < count && rotated; index++) rotated = now[from + index] === old[from + (index + shift) % count];
+      if (!rotated) continue;
+      const up: LineMove = { index: from + shift, count: count - shift, to: from };
+      const down: LineMove = { index: from, count: shift, to };
+      if (selected !== undefined && selected >= from && selected < to) return selected < from + count - shift ? up : down;
+      const size = (head: number, tail: number) => before.slice(head, tail).reduce((sum, line) => sum + lineLength(line) + 1, 0);
+      return size(from + shift, to) <= size(from, from + shift) ? up : down;
+    }
+    return undefined;
+  };
+  // Unchanged lines at the edges can belong to the move all the same, when their content repeats.
+  for (let from = start; from >= Math.max(0, start - MOVE_REACH); from--) {
+    for (let to = end; to <= Math.min(before.length, end + MOVE_REACH); to++) {
+      const move = rotation(from, to);
+      if (move !== undefined) return move;
+    }
   }
   return undefined;
 }

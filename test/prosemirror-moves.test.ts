@@ -154,6 +154,19 @@ describe("ProseMirror paragraph moves", () => {
     }
   });
 
+  it("finds a move past paragraphs whose text repeats at its edges", () => {
+    const { a } = paragraphs(["x", "Y", "x", "Z"]);
+    // The first two paragraphs go to the end; the first stays "x", so the change starts later.
+    const tr = a.state.tr;
+    const moving = [a.state.doc.child(0), a.state.doc.child(1)];
+    tr.delete(0, child(a, 2));
+    tr.insert(tr.doc.content.size, moving);
+    a.view.dispatch(tr.setMeta("uiEvent", "drop"));
+    assert.deepEqual(lines(a), ["x", "Z", "x", "Y"]);
+    assert.ok(moved(a));
+    showsText(a);
+  });
+
   it("writes typing, a dropped run of text and attribute changes as before", () => {
     const { a } = paragraphs(["One", "Two"]);
     a.select(child(a, 1) + 4);
