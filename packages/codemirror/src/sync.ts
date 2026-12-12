@@ -272,8 +272,8 @@ const MOVE_REACH = 8;
 
 /**
  * The lines a transaction only reordered, as one move, or undefined. The lines its changes touch,
- * with repeated ones around them, must be a rotation of the old ones. Of the two parts that swapped places, the moved one holds the
- * selection; without a selection in them, it is the shorter one.
+ * with repeated ones around them, must be a rotation of the old ones. Of the two parts that swapped
+ * places, the moved one holds the selection; without a selection in them, it is the shorter one.
  */
 function lineMove(tr: Transaction): LineMove | undefined {
   const before = tr.startState.doc, after = tr.newDoc;
@@ -602,13 +602,13 @@ export class TextBinding {
         }
         if (!tr.docChanged) continue;
         const move = lineMove(tr);
-        if (move === undefined) this.writeEdits(editorEdits(this.mirror, tr));
-        else this.writeMove(move, tr);
+        if (move !== undefined) { this.writeMove(move, tr); continue; }
+        this.writeEdits(editorEdits(this.mirror, tr));
         // Text the editor replaced with the same text keeps its formatting in the Text, which sends no change.
         const shown = tr.startState.field(formatting, false);
         if (shown !== undefined) {
           tr.changes.iterChangedRanges((fromA, toA, fromB, toB) => {
-            if (toA > fromA && (shown.embeds.some(({ from }) => from >= fromA && from < toA) ||
+            if (toA > fromA && toB > fromB && (shown.embeds.some(({ from }) => from >= fromA && from < toA) ||
               shown.lines.some(({ from }) => from > fromA && from <= toA) ||
               shown.marks.some(({ from, to }) => from < toA && to > fromA))) this.refresh(fromB, toB);
           });

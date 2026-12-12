@@ -183,6 +183,9 @@ function lineContent(line: Line): string {
   return JSON.stringify(line.runs);
 }
 
+/** How many unchanged lines past each edge of a change a move is looked for in. */
+const MOVE_REACH = 8;
+
 /** A move of lines `[index, index + count)` to right before line `to`, numbered within some lines. */
 interface LineMove { readonly index: number; readonly count: number; readonly to: number }
 
@@ -191,11 +194,9 @@ interface LineMove { readonly index: number; readonly count: number; readonly to
  * whole lines of `before`, by their text, marks and embeds: the lines that differ are a rotation of
  * the old ones. Their paragraph attributes may change too. Of the two ways to read a rotation, the
  * lines that moved are those that hold line `selected` of `after`, where the selection is after a
- * drop or a move command; otherwise those with fewer elements.
+ * drop or a move command; otherwise those with fewer elements. Unchanged lines at the edges of
+ * the change can belong to the move, when their content repeats.
  */
-/** How many unchanged lines past each edge of a change a move is looked for in. */
-const MOVE_REACH = 8;
-
 function lineMove(before: readonly Line[], after: readonly Line[], selected?: number): LineMove | undefined {
   if (before.length !== after.length || before.length < 2) return undefined;
   const old = before.map(lineContent), now = after.map(lineContent);
