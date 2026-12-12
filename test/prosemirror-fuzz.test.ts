@@ -3,7 +3,7 @@ import { after, describe, it } from "node:test";
 import { baseKeymap, lift, setBlockType, toggleMark, wrapIn } from "prosemirror-commands";
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirror-schema-list";
 import type { Node, Schema } from "prosemirror-model";
-import { EditorState, Selection, TextSelection, type Command } from "prosemirror-state";
+import { EditorState, NodeSelection, Selection, TextSelection, type Command } from "prosemirror-state";
 
 import { selectionCursors, textToDoc, type TextMapping } from "@articollab/prosemirror";
 import { json, network, ruleMapping, taskSchema } from "./prosemirror-helpers.ts";
@@ -69,6 +69,22 @@ function variant(schema: Schema, mapping: TextMapping, names: {
       dispatch?.(state.tr.setNodeMarkup(image.position, null, { ...image.node.attrs, alt: `alt ${++images}` }));
       return true;
     }],
+    // A drag of the block at the selection's start: past the block at its end, or else to the top or the end.
+    ["drag block", (state, dispatch) => {
+      const { doc } = state, from = state.selection.$from.index(0), to = state.selection.$to.index(0);
+      const target = from < to ? to + 1 : from > to ? to : from === 0 ? doc.childCount : 0;
+      if (target === from || target === from + 1) return false;
+      const position = (index: number) => { let at = 0; for (let child = 0; child < index; child++) at += doc.child(child).nodeSize; return at; };
+      const dragged = doc.child(from);
+      // As prosemirror-view drops a dragged node: deleted, put at the drop position, and selected.
+      const tr = state.tr.setSelection(NodeSelection.create(doc, position(from)));
+      tr.deleteSelection();
+      const at = tr.mapping.map(position(target));
+      tr.replaceRangeWith(at, at, dragged);
+      if (tr.doc.nodeAt(at)?.eq(dragged) === true) tr.setSelection(NodeSelection.create(tr.doc, at));
+      dispatch?.(tr.setMeta("uiEvent", "drop"));
+      return true;
+    }],
     ...extra,
   ];
   return { schema, mapping, commands };
@@ -126,8 +142,8 @@ after(() => { for (const each of networks) each.destroy(); });
 /**
  * Runs `steps` random edits by two writers with random delivery. After every step that is not inside
  * a composition, the editor that was updated in place must equal a full rebuild from its Text, and
- * the writers must converge at the end. Writers also compose: candidates stay local while the other
- * writer's changes arrive, then they confirm or cancel.
+ * the writers must converge at the end. Writers also drag blocks, and compose: candidates stay local
+ * while the other writer's changes arrive, then they confirm or cancel.
  */
 function run(seed: number, steps: number, { schema, mapping, commands }: Variant) {
   let state = seed >>> 0;
