@@ -330,6 +330,32 @@ export interface Text<M extends MarkShape = {}, B extends BlockShape = {}, E ext
   moveBlocks(index: number, count: number, to: number): void;
 }
 
+/**
+ * For changes in ascending order, the index each element after them had before them, or undefined
+ * for an inserted one. An event's reader knows elements only by position: equal text a diff leaves
+ * out can have other IDs, so formatting is compared at the positions the reader sees.
+ */
+function alignment(changes: readonly TextChange[]): (index: number) => number | undefined {
+  const spans: { readonly start: number; readonly end: number; readonly shift: number }[] = [];
+  let shift = 0;
+  for (const { index, deleteCount, insert } of changes) {
+    const start = index + shift;
+    shift += insert.length - deleteCount;
+    spans.push({ start, end: start + insert.length, shift });
+  }
+  return (index) => {
+    let low = 0, high = spans.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (spans[middle]!.start <= index) low = middle + 1;
+      else high = middle;
+    }
+    const span = spans[low - 1];
+    if (span === undefined) return index;
+    return index < span.end ? undefined : index - span.shift;
+  };
+}
+
 function idKey(id: Readonly<ElementId>): string {
   return JSON.stringify([id.bunchId, id.counter]);
 }
@@ -758,7 +784,9 @@ export class TextState {
   }
 
   /** Paragraphs in `other` whose attributes differ from here, and every paragraph new since. */
-  private blocksTo(other: TextState, targets?: readonly Readonly<ElementId>[]): TextBlockChange[] {
+  private blocksTo(
+    other: TextState, targets?: readonly Readonly<ElementId>[], align?: (index: number) => number | undefined,
+  ): TextBlockChange[] {
     if (this.blockAttributes.size === 0 && other.blockAttributes.size === 0) return [];
     const changes: TextBlockChange[] = [];
     const changed = this.blocksChangedBy(other);
@@ -788,8 +816,15 @@ export class TextState {
       }
     }
     for (const { id, index, attributes } of other.blockList()) {
-      const known = id === null || this.idList.has(id);
-      if (!known || !jsonEquals(this.blockAttributesOf(id), attributes)) changes.push(Object.freeze({ index, attributes }));
+      let before: TextAttributes | undefined;
+      if (id === null) before = this.blockAttributesOf(null);
+      else if (align === undefined) before = this.idList.has(id) ? this.blockAttributesOf(id) : undefined;
+      else {
+        // The line break the reader sees here, which can be another one with the same text.
+        const at = align(index - 1);
+        before = at === undefined ? undefined : this.blockAttributesOf(this.idList.at(at));
+      }
+      if (before === undefined || !jsonEquals(before, attributes)) changes.push(Object.freeze({ index, attributes }));
     }
     return changes;
   }
@@ -915,13 +950,20 @@ export class TextState {
   }
 
   /** Embeds in `other` that are new or hold another value than here, by their index in `other`. */
-  private embedsTo(other: TextState): TextEmbedChange[] {
+  private embedsTo(other: TextState, align?: (index: number) => number | undefined): TextEmbedChange[] {
     if (this.embedsById === other.embedsById) return [];
     const changes: TextEmbedChange[] = [];
     for (const [key, embed] of other.embedsById.entries()) {
-      const was = this.embedsById.get(key);
+      const index = other.idList.indexOf(embed.id);
+      let was: StoredEmbed | undefined;
+      if (align === undefined) was = this.embedsById.get(key);
+      else {
+        // The embed the reader sees here, which can be another one of the same kind.
+        const at = align(index);
+        was = at === undefined ? undefined : this.embedOf(this.idList.at(at));
+      }
       if (was !== undefined && was.key === embed.key && jsonEquals(was.value, embed.value)) continue;
-      changes.push(Object.freeze({ index: other.idList.indexOf(embed.id), embed: embedObject(embed) }));
+      changes.push(Object.freeze({ index, embed: embedObject(embed) }));
     }
     return changes.sort((a, b) => a.index - b.index);
   }
@@ -950,7 +992,9 @@ export class TextState {
   }
 
   /** Runs in `other` whose attributes differ from here, and every run inserted since. */
-  private formatsTo(other: TextState, targets?: Iterable<Readonly<ElementId>>): TextFormatChange[] {
+  private formatsTo(
+    other: TextState, targets?: Iterable<Readonly<ElementId>>, align?: (index: number) => number | undefined,
+  ): TextFormatChange[] {
     if (this.marks.length === 0 && other.marks.length === 0) return [];
     const formats: TextFormatChange[] = [];
     const add = (index: number, attributes: TextAttributes) => {
@@ -968,6 +1012,15 @@ export class TextState {
       const inserted: number[] = [];
       for (const id of targets) if (other.idList.has(id) && !this.idList.has(id)) inserted.push(other.idList.indexOf(id));
       for (const index of inserted.sort((a, b) => a - b)) add(index, other.attributesAt(index));
+    } else if (align !== undefined) {
+      // What the reader sees at each position, which can be another element with the same text.
+      const before = this.visibleAttributes();
+      let index = 0;
+      for (const { attributes } of other.formatted()) {
+        const at = align(index);
+        if (at === undefined || !jsonEquals(before[at], attributes)) add(index, attributes);
+        index++;
+      }
     } else {
       const before = new Map<string, TextAttributes>();
       for (const { id, attributes } of this.formatted()) before.set(idKey(id), attributes);
@@ -1008,9 +1061,10 @@ export class TextState {
     // Read twice: once for content, once for formats.
     const targets = targetIds === undefined ? undefined : [...targetIds];
     const result = (): TextChangeEvent => {
-      const formats = this === other ? [] : this.formatsTo(other, targets);
-      const blocks = this === other ? [] : this.blocksTo(other, targets);
-      const embeds = this === other ? [] : this.embedsTo(other);
+      const align = changes.length === 0 ? (index: number) => index : alignment(changes);
+      const formats = this === other ? [] : this.formatsTo(other, targets, align);
+      const blocks = this === other ? [] : this.blocksTo(other, targets, align);
+      const embeds = this === other ? [] : this.embedsTo(other, align);
       return Object.freeze({ beforeLength: this.length, afterLength: other.length,
         changes: Object.freeze(changes.reverse()), ...(formats.length === 0 ? {} : { formats: Object.freeze(formats) }),
         ...(blocks.length === 0 ? {} : { blocks: Object.freeze(blocks) }),
