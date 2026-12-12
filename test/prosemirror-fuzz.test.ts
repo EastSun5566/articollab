@@ -6,7 +6,7 @@ import type { Node, Schema } from "prosemirror-model";
 import { EditorState, NodeSelection, Selection, TextSelection, type Command } from "prosemirror-state";
 
 import { selectionCursors, textToDoc, type TextMapping } from "@articollab/prosemirror";
-import { json, network, ruleMapping, taskSchema } from "./prosemirror-helpers.ts";
+import { followMovesSafely, json, network, ruleMapping, taskSchema } from "./prosemirror-helpers.ts";
 
 // Loaded after the helpers set up a DOM.
 const { getSchema } = await import("@tiptap/core");
@@ -142,13 +142,14 @@ after(() => { for (const each of networks) each.destroy(); });
 /**
  * Runs `steps` random edits by two writers with random delivery. After every step that is not inside
  * a composition, the editor that was updated in place must equal a full rebuild from its Text, and
- * the writers must converge at the end. Writers also drag blocks, and compose: candidates stay local
- * while the other writer's changes arrive, then they confirm or cancel.
+ * the writers must converge at the end. Writers also drag blocks, which the server follows with
+ * `followMoves()`, and compose: candidates stay local while the other writer's changes arrive, then
+ * they confirm or cancel.
  */
 function run(seed: number, steps: number, { schema, mapping, commands }: Variant) {
   let state = seed >>> 0;
   const pick = (n: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state % n; };
-  const made = network(schema);
+  const made = network(schema, followMovesSafely);
   networks.push(made);
   const writers = [0, 1].map(() => {
     const unsent: string[] = [];
@@ -250,7 +251,8 @@ function run(seed: number, steps: number, { schema, mapping, commands }: Variant
   rebuilt(a!);
 }
 
-// More seeds locally with PROSEMIRROR_FUZZ_SEEDS=300.
+// More seeds locally with PROSEMIRROR_FUZZ_SEEDS=300; seed 82 still fails there, while a composition
+// is open when the server rewrites the writer's batch (docs/concurrency.md).
 const count = Number(process.env.PROSEMIRROR_FUZZ_SEEDS ?? 0);
 const seeds = count > 0 ? Array.from({ length: count }, (_, index) => index + 1) : [1, 7, 42, 2026];
 

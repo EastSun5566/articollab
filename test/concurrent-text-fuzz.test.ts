@@ -13,8 +13,8 @@ import { Draft, resolveConcurrent } from "./fixtures/concurrent-policies.ts";
 
 type Shape = typeof Draft.definition;
 
-const visible = (doc: { readonly state: { readonly body: { toString(): string }; readonly proposals: { toObject(): unknown } } }) =>
-  JSON.stringify([doc.state.body.toString(), doc.state.proposals.toObject()]);
+const visible = (doc: { readonly state: { readonly body: { toDelta(): unknown }; readonly proposals: { toObject(): unknown } } }) =>
+  JSON.stringify([doc.state.body.toDelta(), doc.state.proposals.toObject()]);
 
 function run(seed: number, steps: number) {
   let state = seed >>> 0;
@@ -108,7 +108,7 @@ interface MoveMode {
 }
 
 /**
- * Three writers type in, delete from and move paragraphs at random, under `followMoves` chained with
+ * Three writers type in, delete from, mark and move paragraphs at random, under `followMoves` chained with
  * the other policies. Each paragraph starts with its own capital letter, and writers type the
  * lowercase of the letter before them, so typing follows the text it was typed after: a letter in
  * another paragraph is typing left behind by a move. Checked after every commit.
@@ -174,7 +174,7 @@ function runMoves(seed: number, steps: number, mode: MoveMode) {
       }
       return true;
     };
-    switch (pick(8)) {
+    switch (pick(9)) {
       case 0: case 1: case 2: {
         const before = text[index - 1] ?? "";
         if (/[A-E]/.test(label)) writer.history.ignore(() => { body.insert(index, (/[A-Ea-e]/.test(before) ? before : label).toLowerCase()); });
@@ -217,6 +217,16 @@ function runMoves(seed: number, steps: number, mode: MoveMode) {
         // it can join or split them (docs/concurrency.md), so it is not checked for that here.
         if ((mode.movers === "every" && mode.current) || !mover()) break;
         if (pick(3) === 0) writer.history.redo(); else writer.history.undo();
+        break;
+      }
+      case 7: {
+        // Marks over typing and moved paragraphs, sometimes to the text start or end.
+        const start = pick(text.length), length = 1 + pick(Math.min(12, text.length - start));
+        const bold = pick(2) === 0;
+        writer.history.ignore(() => {
+          if (bold) body.format(start, length, "bold", pick(3) === 0 ? null : true);
+          else body.format(start, length, "link", pick(3) === 0 ? null : "u");
+        });
         break;
       }
       default: writer.online = !writer.online; break;

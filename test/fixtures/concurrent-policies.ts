@@ -5,7 +5,8 @@ import { defineDocument, map, text, type Cursor, type DocumentOperation, type Se
 /** A replacement that lost to a concurrent one: the text, and where it was typed. */
 export type Proposal = { readonly at: Cursor; readonly text: string };
 
-export const Draft = defineDocument({ body: text(), proposals: map<Proposal>() });
+// Marks for the move fuzz: one key ends a mark at the text end when it reaches it, one does not.
+export const Draft = defineDocument({ body: text({ marks: { bold: { expand: "after" }, link: { expand: "none" } } }), proposals: map<Proposal>() });
 type Shape = typeof Draft.definition;
 type Operation = DocumentOperation<Shape>;
 
