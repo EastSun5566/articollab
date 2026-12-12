@@ -849,6 +849,7 @@ let runTransaction: <S extends SchemaShape, T>(document: ClientDocument<S>, call
 
 /** Internal access for the sync adapter. Initialized by ClientDocument. */
 export let readClientProgress: <S extends SchemaShape>(document: ClientDocument<S>) => ClientProgress<S>;
+export let pauseClientEdits: <S extends SchemaShape>(document: ClientDocument<S>) => () => void;
 
 /** Each client's schema, for `restoreSnapshot`. Internal. */
 export const clientSchemas = new WeakMap<object, DocumentSchema<SchemaShape>>();
@@ -895,6 +896,7 @@ export class ClientDocument<S extends SchemaShape> {
   private operations: Operation[] = [];
   private transactionSnapshot: Map<string, CollectionState> | undefined;
   private notificationDepth = 0;
+  private editsPaused = false;
   private drainingObservers = false;
   private observerCount = 0;
   private historyRecorder: ((step: LocalStep<S>) => void) | undefined;
@@ -920,6 +922,12 @@ export class ClientDocument<S extends SchemaShape> {
         lastLocalSeq: document.nextSeq - 1,
         nextPendingBatch: document.pendingBatches[0],
       };
+    };
+    pauseClientEdits = <Shape extends SchemaShape>(document: ClientDocument<Shape>): (() => void) => {
+      document.assertOutsideTransactionForCheckpoint();
+      if (document.editsPaused) throw new Error("Client edits are already paused");
+      document.editsPaused = true;
+      return () => { document.editsPaused = false; };
     };
   }
 
@@ -1093,6 +1101,7 @@ export class ClientDocument<S extends SchemaShape> {
 
   private assertCanMutate(): void {
     if (this.readOnly) throw new TypeError("The resolver's state is read-only");
+    if (this.editsPaused) throw new Error("Cannot edit while a sync restart is in progress");
     this.assertReplayable();
     if (!Number.isSafeInteger(this.nextSeq)) {
       throw new Error("Client sequence exhausted");

@@ -424,8 +424,9 @@ describe("connectSync with a store", () => {
     const db = idb(t);
     const server = createServer(Board, { maxHistory: 0 });
     const closeTransport = t.mock.fn(() => {});
+    const register = t.mock.fn(async () => ({ clientId: server.openClient(), snapshot: wire(server.snapshot()) }));
     const transport: SyncTransport = {
-      async register() { return { clientId: server.openClient(), snapshot: wire(server.snapshot()) }; },
+      register,
       async submit(batch) { server.receive(decodeClientBatch(Board, wire(batch))); },
       async reject(batch) { server.reject(decodeClientBatch(Board, wire(batch))); },
       async commitsSince(watermark) { return wire(server.commitsSince(watermark)); },
@@ -449,7 +450,30 @@ describe("connectSync with a store", () => {
     assert.equal(closeTransport.mock.callCount(), 0);
     await assert.rejects(db.open(), CheckpointLockedError, "the old client still holds the lock");
 
-    const next = await first.restartFromSnapshot();
+    const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const originalSave = store.save.bind(store);
+    const pendingSave = t.mock.method(store, "save", async (checkpoint: unknown) => {
+      entered.resolve();
+      await release.promise;
+      await originalSave(checkpoint);
+    });
+    t.after(() => { release.resolve(); });
+    const restarting = first.restartFromSnapshot();
+    const joined = first.restartFromSnapshot();
+    assert.equal(restarting, joined);
+    await entered.promise;
+    assert.throws(() => { first.doc.state.items.push("too late"); }, /restart is in progress/);
+    await assert.rejects(first.sync(), /restart is in progress/);
+    await assert.rejects(first.rejectPending(), /restart is in progress/);
+    assert.deepEqual(first.doc.checkpoint().pendingBatches, []);
+    assert.deepEqual(await store.load(), before);
+    // Retiring the old client must still deliver the replacement even if a listener throws.
+    first.on("status", (status) => { if (status === "closed") throw new Error("Old listener failed"); });
+    release.resolve();
+    const next = await restarting;
+    assert.equal(await joined, next);
+    assert.equal(register.mock.callCount(), 3, "initial registration, failed restart, successful restart");
+    assert.equal(pendingSave.mock.callCount(), 1);
     t.after(() => next.close());
     assert.equal(first.status, "closed");
     assert.notEqual(next.doc.checkpoint().clientId, first.doc.checkpoint().clientId);
@@ -457,5 +481,60 @@ describe("connectSync with a store", () => {
     const saved = decodeClientCheckpoint(Board, await store.load());
     assert.equal(saved.clientId, next.doc.checkpoint().clientId, "the new session replaced the old one");
     await assert.rejects(db.open(), CheckpointLockedError, "the new client still holds the lock");
+    first.close();
+    assert.equal(closeTransport.mock.callCount(), 0);
+    await next.sync();
+    next.close();
+    assert.equal(closeTransport.mock.callCount(), 1);
   });
+
+  for (const phase of ["register", "save"] as const) {
+    it(`cancels a restart closed during ${phase} and leaves resource cleanup to the old client`, async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const h = harness(), base = h.transport();
+      const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+      const closeStore = t.mock.fn(() => {});
+      const closeTransport = t.mock.fn(() => {});
+      let hold = false;
+      const saved: unknown[] = [];
+      const catchUp = t.mock.fn(async (): Promise<null> => null);
+      const subscribe = t.mock.fn(() => () => {});
+      const old = await connectSync(Board, { transport: {
+        ...base, commitsSince: catchUp, subscribe, close: closeTransport,
+        async register() {
+          if (hold && phase === "register") { entered.resolve(); await release.promise; }
+          return base.register();
+        },
+      }, store: {
+        async load() { return undefined; },
+        async save(checkpoint) {
+          if (hold && phase === "save") { entered.resolve(); await release.promise; }
+          saved.push(wire(checkpoint));
+        },
+        async clear() {},
+        close: closeStore,
+      } });
+      t.after(() => { old.close(); release.resolve(); });
+      assert.equal(await old.sync(), false);
+      assert.equal(old.status, "gap");
+      hold = true;
+      const restart = old.restartFromSnapshot();
+      const rejected = assert.rejects(restart, /client is closed/);
+      await entered.promise;
+      old.close();
+      assert.equal(old.status, "closed");
+      assert.equal(closeStore.mock.callCount(), 1);
+      assert.equal(closeTransport.mock.callCount(), 1);
+      release.resolve();
+      await rejected;
+      old.close();
+      t.mock.timers.tick(60_000);
+      await tick();
+      assert.equal(closeStore.mock.callCount(), 1);
+      assert.equal(closeTransport.mock.callCount(), 1);
+      assert.equal(saved.length, phase === "save" ? 2 : 1);
+      assert.equal(catchUp.mock.callCount(), 1);
+      assert.equal(subscribe.mock.callCount(), 0);
+    });
+  }
 });

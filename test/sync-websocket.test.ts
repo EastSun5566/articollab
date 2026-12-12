@@ -394,23 +394,31 @@ describe("SyncHandler.accept", () => {
     assert.equal(lagging.closed?.code, 1013, "a full send queue closes the socket");
   });
 
-  it("clears a state whose socket closed while authorize was still deciding", async () => {
+  it("does not broadcast a presence request authorized after its socket disconnects", async (t) => {
     const server = createServer(Board);
-    let decide = (): void => {};
-    const decided = new Promise<void>((resolve) => { decide = resolve; });
-    const handle = createSyncHandler(Board, server, { presence: { ttl: 60_000 },
-      authorize: async (_request, { action }) => { if (action === "presence") await decided; return true; } });
+    const entered = Promise.withResolvers<void>(), allow = Promise.withResolvers<boolean>();
+    const handle = createSyncHandler(Board, server, {
+      presence: { schema: named },
+      authorize(_request, { action }) {
+        if (action !== "presence") return true;
+        entered.resolve();
+        return allow.promise;
+      },
+    });
+    t.after(() => { allow.resolve(true); return handle.close(); });
     const watcher = direct(handle);
-    await watcher.ask({ type: "subscribe", since: 0 });
-    const clientId = server.openClient();
-    const late = direct(handle);
-    late.connection.message(JSON.stringify({ id: 0, type: "presence", clientId, state: { name: "late" } }));
-    late.connection.close();
-    decide();
-    const updates = () => watcher.sent.filter((entry) => entry.type === "presence").map((entry) => entry.state);
-    await until(() => updates().length === 2, "the late state and its removal");
-    assert.deepEqual(updates(), [{ name: "late" }, null]);
-    watcher.connection.close();
+    assert.equal((await watcher.ask({ type: "subscribe", since: 0 })).status, 200);
+    const sender = direct(handle);
+    const clientId = clientIdOf(await sender.ask({ type: "register" }));
+    sender.connection.message(JSON.stringify({ id: 1, type: "presence", clientId, state: { name: "Late" } }));
+    await entered.promise;
+    sender.connection.close();
+    allow.resolve(true);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(watcher.sent, [{ id: 0, status: 200 }]);
+    const later = direct(handle);
+    assert.equal((await later.ask({ type: "subscribe", since: 0 })).status, 200);
+    assert.deepEqual(later.sent, [{ id: 0, status: 200 }]);
   });
 
   it("drops a socket writer's state when server.closeClient() closes its session", async () => {

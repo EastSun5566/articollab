@@ -80,6 +80,106 @@ function pushStates(client: SyncClient<Shape>) {
 }
 
 describe("connectSync push", () => {
+  for (const firstFailure of ["subscription", "push listener", "status listener", "store"] as const) {
+    it(`finishes reentrant close when the ${firstFailure} throws first`, async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+      const base = hub().transport({ push: false });
+      const subscriptionFailure = new Error("Subscription close failed");
+      const listenerFailure = new Error("Listener failed");
+      const storeFailure = new Error("Store close failed");
+      const closeSubscription = t.mock.fn(() => {
+        if (firstFailure === "subscription") throw subscriptionFailure;
+      });
+      const closeStore = t.mock.fn(() => { throw storeFailure; });
+      const closeTransport = t.mock.fn(() => { throw new Error("Transport close failed"); });
+      const publish = Promise.withResolvers<void>();
+      const publishPresence = t.mock.fn(() => publish.promise);
+      let subscription: SyncSubscription | undefined;
+      const client = await connectSync(Board, {
+        store: {
+          async load() { return undefined; },
+          async save() {},
+          async clear() {},
+          close: closeStore,
+        },
+        presence: { republishInterval: 1 },
+        transport: {
+          ...base, close: closeTransport, publishPresence,
+          subscribe(_watermark, handlers) {
+            subscription = handlers;
+            handlers.onOpen();
+            return closeSubscription;
+          },
+        },
+      });
+      t.after(() => { publish.resolve(); client.close(); });
+      await client.sync();
+      subscription!.onPresence!({ clientId: "peer", state: { selected: 1 } });
+      client.presence.set({ selected: 0 });
+      const notifications: string[] = [];
+      client.presence.on("change", () => { notifications.push("presence"); });
+      client.on("push", (state) => {
+        notifications.push(state);
+        if (firstFailure === "push listener") throw listenerFailure;
+      });
+      client.on("status", (status) => {
+        notifications.push(status);
+        client.close();
+        if (firstFailure !== "store") throw listenerFailure;
+      });
+      const expected = firstFailure === "subscription" ? subscriptionFailure :
+        firstFailure === "store" ? storeFailure : listenerFailure;
+      assert.throws(() => client.close(), (cause) => cause === expected);
+      assert.doesNotThrow(() => client.close());
+      assert.equal(client.status, "closed");
+      assert.equal(client.push, "off");
+      assert.equal(client.presence.state, null);
+      assert.equal(client.presence.peers.size, 0);
+      assert.deepEqual(notifications, ["presence", "off", "closed"]);
+      assert.equal(closeSubscription.mock.callCount(), 1);
+      assert.equal(closeStore.mock.callCount(), 1);
+      assert.equal(closeTransport.mock.callCount(), 1);
+      const gets = base.gets.slice();
+      subscription!.onOpen();
+      subscription!.onActivity();
+      subscription!.onCommits([]);
+      subscription!.onPresence!({ clientId: "late", state: 1 });
+      subscription!.onEnd();
+      publish.resolve();
+      t.mock.timers.tick(60_000);
+      await settle();
+      assert.deepEqual(base.gets, gets);
+      assert.equal(publishPresence.mock.callCount(), 1, "queued presence does not use the closed transport");
+      assert.equal(client.presence.peers.size, 0);
+    });
+  }
+
+  it("keeps the first failure when a subscription cleanup throws", async (t) => {
+    const base = hub().transport({ push: false });
+    const cause = new SyncRequestError(403);
+    const closeTransport = t.mock.fn(() => {});
+    let subscription: SyncSubscription | undefined;
+    const client = await connectSync(Board, { transport: {
+      ...base, close: closeTransport,
+      subscribe(_watermark, handlers) {
+        subscription = handlers;
+        handlers.onOpen();
+        return () => { throw new Error("Subscription close failed"); };
+      },
+    } });
+    t.after(() => client.close());
+    assert.equal(await client.sync(), true);
+    subscription!.onEnd(cause);
+    assert.equal(client.status, "failed");
+    assert.equal(client.error, cause);
+    assert.equal(client.push, "off");
+    await assert.rejects(client.sync(), (error) => error === cause);
+    client.close();
+    assert.equal(closeTransport.mock.callCount(), 1);
+    assert.equal(client.status, "failed");
+    assert.equal(client.error, cause);
+  });
+
   it("opens a channel after the first pass and applies pushed commits without polling or catch-up requests", async (t: TestContext) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const h = hub();
