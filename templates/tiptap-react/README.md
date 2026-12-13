@@ -35,7 +35,7 @@ npm start
 | [`src/App.tsx`](src/App.tsx) | The Tiptap editor bound to the note with `ArticollabText`, the save status, and the other writers' carets. |
 | [`src/presence.ts`](src/presence.ts) | What each writer shares while connected (its selection), checked on both sides. |
 | [`server/server.ts`](server/server.ts) | One Node.js server: Articollab's sync host under `/sync/`, and the app itself, through Vite in development or from `dist/`. |
-| [`server/policy.ts`](server/policy.ts) | The server keeps `http:` and `https:` links and drops links with other schemes. Text typed into text that another writer deleted at the same time goes with it, whichever edit arrives first ([Delete what was typed into deleted text](https://eastsun5566.github.io/articollab/#/concurrency?id=delete-what-was-typed-into-deleted-text)). |
+| [`server/policy.ts`](server/policy.ts) | The server keeps `http:` and `https:` links and drops links with other schemes. Text typed in a paragraph that another writer drags elsewhere at the same time follows it ([Keep typing in a moved paragraph](https://eastsun5566.github.io/articollab/#/concurrency?id=keep-typing-in-a-moved-paragraph)). Text typed into text that another writer deleted at the same time goes with it, whichever edit arrives first ([Delete what was typed into deleted text](https://eastsun5566.github.io/articollab/#/concurrency?id=delete-what-was-typed-into-deleted-text)). |
 | [`server/sessions.ts`](server/sessions.ts) | Gives each browser an anonymous session in a signed cookie, and records which session opened each writer. Replace it with your own sign-in. |
 
 `npm test` starts the server and checks that two writers converge, that the server keeps an HTTPS link and drops a disallowed link, that a note survives a restart, and that a browser cannot use another browser's writer. It also checks the policy against two writers' concurrent edits, in both arrival orders. `npm run check` type-checks everything.
@@ -49,6 +49,10 @@ On first startup, the starter publishes the completed signing key at `data/.sess
 When serving the app over HTTPS, set `SESSION_COOKIE_SECURE=true` on the Node server, including when a reverse proxy handles HTTPS. The starter sets the `Secure` cookie attribute and keeps existing session IDs when browsers reload. Leave the variable unset for local HTTP.
 
 To use real accounts, replace `sessionOf` and `issue` in `server/sessions.ts` with your sign-in, keep the checks in `server/server.ts`, and decide in `authorizeDocument` who may open which note.
+
+## Updating from an earlier version
+
+From Articollab 0.17, the editor writes a paragraph you drag elsewhere as a move. A server running Articollab 0.16 refuses that edit, so update the server together with the page. Notes saved in `data/` by 0.16 still load, and tabs still running the earlier page keep working until they reload.
 
 ## Next steps
 

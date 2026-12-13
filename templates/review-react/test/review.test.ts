@@ -151,6 +151,27 @@ test("a replacement is proposed, approved by someone else after other edits, and
   assert.deepEqual([proposal(c.doc, key)?.status, proposal(c.doc, word)?.status, text(c.doc)], ["applied", "applied", "Note: The call is on Monday."]);
 });
 
+test("a replacement in a paragraph someone moved since is a conflict, and is proposed again where it is now", async (t) => {
+  const { url } = await app(t);
+  const [alice, bob] = [await session(url), await session(url)];
+  const a = await writer(t, url, alice), b = await writer(t, url, bob);
+  a.doc.state.body.insert(0, "The meeting is on Friday.\nAgenda");
+  const key = proposeText(a.doc, "Friday", "Monday");
+  await until(() => proposal(b.doc, key)?.status === "pending", "Bob to see the proposal");
+  // Bob drags the first paragraph below the agenda: its text is a copy, and the range points to where it was.
+  b.doc.state.body.moveBlocks(0, 1, 2);
+  await b.sync();
+  const conflict = await approveAs(url, bob, key);
+  assert.deepEqual([conflict.ok, conflict.proposal?.status === "conflict" && conflict.proposal.reason], [false, "The selected text was deleted."]);
+  assert.equal(text(b.doc), "Agenda\nThe meeting is on Friday.", "nothing was replaced");
+
+  await until(() => proposal(a.doc, key)?.status === "conflict" && text(a.doc) === "Agenda\nThe meeting is on Friday.", "Alice to see the move and the conflict");
+  proposeText(a.doc, "Friday", "Monday", key);
+  await a.sync();
+  assert.equal(statusOf(await approveAs(url, bob, key)), "applied");
+  await until(() => text(a.doc) === "Agenda\nThe meeting is on Monday.", "the revision to apply");
+});
+
 test("a card move is approved, refused while Doing is full, and revised", async (t) => {
   const { url } = await app(t);
   const [alice, bob] = [await session(url), await session(url)];

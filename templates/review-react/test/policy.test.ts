@@ -60,6 +60,27 @@ test("text typed into a sentence another writer deletes goes with it, whichever 
   }
 });
 
+test("text typed in a paragraph another writer drags elsewhere follows it, and its links are still checked", () => {
+  for (const first of ["a", "b"] as const) {
+    const { writer, deliver, read } = board();
+    const seed = writer();
+    seed.state.body.insert(0, "Moved\nSecond\nThird");
+    deliver(seed);
+    const a = writer(), b = writer();
+    // Drags the first paragraph below the last, as the editor writes a drop.
+    a.state.body.moveBlocks(0, 1, 3);
+    b.state.body.insert(5, " safe unsafe");
+    b.state.body.format(6, 4, "link", "https://example.com");
+    b.state.body.format(11, 6, "link", "javascript:alert(1)");
+    deliver(...(first === "a" ? [a, b] : [b, a]));
+    for (const doc of [read(), a, b]) {
+      assert.deepEqual(doc.state.body.toDelta(), [
+        { insert: "Second\nThird\nMoved " }, { insert: "safe", attributes: { link: "https://example.com" } }, { insert: " unsafe" },
+      ], `${first} first`);
+    }
+  }
+});
+
 test("a card renamed and moved at the same time keeps both changes, whichever arrives first", () => {
   for (const first of ["a", "b"] as const) {
     const { writer, deliver, read } = board();
