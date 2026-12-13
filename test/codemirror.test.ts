@@ -864,6 +864,20 @@ describe("CodeMirror line moves", () => {
     ]);
   });
 
+  it("writes no move for lines with the same text that the editor rewrote in place", async (t) => {
+    const { writer } = moveNetwork();
+    const a = writer();
+    a.doc.state.body.insert(0, "x\nx\nx");
+    a.doc.state.body.format(0, 1, "bold", true);
+    const e = editor(t, a.doc);
+    const sent = a.outbox.length;
+    e.edit({ changes: { from: 0, to: 3, insert: "x\nx" } });
+    assert.equal(a.outbox.length, sent, "nothing to write");
+    await settle();
+    e.check();
+    assert.deepEqual(a.doc.state.body.toDelta(), [{ insert: "x", attributes: { bold: true } }, { insert: "\nx\nx" }]);
+  });
+
   it("keeps the formatting of text the editor replaced with the same text", async (t) => {
     const { writer } = moveNetwork();
     const a = writer();
