@@ -216,12 +216,29 @@ export class MapState<T extends JsonValue> {
   }
 }
 
+export function mapUpdateFieldConflict(
+  fields: MapUpdateOperation["fields"], remove: MapUpdateOperation["remove"],
+  expect: MapUpdateOperation["expect"], expectMissing: MapUpdateOperation["expectMissing"],
+): { readonly field: "remove" | "expectMissing"; readonly message: string } | undefined {
+  const removed = remove?.find((field) => Object.hasOwn(fields, field));
+  if (removed !== undefined) return { field: "remove", message: `field is both set and removed: ${removed}` };
+  const missing = expect === undefined ? undefined : expectMissing?.find((field) => Object.hasOwn(expect, field));
+  if (missing !== undefined) return { field: "expectMissing", message: `field is both expected and missing: ${missing}` };
+  return undefined;
+}
+
+function assertMapUpdateFields({ fields, remove, expect, expectMissing }: MapUpdateOperation): void {
+  const conflict = mapUpdateFieldConflict(fields, remove, expect, expectMissing);
+  if (conflict !== undefined) throw new TypeError(conflict.message);
+}
+
 /**
  * The value an update leaves, as the server computes it, or undefined if the update does not apply
  * to `current`: absent, not an object, or not as expected. Fields keep their order and new fields
- * follow. For a resolver that checks the value an update would leave.
+ * follow. Contradictory fields throw TypeError. For a resolver that checks the value an update would leave.
  */
 export function applyMapUpdate(current: JsonValue | undefined, operation: MapUpdateOperation): JsonValue | undefined {
+  assertMapUpdateFields(operation);
   if (!isJsonObject(current)) return undefined;
   for (const field of Object.keys(operation.expect ?? {})) {
     if (!Object.hasOwn(current, field) || !jsonEquals(current[field], operation.expect![field])) return undefined;
@@ -266,12 +283,14 @@ export function freezeMapOperation<Path extends string, T extends JsonValue>(
   }
   if (operation.type === "map/delete") return Object.freeze({ type: operation.type, path: operation.path, key: operation.key });
   const fields = (record: Readonly<Record<string, JsonValue>>) => Object.freeze(Object.fromEntries(Object.entries(record)));
-  return Object.freeze({
+  const owned = Object.freeze({
     type: operation.type, path: operation.path, key: operation.key, fields: fields(operation.fields),
     ...(operation.remove === undefined ? {} : { remove: Object.freeze([...operation.remove]) }),
     ...(operation.expect === undefined ? {} : { expect: fields(operation.expect) }),
     ...(operation.expectMissing === undefined ? {} : { expectMissing: Object.freeze([...operation.expectMissing]) }),
   });
+  assertMapUpdateFields(owned);
+  return owned;
 }
 
 /** Splits `undefined` fields out as removals, and checks that every other field is JSON. */

@@ -18,7 +18,7 @@ import type {
   JsonValue,
   SchemaShape,
 } from "./schema.ts";
-import { MapState, updateChecksOrChanges, type MapOperation, type MapSnapshotData } from "./map.ts";
+import { MapState, mapUpdateFieldConflict, updateChecksOrChanges, type MapOperation, type MapSnapshotData } from "./map.ts";
 import { CounterMapState, type CounterMapSnapshotData } from "./counter.ts";
 import {
   TextState,
@@ -524,12 +524,8 @@ function decodeOperation<S extends SchemaShape>(
       const expect = record.expect === undefined ? undefined : decodeFieldValues(record.expect, [...path, "expect"], "Expected fields");
       const expectMissing = record.expectMissing === undefined
         ? undefined : decodeFieldNames(record.expectMissing, [...path, "expectMissing"], "Missing fields");
-      for (const field of remove ?? []) {
-        if (Object.hasOwn(fields, field)) fail([...path, "remove"], `field is both set and removed: ${field}`);
-      }
-      for (const field of expectMissing ?? []) {
-        if (Object.hasOwn(expect ?? {}, field)) fail([...path, "expectMissing"], `field is both expected and missing: ${field}`);
-      }
+      const conflict = mapUpdateFieldConflict(fields, remove, expect, expectMissing);
+      if (conflict !== undefined) fail([...path, conflict.field], conflict.message);
       const operation = Object.freeze({
         type,
         path: descriptor.path,
