@@ -839,6 +839,22 @@ describe("ProseMirror sync of input method compositions", () => {
     assert.equal(json(b.state), json(a.state));
   });
 
+  it("writes a composition in an empty last paragraph there, after a paragraph added after it meanwhile", () => {
+    const { writer, sync } = open();
+    const a = writer(), b = writer();
+    a.doc.state.body.insert(0, "Aaa\n");
+    sync();
+    a.select(end(a.state));
+    a.compose(["ㄏ", "好"]);
+    b.doc.state.body.insert(4, "\nZzz");
+    sync();
+    a.finish();
+    assert.equal(a.doc.state.body.toString(), "Aaa\n好\nZzz");
+    showsText(a);
+    sync();
+    assert.equal(json(b.state), json(a.state));
+  });
+
   it("writes a composition where it was typed, before text equal to it", () => {
     const { writer, sync } = open();
     const a = writer(), b = writer();
