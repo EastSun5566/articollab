@@ -742,7 +742,13 @@ export class TextBinding {
       if (start !== undefined && end === start + 1) removed.push(start);
     }
     for (const element of removed.toSorted((a, b) => b - a)) this.text.delete(element, 1);
-    const at = this.text.cursorIndex(gap(index).left);
+    // The text goes where what it replaces was, or before the line's text it is typed at the start
+    // of: the element before it may stand elsewhere now, when the server placed text differently
+    // than this writer did. Otherwise it goes after the element before it.
+    const points = codePoints(before), next = points[change.index];
+    const lineStart = change.index === 0 || points[change.index - 1] === "\n";
+    const side = insert.length > 0 && (count > 0 || (lineStart && next !== undefined && next !== "\n")) ? "right" : "left";
+    const at = this.text.cursorIndex(gap(index)[side]);
     if (at === undefined) throw new Error("Composition position is not known");
     if (insert.length === 0) return at;
     this.text.insert(at, insert.join(""));
