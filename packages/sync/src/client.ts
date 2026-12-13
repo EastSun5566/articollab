@@ -97,7 +97,7 @@ export interface ConnectSyncOptions<S extends SchemaShape> {
   readonly retry?: SyncRetryOptions;
   /** Receive commits over the transport's push channel when it has one. Default true. */
   readonly push?: boolean;
-  /** Milliseconds without any push traffic, heartbeats included, before reconnecting. Default 45000; 0 disables. */
+  /** Milliseconds to open a push channel or wait for traffic once open. Default 45000; 0 disables both. */
   readonly pushTimeout?: number;
   /** Shares ephemeral per-writer state over the push channel; requires a transport with `publishPresence`. */
   readonly presence?: SyncPresenceOptions;
@@ -479,15 +479,15 @@ async function start<S extends SchemaShape>(
         armWatchdog();
         if (status === "idle" || status === "blocked") clearTimer(); // Push replaces polling.
       },
-      onActivity() { if (current()) armWatchdog(); },
+      onActivity() { if (current() && push === "open") armWatchdog(); },
       onPresence(update) {
         if (!current()) return;
-        armWatchdog();
+        if (push === "open") armWatchdog();
         presence?.received(update);
       },
       onCommits(input) {
         if (!current()) return;
-        armWatchdog();
+        if (push === "open") armWatchdog();
         void exclusive(() => applyPushed(input)).catch(() => {});
       },
       onGap() {
@@ -498,7 +498,9 @@ async function start<S extends SchemaShape>(
       onEnd(cause) { if (current()) lostPush(cause); },
     });
     // A transport may report synchronously; keep the channel only while it is current.
-    if (current()) closePush = close; else close();
+    if (!current()) { close(); return; }
+    closePush = close;
+    if (push === "connecting") armWatchdog();
   }
   /** Polls only while no push channel is open. */
   function afterPass(): void {
@@ -614,7 +616,7 @@ async function start<S extends SchemaShape>(
         if (status === "closed" || cause instanceof ClosedSignal) return false;
         if (status === "failed" || !isRetryable(cause)) fail(cause);
         // A transport error leaves the outcome unknown; the caller may retry rejectPending().
-        setStatus("idle");
+        setStatus(document.replayConflict === null ? "idle" : "blocked");
         afterPass();
         throw cause;
       }

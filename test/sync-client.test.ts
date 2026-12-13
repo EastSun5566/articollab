@@ -411,7 +411,7 @@ describe("connectSync", () => {
     assert.equal(h.server.snapshot().serverSeq, cancellations);
   });
 
-  for (const push of [false, true]) it(`keeps receiving ${push ? "push" : "polled"} commits after cancellation leaves a conflict`, async (t) => {
+  for (const push of [false, true]) it(`keeps receiving ${push ? "push" : "polled"} commits while cancellation leaves a conflict`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const h = harness(), transport = h.transport();
     const subscribe = t.mock.fn((watermark: number, handlers: SyncSubscription) => {
@@ -430,6 +430,16 @@ describe("connectSync", () => {
     assert.equal(a.doc.replayConflict?.batch.seq, 2);
     assert.equal(a.doc.checkpoint().snapshot.serverSeq, 1);
 
+    const checkpoint = a.doc.checkpoint();
+    const failure = new Error("Cancellation request lost");
+    h.fault((call) => call === "reject" ? failure : undefined);
+    const seen = statuses(a);
+    await assert.rejects(a.rejectPending(), (cause) => cause === failure);
+    assert.deepEqual(seen, ["syncing", "blocked"]);
+    assert.deepEqual(a.doc.checkpoint(), checkpoint);
+    assert.equal(h.server.snapshot().serverSeq, 1);
+    h.fault(() => undefined);
+
     const peer = h.server.openClient();
     const { commit } = h.server.receive({ clientId: peer, seq: 1, operations: [{ type: "value/set", path: "count", value: 42 }] });
     if (push) {
@@ -447,6 +457,53 @@ describe("connectSync", () => {
     assert.equal(a.status, "blocked");
     assert.deepEqual(a.doc.checkpoint().pendingBatches.map((batch) => batch.seq), [2]);
     assert.deepEqual(transport.calls.filter((call) => call.startsWith("submit:")), []);
+  });
+
+  it("catches up a lost cancellation reply before retrying and uses the resulting replay status", async (t) => {
+    const h = harness(), transport = h.transport();
+    let loseReply = false;
+    const lostReply = new Error("Cancellation response lost");
+    const a = await connectSync(Board, { pollInterval: 0, transport: {
+      ...transport,
+      async reject(batch) {
+        await transport.reject(batch);
+        if (loseReply) throw lostReply;
+      },
+    } });
+    t.after(() => a.close());
+    a.doc.state.items.push("cancel this");
+    const cancelled = a.rejectPending();
+    a.doc.state.items.push("depends on the cancelled insertion");
+    a.doc.state.count.value = 7;
+    assert.equal(await cancelled, true);
+    assert.equal(a.status, "blocked");
+    assert.equal(a.doc.replayConflict?.batch.seq, 2);
+    assert.equal(await a.sync(), false, "settle the sync requested by the later local edits");
+    const checkpoint = a.doc.checkpoint();
+
+    loseReply = true;
+    await assert.rejects(a.rejectPending(), (cause) => cause === lostReply);
+    assert.equal(a.status, "blocked");
+    assert.deepEqual(a.doc.checkpoint(), checkpoint);
+    assert.equal(h.server.snapshot().serverSeq, 2);
+
+    loseReply = false;
+    const lostRequest = new Error("Next cancellation request lost");
+    h.fault((call) => call === "reject" ? lostRequest : undefined);
+    await assert.rejects(a.rejectPending(), (cause) => cause === lostRequest);
+    assert.equal(a.status, "idle");
+    assert.equal(a.doc.replayConflict, null);
+    assert.equal(a.doc.checkpoint().snapshot.serverSeq, 2);
+    assert.deepEqual(a.doc.checkpoint().pendingBatches.map(({ seq }) => seq), [3]);
+    assert.deepEqual(transport.calls.filter((call) => call.startsWith("reject:")),
+      [1, 2, 3].map((seq) => `reject:${checkpoint.clientId}:${seq}`));
+    assert.deepEqual(transport.calls.filter((call) => call.startsWith("submit:")), []);
+
+    h.fault(() => undefined);
+    assert.equal(await a.rejectPending(), true);
+    assert.equal(a.doc.checkpoint().snapshot.serverSeq, 3);
+    assert.deepEqual(a.doc.checkpoint().pendingBatches, []);
+    assert.equal(a.doc.state.count.value, 0);
   });
 
   it("does not start saving or transport work when a status listener stops the pass", async (t) => {

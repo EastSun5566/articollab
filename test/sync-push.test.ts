@@ -270,7 +270,100 @@ describe("connectSync push", () => {
     a.close();
   });
 
-  for (const synchronous of [false, true]) it(`fails on ${synchronous ? "synchronous" : "asynchronous"} non-retryable push errors without reviving timers`, async (t) => {
+  it("times out a stalled handshake and reconnects from the caught-up watermark", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.mock.method(Math, "random", () => 1);
+    const h = hub(), base = h.transport({ push: false });
+    const peer = h.server.openClient();
+    const write = (seq: number) => h.server.receive({
+      clientId: peer, seq, operations: [{ type: "value/set", path: "count", value: seq }],
+    });
+    write(1);
+    const subscribe = t.mock.fn((_watermark: number, _handlers: SyncSubscription) => t.mock.fn(() => {}));
+    const a = await connectSync(Board, {
+      pollInterval: 0, pushTimeout: 100, retry: { initialDelay: 20, maxDelay: 80 },
+      transport: { ...base, subscribe },
+    });
+    t.after(() => a.close());
+    await a.sync();
+    assert.equal(a.push, "connecting");
+    const first = subscribe.mock.calls[0]!;
+    assert.equal(first.arguments[0], 1);
+    const missed = write(2).commit;
+
+    t.mock.timers.tick(99);
+    first.arguments[1].onActivity();
+    await settle();
+    assert.equal(a.push, "connecting");
+    assert.equal(first.result!.mock.callCount(), 0);
+    assert.deepEqual(base.gets, [1]);
+
+    t.mock.timers.tick(1);
+    await settle();
+    assert.equal(a.push, "off");
+    assert.equal(first.result!.mock.callCount(), 1);
+    assert.deepEqual(base.gets, [1, 1]);
+    assert.equal(a.doc.state.count.value, 2);
+
+    t.mock.timers.tick(19);
+    await settle();
+    assert.equal(subscribe.mock.callCount(), 1);
+    t.mock.timers.tick(1);
+    const second = subscribe.mock.calls[1]!;
+    assert.equal(second.arguments[0], 2);
+    first.arguments[1].onOpen();
+    first.arguments[1].onActivity();
+    first.arguments[1].onCommits(wire([missed]));
+    first.arguments[1].onEnd(new SyncRequestError(403));
+    await settle();
+    assert.equal(a.push, "connecting");
+    assert.equal(a.status, "idle");
+    assert.deepEqual(base.gets, [1, 1]);
+
+    t.mock.timers.tick(60);
+    second.arguments[1].onOpen();
+    t.mock.timers.tick(99);
+    assert.equal(a.push, "open", "the idle timeout starts when the channel opens");
+    assert.equal(second.result!.mock.callCount(), 0);
+    t.mock.timers.tick(1);
+    assert.equal(a.push, "off");
+    assert.equal(second.result!.mock.callCount(), 1);
+    assert.equal(first.result!.mock.callCount(), 1);
+  });
+
+  for (const pushTimeout of [0, 100]) it(`cleans up a pending handshake with pushTimeout ${pushTimeout}`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const base = hub().transport({ push: false });
+    const close = t.mock.fn(() => {});
+    const subscribe = t.mock.fn((_watermark: number, _handlers: SyncSubscription) => close);
+    const a = await connectSync(Board, { pollInterval: 0, pushTimeout, transport: { ...base, subscribe } });
+    t.after(() => a.close());
+    await a.sync();
+    const [, handlers] = subscribe.mock.calls[0]!.arguments;
+    assert.equal(a.push, "connecting");
+    if (pushTimeout === 0) {
+      t.mock.timers.tick(60_000);
+      await settle();
+      assert.equal(a.push, "connecting");
+      handlers.onOpen();
+      t.mock.timers.tick(60_000);
+      await settle();
+      assert.equal(a.push, "open");
+    }
+    const gets = base.gets.slice();
+    a.close();
+    handlers.onOpen();
+    handlers.onEnd();
+    t.mock.timers.tick(60_000);
+    await settle();
+    assert.equal(a.status, "closed");
+    assert.equal(a.push, "off");
+    assert.equal(subscribe.mock.callCount(), 1);
+    assert.equal(close.mock.callCount(), 1);
+    assert.deepEqual(base.gets, gets);
+  });
+
+  for (const timing of ["during subscribe before opening", "during subscribe after opening", "after subscribe"] as const) it(`fails on non-retryable push errors ${timing} without reviving timers`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const h = hub(), base = h.transport({ push: false });
     const failure = Object.assign(new Error("push forbidden"), { retryable: false });
@@ -278,8 +371,11 @@ describe("connectSync push", () => {
     const a = await connectSync(Board, { pollInterval: 1000, pushTimeout: 100,
       transport: { ...base, subscribe(_watermark, handlers) {
         opened++; subscription = handlers;
-        const report = () => { handlers.onOpen(); handlers.onEnd(failure); };
-        if (synchronous) report(); else queueMicrotask(report);
+        const report = () => {
+          if (timing !== "during subscribe before opening") handlers.onOpen();
+          handlers.onEnd(failure);
+        };
+        if (timing === "after subscribe") queueMicrotask(report); else report();
         return () => { closed++; };
       } },
     });
