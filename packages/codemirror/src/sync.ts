@@ -272,14 +272,20 @@ const MOVE_REACH = 8;
 
 /**
  * The lines a transaction only reordered, as one move, or undefined. The lines its changes touch,
- * with repeated ones around them, must be a rotation of the old ones. Of the two parts that swapped
+ * with repeated ones around them, must be a rotation of the old ones, which lines whose text repeats
+ * can be with the text unchanged. Of the two parts that swapped
  * places, the moved one holds the selection; without a selection in them, it is the shorter one.
  */
 function lineMove(tr: Transaction): LineMove | undefined {
   const before = tr.startState.doc, after = tr.newDoc;
   if (before.length !== after.length || before.lines < 2) return undefined;
   let fromA = Infinity, toA = -1, toB = -1;
-  tr.changes.iterChangedRanges((from, to, _fromB, end) => { fromA = Math.min(fromA, from); toA = to; toB = end; });
+  // Whether each change replaced text in place, with as much text as it took: a rewrite, not a move.
+  let inPlace = true;
+  tr.changes.iterChangedRanges((from, to, fromB, end) => {
+    fromA = Math.min(fromA, from); toA = to; toB = end;
+    if (from !== fromB || to - from !== end - fromB) inPlace = false;
+  });
   if (toA < 0) return undefined;
   const changed = before.lineAt(fromA).number;
   const lastA = before.lineAt(toA).number, lastB = after.lineAt(toB).number;
@@ -291,6 +297,14 @@ function lineMove(tr: Transaction): LineMove | undefined {
   let start = 0, end = old.length;
   while (start < end && old[start] === now[start]) start++;
   while (end > start && old[end - 1] === now[end - 1]) end--;
+  // Lines whose text repeats change places and leave the text as it was: the changed lines are the
+  // ones to look in, without the line an insertion only starts. Text rewritten in place moved only
+  // when the editor says so, as its move-line commands do.
+  if (end === start) {
+    if (inPlace && !tr.isUserEvent("move")) return undefined;
+    start = changed - first;
+    end = (toA === before.line(lastA).from ? lastA - 1 : lastA) - first + 1;
+  }
   // One changed line is no reordering.
   if (end - start < 2) return undefined;
   const base = first - 1;

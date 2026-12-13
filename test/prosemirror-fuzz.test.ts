@@ -251,10 +251,10 @@ function run(seed: number, steps: number, { schema, mapping, commands }: Variant
   rebuilt(a!);
 }
 
-// More seeds locally with PROSEMIRROR_FUZZ_SEEDS=300; seed 82 still fails there, while a composition
-// is open when the server rewrites the writer's batch (docs/concurrency.md).
+// More seeds locally with PROSEMIRROR_FUZZ_SEEDS=300. Seed 82 confirms a composition after the server
+// rewrote the writer's own move, which placed its later edits apart from the composed text.
 const count = Number(process.env.PROSEMIRROR_FUZZ_SEEDS ?? 0);
-const seeds = count > 0 ? Array.from({ length: count }, (_, index) => index + 1) : [1, 7, 42, 2026];
+const seeds = count > 0 ? Array.from({ length: count }, (_, index) => index + 1) : [1, 7, 42, 82, 2026];
 
 for (const [name, editor] of Object.entries(variants)) {
   describe(`${name} sync under random edits`, () => {

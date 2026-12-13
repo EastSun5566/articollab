@@ -693,10 +693,11 @@ function startsCopy(state: TextState, start: ElementId, isCopy: (id: ElementId) 
 /**
  * This batch's operations at `path`, on where concurrent moves sent what they name. A mark that
  * has no place left, its ends out of order wherever it goes, goes in `unplaced` for the caller to drop.
+ * `stayed` holds the copies of text the server typed again where its writer saw it, by what they copy.
  */
 function followConcurrentMoves(
   operations: TextOperations, path: string, follow: Follow, state: TextState, ownMoved: ReadonlySet<string>, unseen: ReadonlySet<string>,
-  placedBefore: Placed, unplaced: Set<DocumentOperation<SchemaShape>>
+  placedBefore: Placed, unplaced: Set<DocumentOperation<SchemaShape>>, stayed: ReadonlyMap<string, ElementId>
 ): TextOperations {
   if (follow.edges.size === 0 && follow.swaps.length === 0 && placedBefore.home.size === 0) return operations;
   const placed = copyPlaced(placedBefore);
@@ -753,8 +754,16 @@ function followConcurrentMoves(
       }
       case "text/mark": {
         running ??= textApplying(state, path, results.filter((each) => each.path === path));
+        // Text typed again where its writer saw it did not move: an end there goes to the copy.
+        const stays = (cursor: Cursor): Cursor | undefined => {
+          const copy = cursor.anchor === null ? undefined : stayed.get(elementKey(cursor.anchor));
+          return copy === undefined || elementKey(followElement(follow, cursor.anchor!)) !== elementKey(copy) ? undefined
+            : Object.freeze({ anchor: copy, bind: cursor.bind });
+        };
+        const startStays = stays(operation.start), endStays = stays(operation.end);
         // Only a mark wholly in moved text follows it; one reaching outside keeps to what did not move.
-        const start = movedCursor(follow, state, operation.start, placed), end = movedCursor(follow, state, operation.end, placed);
+        const start = startStays === undefined ? movedCursor(follow, state, operation.start, placed) : undefined;
+        const end = endStays === undefined ? movedCursor(follow, state, operation.end, placed) : undefined;
         // Moves that took its ends apart in the other order leave it nothing to follow.
         if (start !== undefined && end !== undefined && inOrder(running, start, end)) {
           return Object.freeze({ ...operation, start: Object.freeze(start), end: Object.freeze(end) });
@@ -762,7 +771,7 @@ function followConcurrentMoves(
         // Typing the server placed in a copy is not at the old place: the gap there is right after its home.
         const back = (cursor: Cursor): Cursor => (cursor.anchor === null || !placed.home.has(elementKey(cursor.anchor)) ? cursor
           : Object.freeze({ anchor: placed.home.get(elementKey(cursor.anchor))!, bind: "left" }));
-        const kept = { start: back(operation.start), end: back(operation.end) };
+        const kept = { start: startStays ?? back(operation.start), end: endStays ?? back(operation.end) };
         // Placed apart, typing that the mark covers can stand out of order: the server would refuse it.
         if (!inOrder(running, kept.start, kept.end)) return undefined;
         return kept.start === operation.start && kept.end === operation.end ? operation : Object.freeze({ ...operation, ...kept });
@@ -1165,11 +1174,30 @@ function followMoves(
   let undone = false;
   const placed = writerPlaced(source, path, before);
   const pending = commits.some(({ commit }) => commit.source.clientId === source.clientId);
+  // Typing at the text start that the server typed again after paragraphs another writer moved to
+  // the top, to keep it with the first paragraph, which did not move: where its writer saw it.
+  const stayed = new Map<string, ElementId>();
   for (const { commit, copies } of commits) {
     const moves = commitMoves(commit.operations, copies ?? [], path, before);
     if (moves === undefined) continue;
     const mine = commit.source.clientId === source.clientId;
     addMoves(follow, moves, mine);
+    if (!mine && moves.swap !== undefined && before.knows(moves.swap.start)) {
+      // The server's copies, as opposed to the writer's: typed again right after the line break
+      // that took the text start's place, before the first paragraph, which is no copy.
+      const retyped = new Map(moves.moved.filter(({ copy }) => localBunchSeq(copy.bunchId, commit.source.clientId, path) === undefined)
+        .map((pair) => [elementKey(pair.copy), pair] as const));
+      const isRetyped = (id: ElementId) => retyped.has(elementKey(id));
+      const made = new Set(moves.moved.map(({ copy }) => elementKey(copy)));
+      const isCopy = (id: ElementId) => !isRetyped(id) && made.has(elementKey(id));
+      if (retyped.size > 0 && !startsCopy(before, moves.swap.start, isCopy, isRetyped)) {
+        for (let index = before.knownIndexOf(moves.swap.start) + 1; index < before.knownLength; index++) {
+          const id = before.knownIdAt(index), pair = retyped.get(elementKey(id));
+          if (pair !== undefined) stayed.set(elementKey(pair.source), pair.copy);
+          else if (before.has(id)) break;
+        }
+      }
+    }
     // What the server typed again in this writer's own copies, the writer did not see.
     if (mine) for (const { source: moved, copy } of moves.moved) {
       if (localBunchSeq(copy.bunchId, source.clientId, path) === undefined) follow.edges.set(elementKey(moved), copy);
@@ -1207,14 +1235,14 @@ function followMoves(
   if (own?.swap !== undefined) ownMoved.add(elementKey(own.swap.taker));
   const unplaced = new Set<DocumentOperation<SchemaShape>>();
   const placedOnly = (all: TextOperations) => (unplaced.size === 0 ? all : all.filter((operation) => !unplaced.has(operation)));
-  const moved = followConcurrentMoves(operations, path, follow, before, ownMoved, typing, placed, unplaced);
+  const moved = followConcurrentMoves(operations, path, follow, before, ownMoved, typing, placed, unplaced, stayed);
   // What the writer saw: nothing of this batch's own is needed for it.
   const edits = own === undefined ? undefined : new TextEdits(before, path, [], source);
   const followed = inOrderMarks(before, path, operations, placedOnly(edits === undefined ? moved : atParagraphEnd(path, before, moved, operations, edits, follow.undone!)), pending);
   if (own === undefined || own.moved.length === 0 && own.swap === undefined) return followed;
   // A move of a paragraph that a concurrent commit moved or merged first, or to or from the top
   // while a concurrent commit changed the first paragraph, loses as a whole.
-  const lost = () => inOrderMarks(before, path, operations, placedOnly(followConcurrentMoves(withoutMoves(operations, path, ownMoved, own.swap !== undefined), path, follow, before, ownMoved, typing, placed, unplaced)), pending);
+  const lost = () => inOrderMarks(before, path, operations, placedOnly(followConcurrentMoves(withoutMoves(operations, path, ownMoved, own.swap !== undefined), path, follow, before, ownMoved, typing, placed, unplaced, stayed)), pending);
   if ([...own.lineBreaks, ...own.swap === undefined ? [] : [own.swap.taker]].some((id) => !before.has(id)) || (own.swap !== undefined && follow.swaps.length > 0)) {
     return lost();
   }

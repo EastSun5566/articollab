@@ -216,11 +216,11 @@ async function run(seed: number, steps: number) {
   assert.deepEqual(textFormatting(a!.view.state), textFormatting(b!.view.state), `seed ${seed}`);
 }
 
-// More seeds locally with CODEMIRROR_FUZZ_SEEDS=300; seeds 128 and 272 still fail there, while a
-// composition is open when the server rewrites the writer's batch (docs/concurrency.md). Seed 3 marks
-// typing the server placed in the writer's own copy.
+// More seeds locally with CODEMIRROR_FUZZ_SEEDS=300. Seed 3 marks typing the server placed in the
+// writer's own copy. Seeds 128, 272, 545 and 557 move a line past lines with the same text, with
+// formatting or images in them.
 const count = Number(process.env.CODEMIRROR_FUZZ_SEEDS ?? 0);
-const seeds = count > 0 ? Array.from({ length: count }, (_, index) => index + 1) : [1, 3, 7, 42, 2026];
+const seeds = count > 0 ? Array.from({ length: count }, (_, index) => index + 1) : [1, 3, 7, 42, 128, 272, 545, 557, 2026];
 
 describe("CodeMirror sync under random edits", () => {
   for (const seed of seeds) it(`shows the Text and its formatting and converges for seed ${seed}`, async () => { await run(seed, 300); });
