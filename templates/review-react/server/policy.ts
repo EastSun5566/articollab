@@ -13,14 +13,22 @@ type Operation = DocumentOperation<Shape>;
  *   or a new value for the card, or an edit made offline that arrives late.
  * - A writer may propose (`pending`, as itself), revise a proposal in conflict, and withdraw its own
  *   proposal before it is applied. Only approval marks a proposal applied or in conflict.
+ * - Text typed in a paragraph that another writer moved at the same time, by dragging it, follows
+ *   it, whichever edit arrives first. Without this, the typing stays behind, at the end of the paragraph
+ *   that was before the moved one.
  * - Text typed into text that another writer deleted at the same time goes with it, whichever edit
  *   arrives first. Without this, deleting a sentence while someone types in it leaves their letters behind.
  */
 export function reviewPolicy(context: ServerResolveContext<Shape>): readonly Operation[] {
-  return deleteStranded(context, keepAllowed(context));
+  return deleteStranded(context, keepAllowed(context, followMoves(context)));
 }
 
-function keepAllowed({ batch, state }: ServerResolveContext<Shape>): readonly Operation[] {
+/** The batch's operations, applied to where concurrent moves took the paragraphs they name. */
+function followMoves({ batch, concurrent }: ServerResolveContext<Shape>): readonly Operation[] {
+  return concurrent?.followMoves("body", batch.operations) ?? batch.operations;
+}
+
+function keepAllowed({ batch, state }: ServerResolveContext<Shape>, operations: readonly Operation[]): readonly Operation[] {
   // Changes this batch's kept operations made, over the document before the batch.
   const present = new Set(state.order.toArray());
   const cards = new Map<string, Card | undefined>();
@@ -30,7 +38,7 @@ function keepAllowed({ batch, state }: ServerResolveContext<Shape>): readonly Op
   const proposals = new Map<string, Proposal | undefined>();
   const proposalAt = (key: string) => proposals.has(key) ? proposals.get(key) : state.proposals.get(key);
 
-  const kept = batch.operations.filter((operation) => {
+  const kept = operations.filter((operation) => {
     if (operation.type === "text/mark" && operation.key === "link") {
       return operation.value === null || (typeof operation.value === "string" && /^https?:\/\//.test(operation.value));
     }
@@ -67,7 +75,7 @@ function keepAllowed({ batch, state }: ServerResolveContext<Shape>): readonly Op
     }
     return true;
   });
-  return kept.length === batch.operations.length ? batch.operations : kept;
+  return kept.length === operations.length ? operations : kept;
 }
 
 /** `operations`, the batch's own as kept, then a deletion of the text stranded inside concurrent deletions. */

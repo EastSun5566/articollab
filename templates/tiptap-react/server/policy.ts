@@ -8,11 +8,19 @@ type Operation = DocumentOperation<Shape>;
  * drops or adds reaches the writer that sent the batch too.
  *
  * - Links must use http: or https:.
+ * - Text typed in a paragraph that another writer moved at the same time, by dragging it, follows
+ *   it, whichever edit arrives first. Without this, the typing stays behind, at the end of the paragraph
+ *   that was before the moved one.
  * - Text typed into text that another writer deleted at the same time goes with it, whichever edit
  *   arrives first. Without this, deleting a sentence while someone types in it leaves their letters behind.
  */
 export function notePolicy(context: ServerResolveContext<Shape>): readonly Operation[] {
-  return deleteStranded(context, keepSafeLinks(context.batch.operations));
+  return deleteStranded(context, keepSafeLinks(followMoves(context)));
+}
+
+/** The batch's operations, applied to where concurrent moves took the paragraphs they name. */
+function followMoves({ batch, concurrent }: ServerResolveContext<Shape>): readonly Operation[] {
+  return concurrent?.followMoves("body", batch.operations) ?? batch.operations;
 }
 
 function keepSafeLinks(operations: readonly Operation[]): readonly Operation[] {

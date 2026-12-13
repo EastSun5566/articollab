@@ -53,6 +53,15 @@ test("text typed right next to the deleted text stays, whichever arrives first",
   }
 });
 
+test("text typed in a paragraph another writer drags elsewhere follows it, whichever arrives first", () => {
+  // Drags the first paragraph below the last, as the editor writes a drop.
+  const dragFirstToEnd = (doc: Doc) => { doc.state.body.moveBlocks(0, 1, 3); };
+  const typeInIt = (doc: Doc) => { doc.state.body.insert(5, " is here"); };
+  for (const first of ["a", "b"] as const) {
+    assert.equal(concurrently("Moved\nSecond\nThird", dragFirstToEnd, typeInIt, first), "Second\nThird\nMoved is here", `${first} first`);
+  }
+});
+
 test("links must use http: or https:", () => {
   const server = createServer(Note, { resolve: notePolicy });
   const doc = createClient(Note, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { doc.receive(server.receive(batch).commit); } });
