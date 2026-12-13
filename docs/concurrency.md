@@ -131,7 +131,6 @@ What it does not cover:
 - Comments and cursors on a moved paragraph still become empty.
 - Only whole paragraphs move: `moveBlocks()` has no form for an arbitrary range.
 - A mark whose ends moves took apart the other way round keeps to the old place, where it marks nothing of the moved text. Where the server placed a writer's typing apart from text the writer saw next to it, a mark over both can end before it starts wherever it goes: `followMoves` drops that mark rather than have the batch rejected.
-- The ProseMirror and CodeMirror bindings can show the wrong text or formatting when the server rewrites a writer's batch while an input method is composing.
 
 ### Merge Map values set at the same time
 
