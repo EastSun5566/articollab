@@ -444,6 +444,22 @@ describe("concurrent.followMoves()", () => {
       }
     });
 
+    it("over text typed at the text start that the server typed again after a move to the top, which its writer undid", () => {
+      for (const key of ["link", "bold"] as const) for (const undoFirst of [true, false]) {
+        const { a, b, send, deliver, settled } = writers(Marked, followMarked, (doc) => { doc.state.body.insert(0, "Aaa\nBbb\nCcc"); });
+        a.doc.state.body.insert(0, "xy");
+        send(a);
+        b.doc.state.body.moveBlocks(2, 1, 0);
+        send(b);
+        const undo = () => { deliver(b); b.history.undo(); send(b); };
+        if (undoFirst) undo();
+        a.doc.state.body.format(0, 3, key, key === "link" ? "u" : true);
+        send(a);
+        if (!undoFirst) undo();
+        assert.equal(settled(marked(key)), "[xyA]aa\nBbb\nCcc", `${key}, undone ${undoFirst ? "before" : "after"} the mark`);
+      }
+    });
+
     it("over text typed at the text start, after typing another writer placed in the first paragraph it moved", () => {
       for (const key of ["link", "bold", "italic"] as const) {
         const { a, b, send, settled } = writers(Marked, followMarked, (doc) => { doc.state.body.insert(0, "Aaa\nBbb\nCcc"); });
