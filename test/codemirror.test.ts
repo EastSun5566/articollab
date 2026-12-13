@@ -831,6 +831,39 @@ describe("CodeMirror line moves", () => {
     assert.deepEqual(a.doc.state.body.toDelta(), [{ insert: "y\nx\n" }, { insert: "x", attributes: { bold: true } }]);
   });
 
+  it("moves a line among lines with the same text, which leaves the text as it was", async (t) => {
+    const { writer } = moveNetwork();
+    const a = writer();
+    a.doc.state.body.insert(0, "x\n\n\ny");
+    a.doc.state.body.format(1, 3, "italic", true);
+    const e = editor(t, a.doc);
+    // The second line, empty, dropped before the fourth: the third, empty too, takes its place.
+    drop(e, 2, 3, 4);
+    assert.equal(copied(a.outbox), "\n");
+    await settle();
+    e.check();
+    assert.deepEqual(marks(e.view), [[1, 4, { italic: true }]]);
+  });
+
+  it("moves the image of a line dropped past a line with the same text", async (t) => {
+    const { writer } = moveNetwork();
+    const a = writer();
+    a.doc.state.body.insert(0, "y");
+    a.doc.state.body.insertEmbed(1, "image", "a.png");
+    a.doc.state.body.insert(2, "\ny");
+    a.doc.state.body.insertEmbed(4, "image", "b.png");
+    a.doc.state.body.insert(5, "\nz");
+    const e = editor(t, a.doc);
+    // The second line goes to the top, with its own image.
+    drop(e, 3, 6, 0);
+    assert.equal(copied(a.outbox), "y\n", "the text, and the image as an embed");
+    await settle();
+    e.check();
+    assert.deepEqual(a.doc.state.body.toDelta(), [
+      { insert: "y" }, { insert: { image: "b.png" } }, { insert: "\ny" }, { insert: { image: "a.png" } }, { insert: "\nz" },
+    ]);
+  });
+
   it("keeps the formatting of text the editor replaced with the same text", async (t) => {
     const { writer } = moveNetwork();
     const a = writer();

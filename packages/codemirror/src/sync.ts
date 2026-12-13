@@ -272,7 +272,8 @@ const MOVE_REACH = 8;
 
 /**
  * The lines a transaction only reordered, as one move, or undefined. The lines its changes touch,
- * with repeated ones around them, must be a rotation of the old ones. Of the two parts that swapped
+ * with repeated ones around them, must be a rotation of the old ones, which lines whose text repeats
+ * can be with the text unchanged. Of the two parts that swapped
  * places, the moved one holds the selection; without a selection in them, it is the shorter one.
  */
 function lineMove(tr: Transaction): LineMove | undefined {
@@ -291,6 +292,12 @@ function lineMove(tr: Transaction): LineMove | undefined {
   let start = 0, end = old.length;
   while (start < end && old[start] === now[start]) start++;
   while (end > start && old[end - 1] === now[end - 1]) end--;
+  // Lines whose text repeats change places and leave the text as it was: the changed lines are the
+  // ones to look in, without the line an insertion only starts.
+  if (end === start) {
+    start = changed - first;
+    end = (toA === before.line(lastA).from ? lastA - 1 : lastA) - first + 1;
+  }
   // One changed line is no reordering.
   if (end - start < 2) return undefined;
   const base = first - 1;
