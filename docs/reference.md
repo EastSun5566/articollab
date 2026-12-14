@@ -984,6 +984,7 @@ If `open` throws a `CheckpointLockedError` with a `holder`, the host treats that
 #### Cancellation and shutdown
 
 - Each queued cancellation keeps its own cutoff from when it was called. Newer batches are not cancelled by it, though normal syncing may submit them.
+- If a cancellation request fails with a retryable error, `rejectPending()` rejects with that error and the client resumes receiving commits. Its status is `"blocked"` if a replay conflict remains, or `"idle"` otherwise. A later cancellation catches up first to confirm any work the server already processed.
 - Work checks terminal state again after waiting in the queue: closing interrupts queued and running work with `false`, while failure rejects it with the original `client.error`.
 - New calls after `close()` reject, and no queued work can turn a closed or failed client back to syncing or idle.
 - I/O already started may complete, but late results are ignored, and no new transport call, save or commit delivery starts after termination.
@@ -995,7 +996,8 @@ If `open` throws a `CheckpointLockedError` with a `holder`, the host treats that
 - The HTTP transport uses `fetch`, so it sends configured headers and the handler authorizes the request as `catchUp`. The WebSocket transport subscribes on its socket.
 - An idle or blocked client polls every `pollInterval` milliseconds (1,000 by default) while the channel is closed. Set it to `0` to disable polling, or use `push: false` for hosts without SSE.
 - Pushed commits are decoded like catch-up. Sequences at or below the watermark are ignored, and a consecutive delivery is applied directly. A gap runs a pass.
-- On EOF, a retryable error or `pushTimeout` milliseconds without traffic (45,000 by default), the client runs a pass, resumes polling and reconnects with backoff. Opening the channel resets the backoff.
+- `pushTimeout` (45,000 ms by default) limits how long the push channel has to open. Once open, the same timeout runs from the last traffic, including heartbeats. Set it to `0` to disable both limits.
+- On EOF, a retryable error or a push timeout, the client catches up and reconnects with backoff. Polling continues if enabled. Opening the channel resets the backoff.
 - Invalid pushed data or `retryable: false` fails the client and keeps the first error.
 - `"gap"`, `"failed"` and `"closed"` close the channel and ignore anything it reports afterwards.
 

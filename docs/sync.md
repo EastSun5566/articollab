@@ -345,7 +345,7 @@ For application-managed storage, pass a checkpoint decoded with `decodeClientChe
 
 ## Live updates
 
-The client opens a server-sent events (SSE) stream after catching up. It pauses polling while the stream is open. On EOF or a retryable error, it catches up and reconnects. If your host lacks SSE support, pass `push: false` to poll instead.
+The client opens a server-sent events (SSE) stream after catching up. It pauses polling while the stream is open. On EOF, a retryable error, or a timeout opening the stream or hearing from it, the client catches up and reconnects. If your host lacks SSE support, pass `push: false` to use polling.
 
 ```ts
 sync.on("push", (state) => setLiveIndicator(state === "open")); // "off" | "connecting" | "open"
@@ -431,6 +431,8 @@ Presence lives only in the handler's memory: it is not saved, not part of checkp
 | `closed` | `close()` was called | Later responses are ignored |
 
 If you choose to discard blocked work, call `rejectPending()`. It cancels batches pending when you call it and catches up first to confirm any edits the server already accepted. Each cancelled batch is reported by the document's [`transform`](server-wire.md#accept-transform-or-reject) event, so ignore those events while your own call runs.
+
+If a temporary network error interrupts cancellation, the call rejects and the client keeps receiving updates. It stays blocked while a replay conflict remains. Calling `rejectPending()` again catches up before sending any further cancellations.
 
 After a long disconnect, the server may no longer have the commits the writer missed. The sync client tries to resume the same session.
 
