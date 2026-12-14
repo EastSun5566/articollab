@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [0.17.1](https://github.com/EastSun5566/articollab/compare/v0.17.0...v0.17.1) (2026-12-15)
+
+### Upgrading from 0.17.0
+
+* The wire, snapshot and checkpoint formats are unchanged. Existing writers can keep their saved checkpoints and pending edits.
+
+### Bug Fixes
+
+* Save offline edits when a restart request is refused. Reopening a saved checkpoint restores the same writer and its pending work.
+* Time out stalled push handshakes and reconnect with backoff. A failed cancellation keeps the client blocked while its replay conflict remains, and it continues to receive updates.
+* Reject Map updates that both set and remove a field, or expect the same field to be both present and missing, before changing state or recording a batch.
+* Preserve marks over typing moved with a paragraph. Keep CodeMirror moves distinct from in-place rewrites of identical text, and keep ProseMirror compositions at their intended positions after a move.
+
+### Examples
+
+* Both React starters now use Articollab 0.17 and follow moved paragraphs before applying their other server policies.
+
 ## [0.17.0](https://github.com/EastSun5566/articollab/compare/v0.16.0...v0.17.0) (2026-12-13)
 
 ### Upgrading from 0.16
