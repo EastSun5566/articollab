@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 
 import {
   applyMapUpdate, createClient, createServer, createUndoManager, decodeClientBatch, decodeClientCheckpoint, defineDocument, list, map,
-  PayloadValidationError,
+  decodeServerCheckpoint, PayloadValidationError,
   WireDecodeError,
   type ClientBatch, type DocumentOperation, type JsonValue, type PayloadSchema, type ServerLogEntry,
 } from "@articollab/core";
@@ -121,10 +121,12 @@ describe("map.update()", () => {
     const bad = (operation: Record<string, unknown>) => () =>
       decodeClientBatch(Board, { ...sent, operations: [{ type: "map/update", path: "cards", key: "c1", fields: {}, ...operation }] });
     assert.throws(bad({}), WireDecodeError);
-    assert.throws(bad({ fields: { title: "T" }, remove: ["title"] }), /both set and removed/);
+    assert.throws(bad({ fields: { title: "T" }, remove: ["title"] }),
+      (error) => error instanceof WireDecodeError && error.path === "/operations/0/remove" && /both set and removed/.test(error.message));
     assert.throws(bad({ fields: { title: "T" }, remove: ["note", "note"] }), /repeat/);
     assert.throws(bad({ fields: { title: "T" }, remove: [] }), /empty/);
-    assert.throws(bad({ fields: { title: "T" }, expect: { note: "x" }, expectMissing: ["note"] }), /expected and missing/);
+    assert.throws(bad({ fields: { title: "T" }, expect: { note: "x" }, expectMissing: ["note"] }),
+      (error) => error instanceof WireDecodeError && error.path === "/operations/0/expectMissing" && /expected and missing/.test(error.message));
     assert.throws(bad({ fields: [] }), WireDecodeError);
     assert.throws(bad({ fields: { title: "T" }, extra: 1 }), /not allowed/);
     assert.throws(bad({ path: "order", fields: { title: "T" } }), WireDecodeError);
@@ -170,6 +172,89 @@ describe("applyMapUpdate()", () => {
     assert.equal(applyMapUpdate({ title: "Old", column: "done" }, update), undefined);
     assert.equal(applyMapUpdate(undefined, update), undefined);
     assert.equal(applyMapUpdate("text", update), undefined);
+  });
+
+  it("rejects contradictory fields before checking whether the update applies", () => {
+    const update = { type: "map/update", path: "cards", key: "c1", fields: { title: "New" }, expect: { column: "todo" } } as const;
+    for (const current of [undefined, "text", { title: "Old", column: "todo" }, { column: "todo" }, { column: "done" }] as const) {
+      assert.throws(() => applyMapUpdate(current, { ...update, remove: ["title"] }), { name: "TypeError", message: /both set and removed: title/ });
+      assert.throws(() => applyMapUpdate(current, { ...update, expectMissing: ["column"] }), { name: "TypeError", message: /both expected and missing: column/ });
+    }
+  });
+
+  it("uses own fields and lets a field be checked before removal", () => {
+    for (const field of ["toString", "constructor", "__proto__"]) {
+      const fields = { [field]: "value" };
+      const update = { type: "map/update", path: "loose", key: "x", fields: {}, remove: [field] } as const;
+      assert.deepEqual(applyMapUpdate(fields, { ...update, expect: fields }), {});
+      assert.deepEqual(applyMapUpdate({}, { ...update, expectMissing: [field] }), {});
+      assert.throws(() => applyMapUpdate(fields, { ...update, fields }), TypeError);
+      assert.throws(() => applyMapUpdate({}, { ...update, expect: fields, expectMissing: [field] }), TypeError);
+    }
+  });
+});
+
+describe("contradictory typed Map operations", () => {
+  const update = { type: "map/update", path: "cards", key: "c1", fields: { title: "New" } } as const;
+  const invalid = { ...update, remove: ["title"] } as const;
+  const set = { type: "map/set", path: "tags", key: "c1", value: "updated" } as const;
+
+  for (const boundary of ["receive", "reject", "resolver"] as const) {
+    it(`keeps server state and receipts atomic at the ${boundary} boundary`, () => {
+      let resolutions = 0;
+      let transform = boundary === "resolver";
+      const server = createServer(Board, { resolve({ batch }) {
+        resolutions++;
+        return transform ? [set, invalid] : batch.operations;
+      } });
+      const clientId = server.openClient();
+      server.write((state) => state.cards.set("c1", card("Old")));
+      const checkpoint = server.checkpoint();
+      const entries: ServerLogEntry<Shape>[] = [];
+      server.on("entry", (entry) => { entries.push(entry); });
+      const batch: Batch = { clientId, seq: 1, operations: [set, transform ? update : invalid] };
+
+      assert.throws(() => boundary === "reject" ? server.reject(batch) : server.receive(batch),
+        { name: "TypeError", message: /both set and removed: title/ });
+      assert.deepEqual(server.checkpoint(), checkpoint);
+      assert.deepEqual(server.commitsSince(checkpoint.snapshot.serverSeq), []);
+      assert.deepEqual(entries, []);
+      assert.equal(resolutions, boundary === "resolver" ? 1 : 0);
+
+      transform = false;
+      const corrected = { ...batch, operations: [set, update] };
+      const receipt = boundary === "reject" ? server.reject(corrected) : server.receive(corrected);
+      assert.equal(receipt.commit.serverSeq, checkpoint.snapshot.serverSeq + 1);
+      assert.equal(receipt.commit.operations.length, boundary === "reject" ? 0 : 2);
+      assert.deepEqual(server.receive(corrected), { commit: receipt.commit, replayed: true });
+      const restored = createServer(Board, { checkpoint: decodeServerCheckpoint(Board, JSON.parse(JSON.stringify(server.checkpoint()))) });
+      assert.deepEqual(restored.checkpoint(), server.checkpoint());
+    });
+  }
+
+  it("rejects an invalid authoritative commit without applying earlier operations or clearing pending work", () => {
+    const { server, writer } = setup();
+    const a = writer(), b = writer();
+    a.doc.state.cards.update("c1", { note: "local" });
+    b.doc.state.tags.set("c1", "peer");
+    const { commit } = b.send();
+    const checkpoint = a.doc.checkpoint();
+    let changes = 0;
+    a.doc.on("change", () => { changes++; });
+    a.doc.state.tags.observe(() => { changes++; });
+
+    assert.throws(() => a.doc.receive({ ...commit, operations: [...commit.operations, invalid] }),
+      { name: "TypeError", message: /both set and removed: title/ });
+    assert.deepEqual(a.doc.checkpoint(), checkpoint);
+    assert.equal(a.doc.state.tags.has("c1"), false);
+    assert.equal(a.doc.state.cards.get("c1")?.note, "local");
+    assert.equal(changes, 0);
+
+    a.doc.receive(commit);
+    assert.equal(a.doc.state.tags.get("c1"), "peer");
+    assert.equal(a.doc.checkpoint().pendingBatches.length, 1);
+    a.doc.receive(server.receive(a.outbox[0]!).commit);
+    assert.equal(a.doc.checkpoint().pendingBatches.length, 0);
   });
 });
 
