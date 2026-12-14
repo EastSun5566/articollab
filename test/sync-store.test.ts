@@ -420,6 +420,49 @@ describe("connectSync with a store", () => {
     assert.equal(decodeClientCheckpoint(Board, await reopened.load()).clientId, client.doc.checkpoint().clientId);
   });
 
+  it("saves an offline edit when a restart requested in the same turn rejects", async (t) => {
+    const db = idb(t);
+    const server = createServer(Board, { maxHistory: 0 });
+    const register = t.mock.fn(async () => ({ clientId: server.openClient(), snapshot: wire(server.snapshot()) }));
+    const submit = t.mock.fn(async (batch: ClientBatch) => { server.receive(decodeClientBatch(Board, wire(batch))); });
+    const reject = t.mock.fn(async (batch: ClientBatch) => { server.reject(decodeClientBatch(Board, wire(batch))); });
+    const commitsSince = t.mock.fn(async (watermark: number) => wire(server.commitsSince(watermark)));
+    const transport: SyncTransport = { register, submit, reject, commitsSince };
+    const store = await db.open();
+    const first = await connectSync(Board, { transport, pollInterval: 0, store });
+    t.after(() => first.close());
+    server.write((state) => { state.count.value = 1; });
+    assert.equal(await first.sync(), false);
+    assert.equal(first.status, "gap");
+
+    const save = t.mock.method(store, "save");
+    first.doc.state.items.push("offline draft");
+    await assert.rejects(first.restartFromSnapshot(), /would discard pending work/);
+    await tick();
+    assert.equal(first.status, "gap");
+    assert.equal(save.mock.callCount(), 1, "the edit still queues a save");
+    await save.mock.calls[0]!.result;
+    const saved = decodeClientCheckpoint(Board, await store.load());
+    assert.deepEqual(saved, first.doc.checkpoint());
+    assert.equal(saved.lastLocalSeq, 1);
+    assert.deepEqual(saved.pendingBatches.map(({ seq }) => seq), [1]);
+    assert.equal(register.mock.callCount(), 1);
+    assert.equal(submit.mock.callCount(), 0);
+    assert.equal(reject.mock.callCount(), 0);
+    assert.equal(commitsSince.mock.callCount(), 1, "a gap leaves the edit offline");
+
+    first.close();
+    const restored = await connectSync(Board, { transport, pollInterval: 0, store: await db.open() });
+    t.after(() => restored.close());
+    assert.equal(await restored.sync(), false);
+    assert.equal(restored.status, "gap");
+    assert.deepEqual(restored.doc.checkpoint(), saved);
+    assert.deepEqual(restored.doc.state.items.toArray(), ["offline draft"]);
+    assert.equal(register.mock.callCount(), 1, "the saved writer is restored without registering");
+    assert.equal(submit.mock.callCount(), 0);
+    assert.equal(reject.mock.callCount(), 0);
+  });
+
   it("restarts from a snapshot into the same store, replacing the old session's checkpoint", async (t) => {
     const db = idb(t);
     const server = createServer(Board, { maxHistory: 0 });

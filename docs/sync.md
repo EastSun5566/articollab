@@ -455,7 +455,9 @@ The client stops in `gap` instead in four cases:
 - for a session the server closed;
 - when `authorize` refuses the `"resume"` action.
 
-Then preserve the checkpoint if pending work remains. With an empty pending queue, call `restartFromSnapshot()` and use the returned client. Close the old session on the server if your application manages sessions.
+Preserve the checkpoint if pending work remains. In that case, `restartFromSnapshot()` rejects and the original writer keeps saving local edits through its configured store or `save` callback. After closing the page, you can recover edits whose checkpoint save completed.
+
+With an empty pending queue, call `restartFromSnapshot()` and use the returned client. Close the old session on the server if your application manages sessions.
 
 If `sync.error` is a `SyncRequestError` with `code: "watermark_ahead"`, the client has already seen a sequence newer than the server's. For example, the client may be at sequence 12 after the server was restored to sequence 8. Preserve the client checkpoint and check the server's document identity and saved history. If the server was rolled back, restore the authoritative checkpoint and log before reconnecting. To start over with a different document, use a fresh checkpoint key and writer session.
 
