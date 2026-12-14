@@ -236,10 +236,10 @@ async function start<S extends SchemaShape>(
     scheduled = true;
     queueMicrotask(() => {
       scheduled = false;
-      if (status === "closed" || status === "failed" || restart !== undefined) return;
+      if (status === "closed" || status === "failed") return;
       // Save local edits now rather than when a pass gets to them: a pass may be waiting on the network.
       void persist().catch(() => {});
-      if (status !== "gap") void sync().catch(() => {});
+      if (status !== "gap" && restart === undefined) void sync().catch(() => {});
     });
   };
   let restored = options.checkpoint;
