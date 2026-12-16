@@ -31,7 +31,7 @@ npm start
 | File | |
 | --- | --- |
 | [`src/schema.ts`](src/schema.ts) | The shape of a note, shared by the browser and the server: a Text with StarterKit's marks and paragraph types. Its `version` turns away a tab running an earlier version at its first edit; raise it when edits made by older code are no longer safe ([Deploying a new schema](https://eastsun5566.github.io/articollab/#/recovery?id=deploying-a-new-schema)). |
-| [`src/main.tsx`](src/main.tsx) | Connects to the note named in the URL over WebSocket, keeps unsent edits in IndexedDB, and renders the app. Each tab is its own writer. Unsent edits made under another schema version are discarded, since the server would refuse them. |
+| [`src/main.tsx`](src/main.tsx) | Connects to the note named in the URL over WebSocket, keeps unsent edits in IndexedDB, and renders the app. Each tab is its own writer. |
 | [`src/App.tsx`](src/App.tsx) | The Tiptap editor bound to the note with `ArticollabText`, the save status, and the other writers' carets. |
 | [`src/presence.ts`](src/presence.ts) | What each writer shares while connected (its selection), checked on both sides. |
 | [`server/server.ts`](server/server.ts) | One Node.js server: Articollab's sync host under `/sync/`, and the app itself, through Vite in development or from `dist/`. |
@@ -54,6 +54,10 @@ To use real accounts, replace `sessionOf` and `issue` in `server/sessions.ts` wi
 
 From Articollab 0.17, the editor writes a paragraph you drag elsewhere as a move. A server running Articollab 0.16 refuses that edit, so update the server together with the page. Notes saved in `data/` by 0.16 still load, and tabs still running the earlier page keep working until they reload.
 
+If the updated app cannot use a checkpoint saved in this browser, it pauses before syncing. Use **Download checkpoint** to save a JSON copy of the checkpoint and its unsent edits for manual recovery with a compatible version. The app keeps the draft in the browser until you confirm **Discard and start fresh**.
+
+Recovery covers edits already saved in IndexedDB. If the browser cannot read the stored entry, the app leaves it in place and offers to reload.
+
 ## Next steps
 
 - **Sign-in.** Replace the anonymous sessions with your own accounts, as [Who is writing](#who-is-writing) describes, and decide in `authorizeDocument` who may open each note.
@@ -62,4 +66,4 @@ From Articollab 0.17, the editor writes a paragraph you drag elsewhere as a move
 - **Postgres.** Replace the file store with a Postgres store on a pool, so several servers can share the notes. See [Persist the server](https://eastsun5566.github.io/articollab/#/sync?id=persist-the-server).
 - **Your own rules.** Change `server/policy.ts` to check, change or refuse any edit. See [Server policy](https://eastsun5566.github.io/articollab/#/server-wire).
 
-If you delete `data/`, also clear the site's storage in the browser: a browser keeps its writer for a note, and that writer belongs to the deleted note.
+If you intentionally reset `data/`, back up any drafts you want to keep before clearing the site's storage. The saved writers belong to the original notes.

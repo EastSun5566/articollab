@@ -64,9 +64,13 @@ So a rule that must always hold, such as the limit on Doing, belongs in the serv
 
 ## Updating from an earlier version
 
-Documents saved in `data/` by a version of this app before Articollab 0.16 keep the board in `columns` and `titles`, which this schema cannot read: delete `data/`. Each browser discards what it saved for the earlier version when it next loads the page ([`src/main.tsx`](src/main.tsx)).
+Documents saved before Articollab 0.16 keep the board in `columns` and `titles`. Keep the original `data/` with a compatible app and use a separate data directory to start fresh.
 
 From Articollab 0.17, the editor writes a paragraph you drag elsewhere as a move. A server running Articollab 0.16 refuses that edit, so update the server together with the page. Documents saved in `data/` by 0.16 still load.
+
+If the updated app cannot use a checkpoint saved in this browser, it pauses before syncing. Use **Download checkpoint** to save a JSON copy of the checkpoint and its unsent edits for manual recovery with a compatible version. The app keeps the draft in the browser until you confirm **Discard and start fresh**.
+
+Recovery covers edits already saved in IndexedDB. If the browser cannot read the stored entry, the app leaves it in place and offers to reload.
 
 ## Next steps
 
