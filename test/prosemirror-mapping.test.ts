@@ -175,6 +175,18 @@ describe("Custom mappings", () => {
       [{ list: "bullet" }, { indent: 1, list: "bullet" }, { indent: 1, list: "bullet" }]);
   });
 
+  it("reads only a run's own marks, whatever the mark keys are called", () => {
+    // A computed "__proto__" key is an ordinary field.
+    const marks: TextMapping["marks"] = { constructor: { mark: "strong" }, ["__proto__"]: { mark: "em" } };
+    const named = new TextShape(editorSchema, { ...basicMapping, marks });
+    const lines = [line("abc"), line("def", {}, { constructor: true }), line("ghi", {}, { ["__proto__"]: true })];
+    const doc = named.doc(lines);
+    doc.check();
+    assert.deepEqual([0, 1, 2].map((index) => doc.child(index).firstChild!.marks.map((mark) => mark.type.name)), [[], ["strong"], ["em"]]);
+    assert.deepEqual(plain(named.lines(doc)), plain(lines));
+    assert.equal(Object.hasOwn(named.lines(doc)[2]!.runs[0]!.marks, "__proto__"), true);
+  });
+
   it("refuses a mapping the schema cannot hold", () => {
     assert.throws(() => new TextShape(editorSchema, { ...basicMapping, paragraph: "para" }), /no para node/);
     assert.throws(() => new TextShape(editorSchema, { ...basicMapping, marks: { bold: { mark: "heavy" } } }), /no heavy mark for bold/);

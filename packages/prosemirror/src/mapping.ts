@@ -120,6 +120,11 @@ export function sameJson(a: unknown, b: unknown): boolean {
   return left.length === right.size && left.every(([key, value]) => right.has(key) && sameJson(value, right.get(key)));
 }
 
+/** `record[key]` when `key` is the record's own field, never one an object inherits, such as `constructor`. */
+export function ownValue<T>(record: Readonly<Record<string, T>> | undefined, key: string): T | undefined {
+  return record !== undefined && Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 function sorted(attributes: Record<string, JsonValue>): Attributes {
   return Object.freeze(Object.fromEntries(Object.entries(attributes).toSorted(([a], [b]) => (a < b ? -1 : 1))));
 }
@@ -333,7 +338,7 @@ export class TextShape {
   private marksFor(marks: Attributes): readonly Mark[] {
     const result: Mark[] = [];
     for (const [key, { mark, attrs }] of Object.entries(this.mapping.marks)) {
-      const value = marks[key];
+      const value = ownValue(marks, key);
       if (value === undefined) continue;
       result.push(this.schema.marks[mark]!.create(attrs === undefined ? null : attrs(value)));
     }
@@ -361,7 +366,7 @@ export class TextShape {
    * cannot take, such as an image without a required src.
    */
   private embedNode({ key, value }: Embed, marks: readonly Mark[]): Node | undefined {
-    const mapped = this.mapping.embeds?.[key];
+    const mapped = ownValue(this.mapping.embeds, key);
     if (mapped === undefined) return undefined;
     // By default an embed's value is its node's attributes.
     const attrs = mapped.attrs === undefined ? (typeof value === "object" && value !== null && !Array.isArray(value) ? value : null) : mapped.attrs(value);
@@ -489,13 +494,14 @@ export class TextShape {
   // Nodes to lines.
 
   private textMarks(node: Node): Attributes {
-    const marks: Record<string, JsonValue> = {};
+    // Entries, so that a key such as "__proto__" stays an ordinary field.
+    const marks: [string, JsonValue][] = [];
     for (const mark of node.marks) {
       for (const [key, { mark: name, value }] of Object.entries(this.mapping.marks)) {
-        if (mark.type.name === name) marks[key] = value === undefined ? true : value(mark);
+        if (mark.type.name === name) marks.push([key, value === undefined ? true : value(mark)]);
       }
     }
-    return sorted(marks);
+    return sorted(Object.fromEntries(marks));
   }
 
   /** Collects the lines under `parent`, whose content starts at position `offset`, and where each line's text starts. */

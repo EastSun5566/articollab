@@ -4,7 +4,7 @@ import type { EditorView } from "prosemirror-view";
 
 import type { ClientDocument, Cursor, JsonValue, SchemaShape, TextChangeEvent, TextSchema, UndoManager } from "@articollab/core";
 import {
-  basicMapping, EMBED_CHARACTER, lineLength, sameJson, TextShape, textLines, type Attributes, type Embed, type Line, type TextMapping,
+  basicMapping, EMBED_CHARACTER, lineLength, ownValue, sameJson, TextShape, textLines, type Attributes, type Embed, type Line, type TextMapping,
 } from "./mapping.ts";
 
 /** A selection as two cursors; `from === to` is a caret. */
@@ -366,11 +366,11 @@ export class TextBinding {
   private formatRuns(want: readonly (Attributes | undefined)[], have: readonly (Attributes | undefined)[], offset: number): void {
     for (const key of Object.keys(this.shape.mapping.marks)) {
       for (let index = 0; index < want.length;) {
-        const wanted = want[index]?.[key], had = have[index]?.[key];
+        const wanted = ownValue(want[index], key), had = ownValue(have[index], key);
         if (want[index] === undefined || sameJson(wanted ?? null, had ?? null)) { index++; continue; }
         let end = index + 1;
-        while (end < want.length && want[end] !== undefined && sameJson(want[end]?.[key] ?? null, wanted ?? null) &&
-          !sameJson(have[end]?.[key] ?? null, wanted ?? null)) end++;
+        while (end < want.length && want[end] !== undefined && sameJson(ownValue(want[end], key) ?? null, wanted ?? null) &&
+          !sameJson(ownValue(have[end], key) ?? null, wanted ?? null)) end++;
         this.text.format(offset + index, end - index, key, wanted ?? null);
         index = end;
       }
