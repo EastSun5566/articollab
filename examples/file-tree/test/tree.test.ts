@@ -88,6 +88,9 @@ describe("Folder tree helpers", () => {
     assert.equal(uniqueName(new Set([long]), long), "n".repeat(93) + " (2).md");
     const longExtension = "a." + "e".repeat(98);
     assert.equal(uniqueName(new Set([longExtension]), longExtension), "a." + "e".repeat(94) + " (2)");
+    // When not even the first character fits before the extension, the whole name is shortened.
+    const tight = "😀." + "e".repeat(94);
+    assert.equal(uniqueName(new Set([tight]), tight), "😀." + "e".repeat(93) + " (2)");
     // An emoji is not split in half.
     const emoji = "x" + "😀".repeat(49) + ".md";
     assert.equal(uniqueName(new Set([emoji]), emoji), "x" + "😀".repeat(46) + " (2).md");

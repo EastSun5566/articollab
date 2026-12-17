@@ -62,7 +62,7 @@ export function isWithin(parentOf, id, ancestor) {
 /**
  * `name`, or the first of `name (2)`, `name (3)`… that is not taken. The number goes before the
  * extension. To keep within the length limit, the part before the extension is shortened, or the
- * whole name when the extension leaves no room.
+ * whole name when the extension leaves no room for even one character.
  * @param {ReadonlySet<string>} taken @param {string} name
  */
 export function uniqueName(taken, name) {
@@ -71,9 +71,10 @@ export function uniqueName(taken, name) {
   const [base, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
   for (let n = 2; ; n++) {
     const number = ` (${n})`;
-    const candidate = MAX_NAME_LENGTH - number.length - extension.length >= 1
-      ? `${shorten(base, MAX_NAME_LENGTH - number.length - extension.length)}${number}${extension}`
-      : `${shorten(name, MAX_NAME_LENGTH - number.length)}${number}`;
+    const shortBase = shorten(base, MAX_NAME_LENGTH - number.length - extension.length);
+    const candidate = shortBase === ""
+      ? `${shorten(name, MAX_NAME_LENGTH - number.length)}${number}`
+      : `${shortBase}${number}${extension}`;
     if (!taken.has(candidate)) return candidate;
   }
 }
