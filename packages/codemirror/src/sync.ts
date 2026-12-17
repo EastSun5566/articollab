@@ -70,6 +70,9 @@ interface SyncedText extends Iterable<string> {
   insert(index: number, value: string): void;
   delete(index: number, count?: number): void;
   moveBlocks(index: number, count: number, to: number): void;
+  format(index: number, count: number, key: string, value: JsonValue | null): void;
+  insertEmbed(index: number, key: string, value: JsonValue): void;
+  formatBlocks(index: number, count: number, key: string, value: JsonValue | null): void;
   toString(): string;
   toDelta(index?: number, count?: number): readonly { readonly insert: string | Embed; readonly attributes?: Attributes }[];
   blocks(index?: number, count?: number): readonly { readonly index: number; readonly attributes: Attributes }[];
@@ -262,6 +265,16 @@ interface Composition {
   shared: EditorState;
   draft: ChangeSet;
   incoming: ChangeSet;
+}
+
+/** Text dropped elsewhere in the same editor: its elements before the drop, where they go after it, and their formatting. */
+interface Drop {
+  readonly start: number;
+  readonly count: number;
+  readonly to: number;
+  readonly runs: readonly { readonly insert: string | Embed; readonly attributes?: Attributes }[];
+  /** The attributes of the paragraph each dropped "\n" starts, by its offset in the dropped text. */
+  readonly lines: readonly { readonly offset: number; readonly attributes: Attributes }[];
 }
 
 /** Lines a transaction moved: `count` lines at `index` go before line `to` of the old document, counted from 0. */
@@ -473,6 +486,92 @@ export class TextBinding {
     } finally { this.local = false; }
   }
 
+  /**
+   * Text that a drop moved within this editor, which the editor writes as a deletion and the same
+   * text inserted elsewhere: undefined for any other change, or when the dropped text changed on the
+   * way, such as by an input filter, or a change splits a surrogate pair.
+   */
+  private dropOf(tr: Transaction): Drop | undefined {
+    if (!tr.isUserEvent("move.drop")) return undefined;
+    const ranges: { fromA: number; toA: number; fromB: number; toB: number }[] = [];
+    tr.changes.iterChangedRanges((fromA, toA, fromB, toB) => { ranges.push({ fromA, toA, fromB, toB }); });
+    const deleted = ranges.find(({ fromA, toA, fromB, toB }) => toA > fromA && toB === fromB);
+    const inserted = ranges.find(({ fromA, toA, fromB, toB }) => toA === fromA && toB > fromB);
+    if (ranges.length !== 2 || deleted === undefined || inserted === undefined) return undefined;
+    if (tr.startState.doc.sliceString(deleted.fromA, deleted.toA) !== tr.newDoc.sliceString(inserted.fromB, inserted.toB)) return undefined;
+    const start = elementIndexAt(this.mirror, deleted.fromA), end = elementIndexAt(this.mirror, deleted.toA);
+    const at = elementIndexAt(this.mirror, inserted.fromA);
+    if ([[start, deleted.fromA], [end, deleted.toA], [at, inserted.fromA]].some(([index, offset]) => editorOffset(this.mirror, index!) !== offset)) return undefined;
+    const count = end - start;
+    const runs = this.text.toDelta(start, count);
+    const lines: { offset: number; attributes: Attributes }[] = [];
+    let offset = 0;
+    for (const { insert } of runs) {
+      // oxlint-disable-next-line typescript/no-misused-spread -- The Text counts code points, as the spread does.
+      for (const element of typeof insert === "string" ? [...insert] : ["\ufffc"]) {
+        if (element === "\n") {
+          const next = start + offset + 1;
+          lines.push({ offset, attributes: this.text.blocks(next, 0).find((block) => block.index === next)?.attributes ?? {} });
+        }
+        offset += 1;
+      }
+    }
+    return { start, count, to: at > start ? at - count : at, runs, lines };
+  }
+
+  /**
+   * Writes dropped text as a deletion and the same text where it was dropped, with its marks, embeds
+   * and paragraph attributes: the editor's own text has none of them.
+   */
+  private writeDrop({ start, count, to, runs, lines }: Drop, tr: Transaction): void {
+    const same = (left: JsonValue | undefined, right: JsonValue | undefined) => JSON.stringify(left) === JSON.stringify(right);
+    this.local = true;
+    try {
+      this.doc.transact(() => {
+        this.text.delete(start, count);
+        let index = to;
+        for (const { insert } of runs) {
+          if (typeof insert === "string") {
+            this.text.insert(index, insert);
+            // oxlint-disable-next-line typescript/no-misused-spread -- The Text counts code points, as the spread does.
+            index += [...insert].length;
+          } else {
+            const [key, value] = Object.entries(insert)[0]!;
+            this.text.insertEmbed(index, key, value);
+            index += 1;
+          }
+        }
+        // Inserted text took marks from where it went, as the keys' expand rules say: set the dropped ones.
+        index = to;
+        for (const { insert, attributes = {} } of runs) {
+          // oxlint-disable-next-line typescript/no-misused-spread -- The Text counts code points, as the spread does.
+          const length = typeof insert === "string" ? [...insert].length : 1;
+          for (const { insert: now, attributes: taken = {} } of this.text.toDelta(index, length)) {
+            // oxlint-disable-next-line typescript/no-misused-spread -- The Text counts code points, as the spread does.
+            const width = typeof now === "string" ? [...now].length : 1;
+            for (const key of new Set([...Object.keys(taken), ...Object.keys(attributes)])) {
+              if (!same(taken[key], attributes[key])) this.text.format(index, width, key, attributes[key] ?? null);
+            }
+            index += width;
+          }
+        }
+        for (const { offset, attributes } of lines) {
+          const at = to + offset + 1;
+          const taken = this.text.blocks(at, 0).find((block) => block.index === at)?.attributes ?? {};
+          for (const key of new Set([...Object.keys(taken), ...Object.keys(attributes)])) {
+            if (!same(taken[key], attributes[key])) this.text.formatBlocks(at, 0, key, attributes[key] ?? null);
+          }
+        }
+      });
+    } finally { this.local = false; }
+    // The Text's event compares its text before and after, so dropped formatting that ends up where
+    // the same formatting stood before is no change there; the editor dropped it all the same. From the
+    // place it left to the place it went, the editor takes the Text's formatting.
+    let from = tr.newDoc.length, end = 0;
+    tr.changes.iterChangedRanges((_fromA, _toA, fromB, toB) => { from = Math.min(from, fromB); end = Math.max(end, toB); });
+    this.refresh(from, end);
+  }
+
   /** Writes lines the editor reordered as a move, which keeps their formatting and lets typing in them follow. */
   private writeMove({ index, count, to }: LineMove, tr: Transaction): void {
     this.local = true;
@@ -624,6 +723,8 @@ export class TextBinding {
         if (!tr.docChanged) continue;
         const move = lineMove(tr);
         if (move !== undefined) { this.writeMove(move, tr); continue; }
+        const drop = this.dropOf(tr);
+        if (drop !== undefined) { this.writeDrop(drop, tr); continue; }
         this.writeEdits(editorEdits(this.mirror, tr));
         // Text the editor replaced with the same text keeps its formatting in the Text, which sends no change.
         const shown = tr.startState.field(formatting, false);

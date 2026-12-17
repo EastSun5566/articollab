@@ -54,10 +54,11 @@ after(() => { for (const view of views) view.destroy(); });
  * Two writers edit at random, each in a CodeMirror editor: typed text at UTF-16 offsets (sometimes
  * inside a surrogate pair), formatting and embeds through the Text, compositions that confirm or
  * cancel while the other writer's changes arrive, whole lines moved as a drop or a move-line command
- * writes them, which the server follows with `followMoves()`, and random delivery. After every step outside a composition the editor shows its Text
+ * writes them, which the server follows with `followMoves()`, text dragged within lines when `drops`
+ * is set, and random delivery. After every step outside a composition the editor shows its Text
  * and the Text's formatting; at the end both converge.
  */
-async function run(seed: number, steps: number) {
+async function run(seed: number, steps: number, drops = false) {
   let state = seed >>> 0;
   const pick = (n: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state % n; };
   const server = createServer(Note, { resolve: ({ batch, concurrent }) => concurrent?.followMoves("body", batch.operations) ?? batch.operations });
@@ -167,6 +168,17 @@ async function run(seed: number, steps: number) {
       writer.composition = { at, end, batches: writer.made };
       candidate(writer);
       continue;
+    } else if (action === 7 && drops && pick(2) === 0 && writer.view.state.doc.length >= 2) {
+      // As a drop writes text dragged within the editor, which never starts or ends inside a surrogate pair.
+      const doc = writer.view.state.doc;
+      const start = pick(doc.length), end = start + 1 + pick(Math.min(6, doc.length - start));
+      const spots = Array.from({ length: doc.length + 1 }, (_, index) => index).filter((index) => index < start || index > end);
+      const at = spots[pick(spots.length)];
+      const splits = (offset: number) => offset > 0 && offset < doc.length && /[\udc00-\udfff]/u.test(doc.sliceString(offset, offset + 1));
+      if (at === undefined || [start, end, at].some(splits)) continue;
+      trace.push(`${step}/${writer.index} drop ${start}-${end} at ${at}`);
+      const changes = writer.view.state.changes([{ from: start, to: end }, { from: at, insert: doc.sliceString(start, end) }]);
+      writer.view.dispatch({ changes, selection: { anchor: changes.mapPos(at, -1), head: changes.mapPos(at, 1) }, userEvent: "move.drop" });
     } else if (action === 7 && writer.view.state.doc.lines >= 2) {
       // Lines start to start + count - 1 go before line target, or to the end.
       const doc = writer.view.state.doc, total = doc.lines;
@@ -224,4 +236,7 @@ const seeds = count > 0 ? Array.from({ length: count }, (_, index) => index + 1)
 
 describe("CodeMirror sync under random edits", () => {
   for (const seed of seeds) it(`shows the Text and its formatting and converges for seed ${seed}`, async () => { await run(seed, 300); });
+  for (const seed of seeds) {
+    it(`keeps the formatting of text dragged within lines for seed ${seed}`, async () => { await run(seed, 300, true); });
+  }
 });

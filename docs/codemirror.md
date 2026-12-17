@@ -50,6 +50,8 @@ When a transaction only reorders whole lines, as dropping dragged lines or the m
 
 Of the lines that changed places, the ones the selection is in afterwards are the ones moved; without a selection in them, the shorter part. Writers need a 0.17 server: see [Upgrading](upgrading.md#moving-paragraphs).
 
+Text dragged within lines, or across them but not as whole lines, is written as a deletion and the same text inserted where it was dropped, with the marks, embeds and line attributes it had, and no marks from the text around it, which typing there would take. Unlike a line move, what other writers type in it meanwhile stays at the old place.
+
 ## Input methods
 
 While an input method such as Zhuyin or Pinyin is composing, its candidates stay in the editor and are not sent. Changes from other writers wait until the composition ends, so the input method's text is left alone.
@@ -130,7 +132,7 @@ The change is written as a batch like any other, and the editor shows it through
 
 - One editor shows one Text, the whole of it.
 - An embed shows as `"￼"` unless `decorate.embed` draws it. Deleting that character deletes the embed. Typing `"￼"` inserts a character, not an embed.
-- The extension writes only text and [line moves](#move-lines). Marks, paragraph attributes and embeds change through the Text.
+- The extension writes text, [line moves](#move-lines) and the formatting of text dragged within the editor. Otherwise marks, paragraph attributes and embeds change through the Text.
 
 The [text editor example](https://github.com/EastSun5566/articollab/blob/main/examples/README.md#text-editor) uses every part of the extension, with a toolbar for marks and paragraphs. See the [reference](reference.md#codemirror) for the exact rules.
 
