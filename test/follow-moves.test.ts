@@ -469,6 +469,26 @@ describe("concurrent.followMoves()", () => {
       }
     });
 
+    it("from the text start or to the text end, keeps to the paragraph a move the server took back left there", () => {
+      for (const [what, first, losing, from, count, expected] of [
+        // Both move to the top, so the server takes the second move back and the last paragraph stays at the end.
+        ["to the end", [1, 1, 0], [2, 1, 0], 8, 3, "Bbb\nAaa\n[Ccc]"],
+        // A copy now follows the first paragraph where its writer saw the next one, so its move away is taken back.
+        ["from the start", [2, 1, 1], [0, 1, 3], 0, 4, "[Aaa\n]Ccc\nBbb"],
+      ] as const) {
+        for (const order of ["move", "mark"] as const) {
+          const { a, b, send, settled } = writers(Marked, followMarked, (doc) => { doc.state.body.insert(0, "Aaa\nBbb\nCcc"); });
+          a.doc.state.body.moveBlocks(first[0], first[1], first[2]);
+          send(a);
+          b.doc.state.body.moveBlocks(losing[0], losing[1], losing[2]);
+          if (order === "move") send(b);
+          a.doc.state.body.format(from, count, "italic", true);
+          send(a);
+          assert.equal(settled(marked("italic")), expected, `${what}, the mark ${order === "move" ? "after" : "before"} the move taken back`);
+        }
+      }
+    });
+
     it("over text typed at the text start that the server typed again after a move to the top, which its writer undid", () => {
       for (const key of ["link", "bold"] as const) for (const undoFirst of [true, false]) {
         const { a, b, send, deliver, settled } = writers(Marked, followMarked, (doc) => { doc.state.body.insert(0, "Aaa\nBbb\nCcc"); });

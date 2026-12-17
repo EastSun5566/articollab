@@ -659,12 +659,13 @@ function movedCursor(follow: Follow, state: TextState, cursor: Cursor, placed?: 
 }
 
 /**
- * Where a cursor at the text start or end stays when other writers' moves put copies there, which
- * `isCopy` tells: next to the text the writer saw there, past the copies. Undefined when no copy
- * stands there, or when that text moved, which `movedCursor` follows.
+ * Where a cursor at the text start or end stays when other writers' moves put copies there: next to
+ * the text the writer saw there, past the copies. Undefined when no copy stands there, or when that
+ * text moved, which `movedCursor` follows. What a move the server took back left in place is no copy.
  */
-function pastCopies(follow: Follow, state: TextState, cursor: Cursor, isCopy: (id: ElementId) => boolean): Cursor | undefined {
+function pastCopies(follow: Follow, state: TextState, cursor: Cursor, copies: ReadonlySet<string>): Cursor | undefined {
   if (cursor.anchor !== null) return undefined;
+  const isCopy = (id: ElementId) => copies.has(elementKey(id));
   const step = cursor.bind === "right" ? -1 : 1;
   let skipped = false;
   for (let index = step < 0 ? state.knownLength - 1 : 0; index >= 0 && index < state.knownLength; index += step) {
@@ -721,6 +722,9 @@ function followConcurrentMoves(
   const placed = copyPlaced(placedBefore);
   let copies: Set<string> | undefined;
   const isCopy = (id: ElementId) => (copies ??= new Set([...follow.edges.values()].map(elementKey))).has(elementKey(id));
+  // Copies of moves that stand: an edge from a copy the server took back leads to what it copies.
+  let standing: Set<string> | undefined;
+  const standingCopies = () => standing ??= new Set([...follow.edges].flatMap(([key, copy]) => follow.undone?.has(key) === true ? [] : [elementKey(copy)]));
   // The Text as the operations so far leave it, once the batch has a mark to place in it; null
   // when one of them does not apply, which the server refuses anyway.
   const results: DocumentOperation<SchemaShape>[] = [];
@@ -779,8 +783,8 @@ function followConcurrentMoves(
           return copy === undefined || elementKey(followElement(follow, cursor.anchor!)) !== elementKey(copy) ? undefined
             : Object.freeze({ anchor: copy, bind: cursor.bind });
         };
-        const startStays = stays(operation.start) ?? pastCopies(follow, state, operation.start, isCopy);
-        const endStays = stays(operation.end) ?? pastCopies(follow, state, operation.end, isCopy);
+        const startStays = stays(operation.start) ?? pastCopies(follow, state, operation.start, standingCopies());
+        const endStays = stays(operation.end) ?? pastCopies(follow, state, operation.end, standingCopies());
         // Only a mark wholly in moved text follows it; one reaching outside keeps to what did not move.
         const start = startStays === undefined ? movedCursor(follow, state, operation.start, placed) : undefined;
         const end = endStays === undefined ? movedCursor(follow, state, operation.end, placed) : undefined;
