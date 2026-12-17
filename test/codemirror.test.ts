@@ -894,6 +894,67 @@ describe("CodeMirror line moves", () => {
     assert.deepEqual(textFormatting(e.view.state), before);
   });
 
+  it("keeps the marks, images and line attributes of text dropped within lines", async (t) => {
+    const { writer } = moveNetwork();
+    const a = writer();
+    a.doc.transact(() => {
+      a.doc.state.body.insert(0, "x bold y z");
+      a.doc.state.body.format(2, 4, "bold", true);
+    });
+    const history: UndoManager = createUndoManager(a.doc);
+    t.after(() => { history.destroy(); });
+    const e = editor(t, a.doc, { history });
+    // Bold dropped at the end, then plain text dropped at the end of the bold run, which typing there would join.
+    drop(e, 2, 6, 10);
+    assert.equal(a.doc.state.body.toString(), "x  y zbold");
+    assert.deepEqual(a.doc.state.body.toDelta(), [{ insert: "x  y z" }, { insert: "bold", attributes: { bold: true } }]);
+    history.stopCapturing();
+    drop(e, 3, 5, 10);
+    assert.deepEqual(a.doc.state.body.toDelta(), [{ insert: "x  z" }, { insert: "bold", attributes: { bold: true } }, { insert: "y " }]);
+    await settle();
+    e.check();
+    assert.deepEqual(marks(e.view), [[4, 8, { bold: true }]]);
+    // Each drop undoes in one step.
+    assert.equal(undo(history)(e.view), true);
+    await settle();
+    e.check();
+    assert.equal(a.doc.state.body.toString(), "x  y zbold");
+    assert.deepEqual(marks(e.view), [[6, 10, { bold: true }]]);
+    assert.equal(undo(history)(e.view), true);
+    await settle();
+    e.check();
+    assert.equal(a.doc.state.body.toString(), "x bold y z");
+    assert.deepEqual(marks(e.view), [[2, 6, { bold: true }]]);
+    // An image and a line break with its heading, dropped into another line.
+    const b = writer();
+    b.doc.transact(() => {
+      b.doc.state.body.insert(0, "ab\ncd\nef");
+      b.doc.state.body.insertEmbed(1, "image", { src: "a.png" });
+      b.doc.state.body.formatBlocks(4, 0, "heading", 1);
+    });
+    const f = editor(t, b.doc);
+    drop(f, 1, 5, 8);
+    assert.equal(b.doc.state.body.toString(), "ad\ne\ufffcb\ncf");
+    assert.deepEqual(b.doc.state.body.embedAt(4), { image: { src: "a.png" } });
+    assert.deepEqual(b.doc.state.body.blocks().map(({ attributes }) => attributes), [{}, {}, { heading: 1 }]);
+    await settle();
+    f.check();
+    assert.deepEqual(lines(f.view), [[7, { heading: 1 }]]);
+    assert.deepEqual(textFormatting(f.view.state).embeds.map(({ from }) => from), [4]);
+    // Linked images dropped where the Text had the same before: its event shows no change there.
+    const c = writer();
+    c.doc.transact(() => {
+      c.doc.state.body.insert(0, "ab\nc");
+      for (const [at, src] of [[4, "6.png"], [5, "17.png"], [6, "19.png"]] as const) c.doc.state.body.insertEmbed(at, "image", { src });
+      c.doc.state.body.format(4, 2, "link", "https://example.com");
+    });
+    const g = editor(t, c.doc);
+    drop(g, 1, 6, 7);
+    await settle();
+    g.check();
+    assert.deepEqual(marks(g.view), [[5, 7, { link: "https://example.com" }]]);
+  });
+
   it("writes typing, a dropped run of text and rewritten lines as before", (t) => {
     const { writer } = moveNetwork();
     const a = writer();
