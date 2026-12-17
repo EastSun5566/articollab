@@ -444,6 +444,31 @@ describe("concurrent.followMoves()", () => {
       }
     });
 
+    it("from the text start or to the text end, keeps to the text its writer saw there, past paragraphs moved there", () => {
+      // Italic expands at both ends, so a mark over the first or last text runs from the text start or to its end.
+      for (const [what, move, typed, from, count, expected] of [
+        ["from the start, with a paragraph moved to the top", [2, 1, 0], [0, "xy"], 0, 3, "Ccc[\nxyA]aa\nBbb"],
+        ["from the start, over the typing only", [2, 1, 0], [0, "xy"], 0, 2, "Ccc[\nxy]Aaa\nBbb"],
+        ["to the end, with a paragraph moved to the end", [0, 1, 3], [11, "z"], 10, 2, "Bbb\nCc[cz\n]Aaa"],
+        ["to the end, over the whole last paragraph", [1, 1, 3], [11, "z"], 8, 4, "Aaa\n[Cccz]\nBbb"],
+        // What moved away from there, the mark follows, as before.
+        ["from the start, with the first paragraph moved away", [0, 1, 3], [0, "xy"], 0, 3, "Bbb\nCcc\n[xyA]aa"],
+        ["to the end, with the last paragraph moved away", [2, 1, 0], [11, "z"], 10, 2, "Cc[cz]\nAaa\nBbb"],
+      ] as const) {
+        for (const order of ["move", "typing", "mark"] as const) {
+          const { a, b, send, settled } = writers(Marked, followMarked, (doc) => { doc.state.body.insert(0, "Aaa\nBbb\nCcc"); });
+          b.doc.state.body.moveBlocks(move[0], move[1], move[2]);
+          if (order === "move") send(b);
+          a.doc.state.body.insert(typed[0], typed[1]);
+          send(a);
+          if (order === "typing") send(b);
+          a.doc.state.body.format(from, count, "italic", true);
+          send(a);
+          assert.equal(settled(marked("italic")), expected, `${what}, move ${order === "mark" ? "last" : order === "move" ? "first" : "after the typing"}`);
+        }
+      }
+    });
+
     it("over text typed at the text start that the server typed again after a move to the top, which its writer undid", () => {
       for (const key of ["link", "bold"] as const) for (const undoFirst of [true, false]) {
         const { a, b, send, deliver, settled } = writers(Marked, followMarked, (doc) => { doc.state.body.insert(0, "Aaa\nBbb\nCcc"); });

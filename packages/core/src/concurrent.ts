@@ -658,6 +658,24 @@ function movedCursor(follow: Follow, state: TextState, cursor: Cursor, placed?: 
   return undefined;
 }
 
+/**
+ * Where a cursor at the text start or end stays when other writers' moves put copies there, which
+ * `isCopy` tells: next to the text the writer saw there, past the copies. Undefined when no copy
+ * stands there, or when that text moved, which `movedCursor` follows.
+ */
+function pastCopies(follow: Follow, state: TextState, cursor: Cursor, isCopy: (id: ElementId) => boolean): Cursor | undefined {
+  if (cursor.anchor !== null) return undefined;
+  const step = cursor.bind === "right" ? -1 : 1;
+  let skipped = false;
+  for (let index = step < 0 ? state.knownLength - 1 : 0; index >= 0 && index < state.knownLength; index += step) {
+    const id = state.knownIdAt(index);
+    if (isCopy(id)) { skipped ||= state.has(id); continue; }
+    if (hasMoved(follow, id)) return undefined;
+    if (state.has(id)) return skipped ? Object.freeze({ anchor: id, bind: step < 0 ? "left" : "right" }) : undefined;
+  }
+  return undefined;
+}
+
 /** Runs of consecutive elements as delete ranges. */
 function rangesOf(ids: readonly ElementId[]): TextIdRange[] {
   const ranges: { start: ElementId; count: number }[] = [];
@@ -754,13 +772,15 @@ function followConcurrentMoves(
       }
       case "text/mark": {
         running ??= textApplying(state, path, results.filter((each) => each.path === path));
-        // Text typed again where its writer saw it did not move: an end there goes to the copy.
+        // Text typed again where its writer saw it did not move: an end there goes to the copy. Nor
+        // did the text start or end where other writers' moves put copies: an end there goes past them.
         const stays = (cursor: Cursor): Cursor | undefined => {
           const copy = cursor.anchor === null ? undefined : stayed.get(elementKey(cursor.anchor));
           return copy === undefined || elementKey(followElement(follow, cursor.anchor!)) !== elementKey(copy) ? undefined
             : Object.freeze({ anchor: copy, bind: cursor.bind });
         };
-        const startStays = stays(operation.start), endStays = stays(operation.end);
+        const startStays = stays(operation.start) ?? pastCopies(follow, state, operation.start, isCopy);
+        const endStays = stays(operation.end) ?? pastCopies(follow, state, operation.end, isCopy);
         // Only a mark wholly in moved text follows it; one reaching outside keeps to what did not move.
         const start = startStays === undefined ? movedCursor(follow, state, operation.start, placed) : undefined;
         const end = endStays === undefined ? movedCursor(follow, state, operation.end, placed) : undefined;
