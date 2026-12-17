@@ -56,6 +56,7 @@ export {
   type MapOperation,
   type MapSetOperation,
   type MapSnapshotData,
+  type MapUpdateFields,
   type MapUpdateOperation,
   type MapUpdateOptions,
 } from "./map.ts";
