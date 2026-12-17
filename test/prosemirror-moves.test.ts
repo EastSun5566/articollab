@@ -1,14 +1,15 @@
 // Paragraph moves in a ProseMirror editor: a change that only reorders whole paragraphs, such as a
 // drop, is written as text.moveBlocks(), so that typing another writer does in them follows them.
+// Text dropped within paragraphs keeps the marks, embeds and paragraph attributes the slice carries.
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
 import { setBlockType, toggleMark } from "prosemirror-commands";
 import { wrapInList } from "prosemirror-schema-list";
-import { NodeSelection, TextSelection } from "prosemirror-state";
+import { NodeSelection, TextSelection, type Selection } from "prosemirror-state";
 
 import { createUndoManager, type DocumentOperation, type ServerResolver } from "@articollab/core";
 import { textToDoc } from "@articollab/prosemirror";
-import { editorSchema, json, network, Note } from "./prosemirror-helpers.ts";
+import { editorSchema, imageMapping, json, network, Note } from "./prosemirror-helpers.ts";
 
 type Shape = typeof Note.definition;
 type Writer = ReturnType<ReturnType<typeof network>["writer"]>;
@@ -19,7 +20,9 @@ after(() => { for (const each of networks) each.destroy(); });
 const follow: ServerResolver<Shape> = ({ batch, concurrent }) => concurrent?.followMoves("body", batch.operations) ?? batch.operations;
 
 const lines = (w: Writer) => w.doc.state.body.toString().split("\n");
-const showsText = (w: Writer) => { assert.equal(json(w.state), JSON.stringify(textToDoc(w.doc.state.body, editorSchema).toJSON())); };
+const showsText = (w: Writer, mapping?: typeof imageMapping) => {
+  assert.equal(json(w.state), JSON.stringify(textToDoc(w.doc.state.body, editorSchema, mapping).toJSON()));
+};
 /** Whether the writer's latest batch copies text, as a move does. */
 const moved = (w: Writer) => (w.outbox.at(-1)?.operations ?? []).some((operation: DocumentOperation<Shape>) =>
   operation.type === "text/insert" && operation.copyOf !== undefined);
@@ -201,5 +204,59 @@ describe("ProseMirror paragraph moves", () => {
     empty.run(setBlockType(nodes.heading!, { level: 1 }));
     assert.ok(!moved(empty));
     assert.deepEqual(empty.doc.state.body.blocks().map(({ attributes }) => attributes), [{ heading: 1 }, { heading: 1 }]);
+  });
+});
+
+describe("ProseMirror drops within paragraphs", () => {
+  /** Drops the selected content at `at`, as prosemirror-view does when a drag moves it within the editor. */
+  function drag(w: Writer, selection: Selection, at: number) {
+    const slice = selection.content();
+    const tr = w.state.tr.setSelection(selection).deleteSelection();
+    const pos = tr.mapping.map(at);
+    if (slice.openStart === 0 && slice.openEnd === 0 && slice.content.childCount === 1) tr.replaceRangeWith(pos, pos, slice.content.firstChild!);
+    else tr.replaceRange(pos, pos, slice);
+    w.view.dispatch(tr.setMeta("uiEvent", "drop"));
+  }
+
+  it("keeps the marks of dragged text, and adds none from where it goes", () => {
+    const { a } = paragraphs(["x bold y z"]);
+    a.doc.state.body.format(2, 4, "bold", true);
+    drag(a, TextSelection.create(a.state.doc, 3, 7), 11);
+    assert.deepEqual(a.doc.state.body.toDelta(), [{ insert: "x  y z" }, { insert: "bold", attributes: { bold: true } }]);
+    showsText(a);
+    // Plain text dropped at the end of the bold run, which typing there would join.
+    drag(a, TextSelection.create(a.state.doc, 4, 6), 11);
+    assert.deepEqual(a.doc.state.body.toDelta(), [{ insert: "x  z" }, { insert: "bold", attributes: { bold: true } }, { insert: "y " }]);
+    showsText(a);
+  });
+
+  it("keeps a dragged image an image, with its marks", () => {
+    const net = open();
+    const a = net.writer({ mapping: imageMapping });
+    a.doc.transact(() => {
+      a.doc.state.body.insert(0, "ab cd");
+      a.doc.state.body.insertEmbed(1, "image", { src: "a.png" });
+      a.doc.state.body.format(0, 3, "bold", true);
+    });
+    drag(a, NodeSelection.create(a.state.doc, 2), 7);
+    assert.deepEqual(a.doc.state.body.toDelta(), [
+      { insert: "ab", attributes: { bold: true } }, { insert: " cd" }, { insert: { image: { src: "a.png" } }, attributes: { bold: true } },
+    ]);
+    showsText(a, imageMapping);
+  });
+
+  it("keeps the marks and heading of text dragged across paragraphs", () => {
+    const { a } = paragraphs(["ab", "cd", "ef"]);
+    a.doc.transact(() => {
+      a.doc.state.body.format(1, 3, "italic", true);
+      a.doc.state.body.formatBlocks(3, 0, "heading", 1);
+    });
+    // From "b" in the first paragraph to "c" in the heading, dropped between "e" and "f".
+    drag(a, TextSelection.create(a.state.doc, 2, 6), 10);
+    assert.deepEqual(a.doc.state.body.toDelta(), [
+      { insert: "ad\ne" }, { insert: "b", attributes: { italic: true } }, { insert: "\n" }, { insert: "c", attributes: { italic: true } }, { insert: "f" },
+    ]);
+    assert.deepEqual(a.doc.state.body.blocks().map(({ attributes }) => attributes), [{}, {}, { heading: 1 }]);
+    showsText(a);
   });
 });
