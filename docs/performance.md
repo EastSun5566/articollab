@@ -39,7 +39,7 @@ These numbers come from Articollab 0.17 with Node 26, on a 4-core Intel Xeon (2.
 
 **Reading the whole document.** `toArray()` and `toString()` copy everything. Reading a whole 50,000-item List costs more than 100 edits. Instead, update the view from change events. See [Update a list view incrementally](transactions.md#update-a-list-view-incrementally). In React, select only the value a component needs. See [React](react.md).
 
-**Text with many scattered deletions.** A Text keeps every deleted character's ID, so later edits can be placed correctly. When deletions are scattered, typing slows down. In the table above, typing is about 100 times slower when every other character was deleted than when one block was deleted. This happens with long, heavily edited documents. Splitting one very long Text into several, such as one per section, keeps each part smaller.
+**Text with many scattered deletions.** A Text keeps every deleted character's ID, so later edits can be placed correctly. When deletions are scattered, typing slows down. In the table above, at 8,192 characters, typing is about 100 times slower when every other character was deleted than when one block was deleted, and the gap grows with the document. This happens with long, heavily edited documents. Splitting one very long Text into several, such as one per section, keeps each part smaller.
 
 **Saved size.** Checkpoints are JSON with repeated field names, and gzip makes them about 19 times smaller. Restoring takes about the same time either way, because decoding takes most of it. Compress checkpoints in your store if storage or transfer size matters.
 
