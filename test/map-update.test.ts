@@ -79,6 +79,21 @@ describe("map.update()", () => {
     assert.equal(a.outbox.length, 2); // Only the two sets.
   });
 
+  it("lets TypeScript remove only optional fields", () => {
+    const { writer } = setup();
+    const a = writer();
+    // @ts-expect-error -- `title` is required, so it cannot be removed.
+    assert.throws(() => a.doc.state.cards.update("c1", { title: undefined }), PayloadValidationError);
+    const Plain = defineDocument({ cards: map<Card>() });
+    const server = createServer(Plain);
+    const doc = createClient(Plain, { clientId: server.openClient(), onBatch() {} });
+    doc.state.cards.set("c1", card("Write docs", { note: "draft" }));
+    assert.equal(doc.state.cards.update("c1", { note: undefined }), true);
+    assert.deepEqual(doc.state.cards.get("c1"), card("Write docs"));
+    a.doc.state.loose.set("x", { y: 1 });
+    assert.equal(a.doc.state.loose.update("x", { y: undefined, z: 2 }), true);
+  });
+
   it("checks the merged value against the payload schema", () => {
     const { writer } = setup();
     const a = writer();

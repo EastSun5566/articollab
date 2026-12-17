@@ -122,6 +122,24 @@ const text = (doc: Doc) => doc.state.body.toString();
 const proposal = (doc: Doc, key: string): Proposal | undefined => doc.state.proposals.get(key);
 const statusOf = (result: Approval) => result.ok ? result.proposal.status : result.proposal?.status;
 
+test("a conflict reports the current text even when it became emoji", async (t) => {
+  const { url } = await app(t);
+  const [alice, bob] = [await session(url), await session(url)];
+  const a = await writer(t, url, alice), b = await writer(t, url, bob);
+  const original = "a" + "x".repeat(298) + "b";
+  a.doc.state.body.insert(0, `[${original}]`);
+  const key = proposeText(a.doc, original, "short");
+  await until(() => proposal(b.doc, key)?.status === "pending", "Bob to see the proposal");
+  // 298 emoji: 300 code points, as the proposal counts, but 598 UTF-16 code units.
+  b.doc.state.body.delete(2, 298);
+  b.doc.state.body.insert(2, "🍊".repeat(298));
+  await b.sync();
+  const conflict = await approveAs(url, bob, key, revisionOf(b.doc, key));
+  assert.equal(conflict.ok, false);
+  assert.deepEqual(conflict.proposal?.status === "conflict" && [conflict.proposal.reason, conflict.proposal.current],
+    ["The selected text changed.", "a" + "🍊".repeat(298) + "b"]);
+});
+
 test("a replacement is proposed, approved by someone else after other edits, and revised after a conflict", async (t) => {
   const { url, data, server } = await app(t);
   const [alice, bob] = [await session(url), await session(url)];

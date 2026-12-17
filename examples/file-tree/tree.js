@@ -60,7 +60,9 @@ export function isWithin(parentOf, id, ancestor) {
 }
 
 /**
- * `name`, or the first of `name (2)`, `name (3)`… that is not taken. The number goes before the extension.
+ * `name`, or the first of `name (2)`, `name (3)`… that is not taken. The number goes before the
+ * extension. To keep within the length limit, the part before the extension is shortened, or the
+ * whole name when the extension leaves no room for even one character.
  * @param {ReadonlySet<string>} taken @param {string} name
  */
 export function uniqueName(taken, name) {
@@ -68,9 +70,23 @@ export function uniqueName(taken, name) {
   const dot = name.lastIndexOf(".");
   const [base, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
   for (let n = 2; ; n++) {
-    const candidate = `${base} (${n})${extension}`;
+    const number = ` (${n})`;
+    const shortBase = shorten(base, MAX_NAME_LENGTH - number.length - extension.length);
+    const candidate = shortBase === ""
+      ? `${shorten(name, MAX_NAME_LENGTH - number.length)}${number}`
+      : `${shortBase}${number}${extension}`;
     if (!taken.has(candidate)) return candidate;
   }
+}
+
+/** The start of `text` within `length` UTF-16 units, without splitting a character. @param {string} text @param {number} length */
+function shorten(text, length) {
+  let result = "";
+  for (const character of text) {
+    if (result.length + character.length > length) break;
+    result += character;
+  }
+  return result;
 }
 
 /** @param {TreeDocument} doc @param {string} id */

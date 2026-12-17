@@ -27,6 +27,20 @@ export type MapFields<T extends JsonValue> = T extends readonly unknown[]
     ? { readonly [K in keyof T]?: T[K] | undefined }
     : never;
 
+/** The keys of `T` that it lets you leave out. */
+type OptionalKeys<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? K : never }[keyof T];
+
+/**
+ * Fields that `update()` sets for a Map value of type `T`: every field optional. Only a field `T`
+ * marks optional may be `undefined`, which removes it. With `exactOptionalPropertyTypes`, TypeScript
+ * also refuses an explicit `undefined` for a required field.
+ */
+export type MapUpdateFields<T extends JsonValue> = T extends readonly unknown[]
+  ? never
+  : T extends { readonly [key: string]: JsonValue }
+    ? { readonly [K in keyof T]?: K extends OptionalKeys<T> ? T[K] | undefined : T[K] }
+    : never;
+
 export interface MapUpdateOptions<T extends JsonValue> {
   /**
    * Fields that must still hold these values, or be absent where the value is `undefined`. The
@@ -80,12 +94,12 @@ export interface MapCollection<T extends JsonValue> extends Iterable<[string, T]
   has(key: string): boolean;
   set(key: string, value: T): void;
   /**
-   * Sets some top-level fields of an object value, keeping the others; `undefined` removes a field.
+   * Sets some top-level fields of an object value, keeping the others; `undefined` removes an optional field.
    * Returns false, recording nothing, if the key is absent here or `expect` does not hold here. The
    * server applies the fields to the value it has, and rejects the batch if the key is gone by then,
    * `expect` no longer holds or the result fails the payload schema.
    */
-  update(key: string, fields: MapFields<T>, options?: MapUpdateOptions<T>): boolean;
+  update(key: string, fields: MapUpdateFields<T>, options?: MapUpdateOptions<T>): boolean;
   /** Records a delete even when the key is absent here; returns whether it was present here. */
   delete(key: string): boolean;
   /** Deletes every key visible here, in one batch. */
@@ -390,7 +404,7 @@ export class RuntimeMap<T extends JsonValue> implements MapCollection<T> {
     this.mutate(operation);
   }
 
-  update(key: string, fields: MapFields<T>, options: MapUpdateOptions<T> = {}): boolean {
+  update(key: string, fields: MapUpdateFields<T>, options: MapUpdateOptions<T> = {}): boolean {
     requireKey(key);
     this.beforeMutation();
     const operation = updateOperation(this.path, key, fields, options.expect);

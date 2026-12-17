@@ -83,6 +83,17 @@ describe("Folder tree helpers", () => {
     assert.equal(uniqueName(new Set(["notes.md", "notes (2).md"]), "notes.md"), "notes (3).md");
     assert.equal(uniqueName(new Set([".env"]), ".env"), ".env (2)");
     assert.equal(uniqueName(new Set(), "x"), "x");
+    // A unique name keeps to the 100-character limit, shortening the name before its extension.
+    const long = "n".repeat(97) + ".md";
+    assert.equal(uniqueName(new Set([long]), long), "n".repeat(93) + " (2).md");
+    const longExtension = "a." + "e".repeat(98);
+    assert.equal(uniqueName(new Set([longExtension]), longExtension), "a." + "e".repeat(94) + " (2)");
+    // When not even the first character fits before the extension, the whole name is shortened.
+    const tight = "😀." + "e".repeat(94);
+    assert.equal(uniqueName(new Set([tight]), tight), "😀." + "e".repeat(93) + " (2)");
+    // An emoji is not split in half.
+    const emoji = "x" + "😀".repeat(49) + ".md";
+    assert.equal(uniqueName(new Set([emoji]), emoji), "x" + "😀".repeat(46) + " (2).md");
     for (const bad of ["", "  ", "a/b", "x".repeat(101)]) assert.throws(() => normalizeName(bad), RangeError);
     const n = network(), w = n.writer();
     assert.throws(() => { w.doc.state.names.set("seed-notes", "a/b"); }, PayloadValidationError);
@@ -143,6 +154,17 @@ describe("Folder tree under concurrent edits", () => {
     const expected = ["docs/", "docs/notes (2).md", "docs/notes.md", "src/", "README.md", "todo (2).md", "todo.md"];
     assert.deepEqual([a.paths(), b.paths(), n.serverPaths()], [expected, expected, expected]);
     assert.deepEqual(b.notices, ["Renamed to “todo (2).md”: the name was taken.", "Renamed to “notes (2).md”: the name was taken."]);
+  });
+
+  it("shortens a name that a number would make too long", () => {
+    const n = network(), a = n.writer(), b = n.writer();
+    const name = "n".repeat(97) + ".md";
+    createNode(a.doc, ROOT, "file", name);
+    createNode(b.doc, ROOT, "file", name);
+    a.send(); b.send();
+    a.receive(); b.receive();
+    const expected = ["docs/", "docs/notes.md", "src/", "src/index.ts", "n".repeat(93) + " (2).md", name, "README.md"];
+    assert.deepEqual([a.paths(), b.paths(), n.serverPaths()], [expected, expected, expected]);
   });
 
   it("never changes a node's kind, so a folder with children cannot become a file", () => {

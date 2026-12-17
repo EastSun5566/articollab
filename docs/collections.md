@@ -119,7 +119,7 @@ Each key is decided on its own, by server order: the last `set` or `delete` the 
 
 ### Change some fields
 
-When a Map holds objects, `update(key, fields)` changes only the top-level fields it names and keeps the rest. A field set to `undefined` is removed. The server applies the fields to the value it has, so another writer's concurrent change to another field is kept:
+When a Map holds objects, `update(key, fields)` changes only the top-level fields it names and keeps the rest. An optional field set to `undefined` is removed. TypeScript refuses `undefined` for a required field when `exactOptionalPropertyTypes` is on. The server applies the fields to the value it has, so another writer's concurrent change to another field is kept:
 
 ```ts
 const Board = defineDocument({ cards: map<{ title: string; column: string; owner: string | null; note?: string }>() });
