@@ -89,7 +89,7 @@ The benchmark builds the packages. Collection workloads run in separate worker p
 | `pnpm bench` | Local edits, sync, receive, snapshots and heap for List and Text at 1,000 to 50,000 elements |
 | `pnpm bench --prosemirror` | A keystroke in a ProseMirror editor at 5,000 and 50,000 characters, written locally and received by another writer |
 | `pnpm bench --prosemirror --fragmented-paste` | A keystroke into a long paste with deletions at the end or scattered throughout |
-| `pnpm bench --list-move` | Moving an element locally and receiving the move, with and without an observer |
+| `pnpm bench --list-move` | Moving an element locally and receiving the move, each with and without an observer |
 | `pnpm bench --extended` | Fragmented Text up to 100,000 code points, and server submission with large history |
 | `pnpm bench --checkpoint-storage` | Server checkpoint size and save/restore time as JSON, gzip and Brotli |
 | `pnpm bench --concurrent` | The resolver's `concurrent` helpers on fragmented Text of 10,000 and 100,000 code points, with up to 1,000 retained commits concurrent with the batch |

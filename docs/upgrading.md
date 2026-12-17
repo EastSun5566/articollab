@@ -156,4 +156,4 @@ Do not try to make moved data readable by an older runtime by removing the `move
 
 Guides for older releases are in the [repository history](https://github.com/EastSun5566/articollab/blob/v0.9.0/docs/recovery.md).
 
-[Previous: Core reference](reference.md) · [Next: FAQ](faq.md)
+[Previous: Core reference](reference.md) · [Next: Performance](performance.md)
