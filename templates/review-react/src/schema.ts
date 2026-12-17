@@ -67,7 +67,9 @@ function isProposal(input: unknown): input is Proposal {
   const revisionKeys = Object.hasOwn(value, "revision") ? ["revision"] : [];
   if (revisionKeys.length > 0 && !isProposalRevision(value.revision)) return false;
   if (value.kind === "replace") {
-    if (status === "conflict" && value.current !== null && !(typeof value.current === "string" && value.current.length <= MAX_REPLACEMENT + 1)) return false;
+    // The text approval found: up to MAX_REPLACEMENT characters and "…", counted like the proposal's text.
+    if (status === "conflict" && value.current !== null &&
+      !(typeof value.current === "string" && Array.from(value.current).length <= MAX_REPLACEMENT + 1)) return false;
     return hasExactly(value, ["kind", "by", ...revisionKeys, "start", "end", "original", "replacement", ...statusKeys]) &&
       isCursor(value.start) && isCursor(value.end) && isLine(value.original) && isLine(value.replacement);
   }
