@@ -14,4 +14,5 @@
 - [Comments](comments.md)
 - [Core reference](reference.md)
 - [Upgrading](upgrading.md)
+- [Performance](performance.md)
 - [FAQ](faq.md)

@@ -30,7 +30,7 @@ const pendingListScenarios = ["object-remote-set-pending-same", "object-remote-s
   "object-remote-replace-pending-same", "object-remote-replace-pending-disjoint", "object-json-mixed-ack"] as const;
 const pendingTextScenarios = ["remote-replace-pending-same", "remote-replace-pending-disjoint", "value-json-mixed-ack"] as const;
 type ReconciliationScenario = typeof pendingListScenarios[number] | typeof pendingTextScenarios[number];
-const listMoveScenarios = ["list-local-move", "list-remote-move", "list-remote-move-observed"] as const;
+const listMoveScenarios = ["list-local-move", "list-local-move-observed", "list-remote-move", "list-remote-move-observed"] as const;
 type ListMoveScenario = typeof listMoveScenarios[number];
 const extendedScenarios = ["local-insert", "local-delete", "bulk-delete", "remote-replace",
   "remote-noop-delete", "pending-replay", "client-decode-restore", "server-decode-restore", "retained-heap"] as const;
@@ -420,10 +420,18 @@ function listMoveTrial(api: Api, snapshot: DocumentSnapshot<Shape>, scenario: Li
   const order = [...snapshot.data.items.values];
   const from = order.length - 1, to = from - 1;
   const seedRange = snapshot.data.items.idList[0]!;
-  const measureLocal = scenario === "list-local-move";
+  const measureLocal = scenario === "list-local-move" || scenario === "list-local-move-observed";
   const mirror = scenario === "list-remote-move-observed" ? [...order] : undefined;
   const events: ListChangeEvent<string>[] = [];
   if (mirror !== undefined) peer.state.items.observe((event) => { events.push(event); });
+  let localMoves = 0;
+  if (scenario === "list-local-move-observed") {
+    writer.state.items.observe((event) => {
+      assert.equal(event.changes.length, 1);
+      assert.equal(event.changes[0]!.type, "move");
+      localMoves++;
+    });
+  }
   let writerServerChanges = 0, peerSeq = 0, peerChanges = 0;
   writer.on("change", (event) => { if (event.origin === "server") writerServerChanges++; });
   peer.on("change", (event) => {
@@ -439,6 +447,7 @@ function listMoveTrial(api: Api, snapshot: DocumentSnapshot<Shape>, scenario: Li
     const localStart = measureLocal ? performance.now() : 0;
     writer.state.items.move(from, to);
     if (measureLocal) elapsed += performance.now() - localStart;
+    if (scenario === "list-local-move-observed") assert.equal(localMoves, index + 1);
 
     assert.equal(batches.length, index + 1);
     const batch = api.decodeClientBatch(schema, JSON.parse(JSON.stringify(batches[index])));
@@ -1289,7 +1298,7 @@ async function main(args: string[]): Promise<void> {
         row.max.toFixed(digits), row.unit, row.snapshotBytes, row.checkpointBytes].join("\t"));
     }
     if (values.extended) console.log("Extended: text size is visible code points; history size is commit capacity. Restore measures decode + constructor, excluding JSON.parse.");
-    if (values["list-move"]) console.log("List moves swap the last two elements. Observed receive includes event creation and collection.");
+    if (values["list-move"]) console.log("List moves swap the last two elements. Observed moves include event creation and collection.");
     else console.log("Retained heap is a signed GC estimate, not peak memory, allocations or RSS. Results are not an SLA.");
   }
 }

@@ -169,7 +169,7 @@ describe("collection benchmark", () => {
     await assert.rejects(run([...args, "--extended"]), /--prosemirror is a separate mode/);
   });
 
-  it("reports just the three List move smoke workloads", async () => {
+  it("reports just the four List move smoke workloads", async () => {
     const args = ["--expose-gc", script, "--list-move", "--smoke"];
     const output = await run([...args, "--json"]);
     assert.equal(output.stderr, "");
@@ -180,7 +180,7 @@ describe("collection benchmark", () => {
     assert.ok(Array.isArray(report.results));
     const rows = report.results.map((input: unknown) => record(input));
     assert.deepEqual(rows.map(({ scenario }) => scenario),
-      ["list-local-move", "list-remote-move", "list-remote-move-observed"]);
+      ["list-local-move", "list-local-move-observed", "list-remote-move", "list-remote-move-observed"]);
     for (const row of rows) {
       assert.equal(row.kind, "list");
       assert.equal(row.size, 32);
