@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { WebSocket as NodeWebSocket } from "ws";
 import type { ClientDocument } from "@articollab/core";
-import { connectSync, createHttpTransport, createWebSocketTransport } from "@articollab/sync";
+import { connectSync, createHttpTransport, createWebSocketTransport, openServer } from "@articollab/sync";
+import { openFileServerStore } from "@articollab/sync/node";
 import { addCard, cardsIn, moveCard } from "../src/board.ts";
 import { approve, proposeMove, proposeReplacement, rangeOf, type Approval } from "../src/proposals.ts";
 import { Review, type Proposal, type Shape } from "../src/schema.ts";
@@ -78,8 +79,34 @@ async function httpWriter(t: TestContext, url: string, cookie: string) {
 }
 
 /** Approves as the person with `cookie`, through the page's own helper. */
-function approveAs(url: string, cookie: string, key: string): Promise<Approval> {
-  return approve("plan", key, (input, init) => fetch(input, { ...init, headers: { ...init?.headers, cookie } }), url);
+function approveAs(url: string, cookie: string, key: string, revision: string | null): Promise<Approval> {
+  return approve("plan", key, revision, (input, init) => fetch(input, { ...init, headers: { ...init?.headers, cookie } }), url);
+}
+
+function postApproval(url: string, cookie: string, body: object): Promise<Response> {
+  return fetch(url + "/review/plan/approve", {
+    method: "POST", headers: { "Content-Type": "application/json", cookie }, body: JSON.stringify(body),
+  });
+}
+
+function revisionOf(doc: Doc, key: string): string {
+  const revision = doc.state.proposals.get(key)?.revision;
+  assert.ok(revision, "the writer has the server's revision");
+  return revision;
+}
+
+async function assertStaleApproval(url: string, cookie: string, key: string, revision: string, current: Doc) {
+  const snapshot = current.checkpoint().snapshot;
+  const response = await postApproval(url, cookie, { key, revision });
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), {
+    error: "This proposal has changed. Review the current version before approving.",
+    proposal: current.state.proposals.get(key),
+  });
+  const catchUp = await fetch(`${url}/sync/plan/commits?since=${snapshot.serverSeq}`, { headers: { cookie } });
+  assert.equal(catchUp.status, 200);
+  assert.deepEqual(await catchUp.json(), [], "an outdated approval must make no commit");
+  assert.deepEqual(current.checkpoint().snapshot, snapshot);
 }
 
 /** Proposes replacing the first `original` in the note. */
@@ -102,53 +129,58 @@ test("a replacement is proposed, approved by someone else after other edits, and
   a.doc.state.body.insert(0, "The meeting is on Friday.");
   const key = proposeText(a.doc, "Friday", "Monday");
   await until(() => proposal(b.doc, key)?.status === "pending", "Bob to see the proposal");
+  const revision = revisionOf(b.doc, key);
   assert.equal(text(b.doc), "The meeting is on Friday.", "proposing changes nothing yet");
 
   for (const missing of ["nothing", "constructor", "__proto__"]) {
-    const result = await approveAs(url, bob, missing);
+    const result = await approveAs(url, bob, missing, null);
     assert.deepEqual([result.ok, !result.ok && result.error], [false, "There is no such proposal."], missing);
   }
-  const own = await approveAs(url, alice, key);
+  const own = await approveAs(url, alice, key, revision);
   assert.deepEqual([own.ok, own.ok ? "" : own.error], [false, "Someone else must approve your proposal."]);
 
   // Bob edits before the selection, then approves: the replacement follows the text.
   b.doc.state.body.insert(0, "Note: ");
   await b.sync();
-  const approved = await approveAs(url, bob, key);
+  const approved = await approveAs(url, bob, key, revision);
   assert.equal(statusOf(approved), "applied");
   await until(() => text(a.doc) === "Note: The meeting is on Monday." && proposal(a.doc, key)?.status === "applied", "Alice to see it applied");
 
   // The response was lost, so Bob approves again: nothing changes.
-  assert.equal(statusOf(await approveAs(url, bob, key)), "applied");
+  assert.equal(statusOf(await approveAs(url, bob, key, revision)), "applied");
   await b.sync();
   assert.equal(text(b.doc), "Note: The meeting is on Monday.");
 
   // A conflict: Bob changes a character inside the selection before approving.
   const word = proposeText(a.doc, "meeting", "call");
   await until(() => proposal(b.doc, word) !== undefined, "Bob to see the second proposal");
+  const previous = revisionOf(b.doc, word);
   b.doc.state.body.delete(b.doc.state.body.toString().indexOf("meeting") + 1, 1);
   await b.sync();
-  const conflict = await approveAs(url, bob, word);
+  const conflict = await approveAs(url, bob, word, previous);
   assert.equal(conflict.ok, false);
   assert.deepEqual(conflict.proposal && { ...conflict.proposal, start: undefined, end: undefined }, {
     kind: "replace", start: undefined, end: undefined, original: "meeting", replacement: "call", by: a.doc.clientId,
-    status: "conflict", reason: "The selected text changed.", current: "meting",
+    status: "conflict", reason: "The selected text changed.", current: "meting", revision: previous,
   });
   assert.equal(text(b.doc), "Note: The meting is on Monday.", "nothing was replaced");
 
   // Alice revises it with the text as it is now, and Bob approves the revision.
   await until(() => proposal(a.doc, word)?.status === "conflict", "Alice to see the conflict");
-  proposeText(a.doc, "meting", "call", word);
-  await a.sync();
-  assert.equal(statusOf(await approveAs(url, bob, word)), "applied");
-  await until(() => text(a.doc) === "Note: The call is on Monday.", "the revision to apply");
+  const revised = a.doc.track(() => proposeText(a.doc, "meting", "huddle", word));
+  assert.equal((await revised.settled)?.status, "transformed");
+  const current = revisionOf(a.doc, word);
+  assert.notEqual(current, previous);
+  await assertStaleApproval(url, bob, word, previous, a.doc);
+  assert.equal(statusOf(await approveAs(url, bob, word, current)), "applied");
+  await until(() => text(a.doc) === "Note: The huddle is on Monday.", "the revision to apply");
 
   // Proposals are part of the document, so they are saved with it.
   await server.close();
   const again = await start({ port: 0, data });
   t.after(() => again.close());
   const c = await writer(t, again.url, alice);
-  assert.deepEqual([proposal(c.doc, key)?.status, proposal(c.doc, word)?.status, text(c.doc)], ["applied", "applied", "Note: The call is on Monday."]);
+  assert.deepEqual([revisionOf(c.doc, key), revisionOf(c.doc, word), text(c.doc)], [revision, current, "Note: The huddle is on Monday."]);
 });
 
 test("a replacement in a paragraph someone moved since is a conflict, and is proposed again where it is now", async (t) => {
@@ -158,17 +190,21 @@ test("a replacement in a paragraph someone moved since is a conflict, and is pro
   a.doc.state.body.insert(0, "The meeting is on Friday.\nAgenda");
   const key = proposeText(a.doc, "Friday", "Monday");
   await until(() => proposal(b.doc, key)?.status === "pending", "Bob to see the proposal");
+  const previous = revisionOf(b.doc, key);
   // Bob drags the first paragraph below the agenda: its text is a copy, and the range points to where it was.
   b.doc.state.body.moveBlocks(0, 1, 2);
   await b.sync();
-  const conflict = await approveAs(url, bob, key);
+  const conflict = await approveAs(url, bob, key, previous);
   assert.deepEqual([conflict.ok, conflict.proposal?.status === "conflict" && conflict.proposal.reason], [false, "The selected text was deleted."]);
   assert.equal(text(b.doc), "Agenda\nThe meeting is on Friday.", "nothing was replaced");
 
   await until(() => proposal(a.doc, key)?.status === "conflict" && text(a.doc) === "Agenda\nThe meeting is on Friday.", "Alice to see the move and the conflict");
-  proposeText(a.doc, "Friday", "Monday", key);
-  await a.sync();
-  assert.equal(statusOf(await approveAs(url, bob, key)), "applied");
+  const revised = a.doc.track(() => proposeText(a.doc, "Friday", "Monday", key));
+  assert.equal((await revised.settled)?.status, "transformed");
+  const current = revisionOf(a.doc, key);
+  assert.notEqual(current, previous, "a repeated replacement gets a new revision");
+  await assertStaleApproval(url, bob, key, previous, a.doc);
+  assert.equal(statusOf(await approveAs(url, bob, key, current)), "applied");
   await until(() => text(a.doc) === "Agenda\nThe meeting is on Monday.", "the revision to apply");
 });
 
@@ -181,34 +217,40 @@ test("a card move is approved, refused while Doing is full, and revised", async 
 
   const key = proposeMove(a.doc, z, "doing");
   await until(() => proposal(b.doc, key) !== undefined, "Bob to see the move");
-  assert.equal(statusOf(await approveAs(url, bob, key)), "applied");
+  assert.equal(statusOf(await approveAs(url, bob, key, revisionOf(b.doc, key))), "applied");
   await until(() => proposal(a.doc, key)?.status === "applied", "Alice to see it applied");
   assert.deepEqual(cardsIn(a.doc.state, "doing"), [y, z], "the card is at the end of Doing");
 
   // Doing has two cards: approval keeps the proposal in conflict, with the reason.
   const full = proposeMove(a.doc, x, "doing");
-  await a.sync();
-  const refused = await approveAs(url, bob, full);
+  await until(() => proposal(b.doc, full)?.status === "pending", "Bob to see the move into Doing");
+  const previous = revisionOf(b.doc, full);
+  const beforeOrder = b.doc.state.order.toArray();
+  const refused = await approveAs(url, bob, full, previous);
   assert.equal(refused.ok, false);
   assert.deepEqual(refused.proposal, {
     kind: "move", cardId: x, title: "Write", fromColumn: "todo", toColumn: "doing", by: a.doc.clientId,
-    status: "conflict", reason: "Doing already has 2 cards.", current: "todo",
+    status: "conflict", reason: "Doing already has 2 cards.", current: "todo", revision: previous,
   });
   // Bob revises it to Done, so Alice can approve it.
   await until(() => proposal(b.doc, full)?.status === "conflict", "Bob to see the conflict");
-  proposeMove(b.doc, x, "done", full);
-  await b.sync();
-  const self = await approveAs(url, bob, full);
+  assert.deepEqual(b.doc.state.order.toArray(), beforeOrder, "approval leaves order unchanged when Doing is full");
+  assert.equal(b.doc.state.cards.get(x)?.column, "todo");
+  const revised = b.doc.track(() => proposeMove(b.doc, x, "done", full));
+  assert.equal((await revised.settled)?.status, "transformed");
+  const current = revisionOf(b.doc, full);
+  const self = await approveAs(url, bob, full, current);
   assert.deepEqual([self.ok, !self.ok && self.error], [false, "Someone else must approve your proposal."], "the reviser is now its author");
-  assert.equal(statusOf(await approveAs(url, alice, full)), "applied");
+  await assertStaleApproval(url, alice, full, previous, b.doc);
+  assert.equal(statusOf(await approveAs(url, alice, full, current)), "applied");
   await until(() => cardsIn(b.doc.state, "done").includes(x), "the card to reach Done");
 
   // A card moved by hand before approval: the proposal sees where it is now.
   const stale = proposeMove(a.doc, y, "done");
-  await a.sync();
+  await until(() => proposal(b.doc, stale)?.status === "pending", "Bob to see the second move");
   moveCard(b.doc, y, "todo");
   await b.sync();
-  const moved = await approveAs(url, bob, stale);
+  const moved = await approveAs(url, bob, stale, revisionOf(b.doc, stale));
   assert.deepEqual([moved.ok, moved.proposal?.status === "conflict" && moved.proposal.reason], [false, "The card has moved to another column."]);
 });
 
@@ -218,8 +260,8 @@ test("the server keeps writers from approving, impersonating or rewriting propos
   const a = await writer(t, url, alice), b = await writer(t, url, bob);
   a.doc.state.body.insert(0, "Hello world");
   const applied = proposeText(a.doc, "world", "there");
-  await a.sync();
-  assert.equal(statusOf(await approveAs(url, bob, applied)), "applied");
+  await until(() => proposal(b.doc, applied)?.status === "pending", "Bob to see the proposal");
+  assert.equal(statusOf(await approveAs(url, bob, applied, revisionOf(b.doc, applied))), "applied");
   await until(() => proposal(a.doc, applied)?.status === "applied", "Alice to see it applied");
   const pending = proposeText(a.doc, "Hello", "Hi");
   await until(() => proposal(b.doc, pending) !== undefined, "Bob to see the pending one");
@@ -247,7 +289,7 @@ test("the server keeps writers from approving, impersonating or rewriting propos
   moveCard(a.doc, cards[0], "doing");
   moveCard(a.doc, cards[1], "doing");
   const third = a.doc.track(() => { moveCard(a.doc, cards[2], "doing"); });
-  assert.equal((await third.settled)?.status, "transformed");
+  assert.equal((await third.settled)?.status, "rejected");
   assert.equal(a.doc.state.cards.get(cards[2])?.column, "todo");
   // Nor can a batch put cards in Doing before adding them to the board.
   moveCard(a.doc, cards[1], "todo");
@@ -266,7 +308,8 @@ test("approval refuses a proposal when the server no longer knows who made it", 
   const a = await writer(t, url, alice);
   a.doc.state.body.insert(0, "Ship on Friday");
   const key = proposeText(a.doc, "Friday", "Monday");
-  await a.sync();
+  await until(() => proposal(a.doc, key)?.revision !== undefined, "the proposal to be saved");
+  const revision = revisionOf(a.doc, key);
   a.close();
   // The record of who opened each writer is lost, as after a crash or a deleted file.
   await server.close();
@@ -274,9 +317,75 @@ test("approval refuses a proposal when the server no longer knows who made it", 
   const again = await start({ port: 0, data });
   t.after(() => again.close());
   for (const cookie of [alice, bob]) {
-    const result = await approveAs(again.url, cookie, key);
+    const result = await approveAs(again.url, cookie, key, revision);
     assert.deepEqual([result.ok, !result.ok && result.error], [false, "The server cannot tell who made this proposal. Propose it again."]);
   }
+});
+
+test("an existing checkpoint can approve a legacy proposal with an explicit null revision", async (t) => {
+  const { url, data, server } = await app(t);
+  const [alice, bob] = [await session(url), await session(url)];
+  const a = await writer(t, url, alice);
+  const seed = a.doc.track(() => a.doc.state.body.insert(0, "Friday"));
+  assert.equal((await seed.settled)?.status, "accepted");
+  const range = {
+    start: a.doc.state.body.cursorAt(0, "right"), end: a.doc.state.body.cursorAt(6, "left"), original: "Friday",
+  };
+  a.close();
+  await server.close();
+
+  // Save the shape an earlier starter would have stored, with no revision.
+  const store = await openFileServerStore(join(data, "plan"));
+  try {
+    const old = await openServer(Review, store, { compactEvery: 1 });
+    try {
+      old.server.write((state) => {
+        state.proposals.set("legacy", { kind: "replace", ...range, replacement: "Monday", by: a.doc.clientId, status: "pending" });
+      });
+    } finally { await old.close(); }
+  } finally { await store.close(); }
+
+  const again = await start({ port: 0, data });
+  t.after(() => again.close());
+  const b = await writer(t, again.url, bob);
+  assert.equal(proposal(b.doc, "legacy")?.status, "pending");
+  assert.equal(proposal(b.doc, "legacy")?.revision, undefined);
+  const before = b.doc.checkpoint().snapshot;
+  for (const body of [{ key: "legacy" }, { key: "legacy", revision: 1 }, { key: "legacy", revision: "" }]) {
+    const response = await postApproval(again.url, bob, body);
+    assert.equal(response.status, 400);
+    await response.arrayBuffer();
+  }
+  await b.sync();
+  assert.deepEqual(b.doc.checkpoint().snapshot, before);
+  assert.equal(statusOf(await approveAs(again.url, bob, "legacy", null)), "applied");
+  await until(() => text(b.doc) === "Monday", "the legacy proposal to apply");
+  assert.equal(b.doc.checkpoint().snapshot.serverSeq, before.serverSeq + 1);
+});
+
+test("resubmitting identical proposal content still requires a fresh approval", async (t) => {
+  const { url } = await app(t);
+  const [alice, bob] = [await session(url), await session(url)];
+  const a = await writer(t, url, alice), b = await writer(t, url, bob);
+  const seeded = a.doc.track(() => a.doc.state.body.insert(0, "Friday"));
+  await seeded.settled;
+  const key = proposeText(a.doc, "Friday", "Monday");
+  await until(() => proposal(b.doc, key)?.status === "pending", "Bob to see the proposal");
+  const original = proposal(b.doc, key)!;
+  const previous = revisionOf(b.doc, key);
+
+  await b.doc.track(() => b.doc.state.body.format(0, 6, "bold", true)).settled;
+  assert.equal(statusOf(await approveAs(url, bob, key, previous)), "conflict");
+  await b.doc.track(() => b.doc.state.body.format(0, 6, "bold", null)).settled;
+  await until(() => proposal(a.doc, key)?.status === "conflict" && a.doc.state.body.toDelta()[0]?.attributes === undefined,
+    "Alice to see the conflict and unformatted text");
+  const revised = a.doc.track(() => proposeText(a.doc, "Friday", "Monday", key));
+  assert.equal((await revised.settled)?.status, "transformed");
+  const current = revisionOf(a.doc, key);
+  assert.deepEqual(proposal(a.doc, key), { ...original, revision: current });
+  assert.notEqual(current, previous);
+  await assertStaleApproval(url, bob, key, previous, a.doc);
+  assert.equal(statusOf(await approveAs(url, bob, key, current)), "applied");
 });
 
 test("a lost response: approving twice applies once, and a proposal whose acknowledgement was lost is sent once", async (t) => {
@@ -291,19 +400,30 @@ test("a lost response: approving twice applies once, and a proposal whose acknow
   let lost = 0;
   network.lose = (body) => body.includes("proposals") && lost++ === 0;
   const { value: key, settled } = a.doc.track(() => proposeText(a.doc, "Friday", "Monday"));
-  assert.equal((await settled)?.status, "accepted");
+  assert.equal((await settled)?.status, "transformed", "the server stamps the proposal revision");
   // Her client learned the outcome from the server's commits, which include its own batch, and did
   // not need to send it again. Had it resent, the server would have answered with the same commit.
   assert.equal(lost, 1, "the answer to the only request carrying the proposal was lost");
   await until(() => proposal(b.doc, key)?.status === "pending", "Bob to see the proposal");
   assert.deepEqual([...b.doc.state.proposals.keys()], [key], "one proposal");
+  const revision = revisionOf(b.doc, key);
+  assert.equal(revisionOf(a.doc, key), revision);
+  const before = b.doc.checkpoint().snapshot.serverSeq;
 
-  // Two approvals at once, as from a double click or a retry: the host runs them one after the other.
-  const results = await Promise.all([approveAs(url, bob, key), approveAs(url, bob, key)]);
+  // Lose the first answer, then retry twice at once. The write still happens only once.
+  const missing = new Error("Approval response was lost");
+  await assert.rejects(approve("plan", key, revision, async (input, init) => {
+    const response = await fetch(input, { ...init, headers: { ...init?.headers, cookie: bob } });
+    assert.equal(response.status, 200);
+    await response.arrayBuffer();
+    throw missing;
+  }, url), (error) => error === missing);
+  const results = await Promise.all([approveAs(url, bob, key, revision), approveAs(url, bob, key, revision)]);
   assert.deepEqual(results.map(statusOf), ["applied", "applied"]);
   await until(() => text(a.doc) === "Ship on Monday", "the replacement");
   await b.sync();
   assert.equal(text(b.doc), "Ship on Monday", "applied once");
+  assert.equal(b.doc.checkpoint().snapshot.serverSeq, before + 1);
 });
 
 test("offline: a proposal waits for the connection, and edits that arrive after approval still merge", async (t) => {
@@ -334,7 +454,7 @@ test("offline: a proposal waits for the connection, and edits that arrive after 
   a.doc.state.body.delete(at + 3, 3); // "Friday" → "Fri"
   a.doc.state.body.insert(at + 3, "-ish");
   a.doc.state.body.insert(text(a.doc).length, " Bring notes.");
-  assert.equal(statusOf(await approveAs(url, bob, key)), "applied");
+  assert.equal(statusOf(await approveAs(url, bob, key, revisionOf(b.doc, key))), "applied");
   await until(() => text(b.doc) === "The meeting is on Monday.", "Bob to see the replacement");
 
   // Her edits arrive late. What she typed inside the word approval replaced goes with it, as the
@@ -353,10 +473,51 @@ test("offline: a proposal waits for the connection, and edits that arrive after 
   await until(() => a.status === "retrying" || a.status === "idle", "Alice's client to settle");
   moveCard(a.doc, todo, "done");
   moveCard(a.doc, other, "doing");
-  assert.equal(statusOf(await approveAs(url, carol, move)), "applied");
+  assert.equal(statusOf(await approveAs(url, carol, move, revisionOf(a.doc, move))), "applied");
   await until(() => b.doc.state.cards.get(todo)?.column === "doing", "the approved move");
   network.offline = false;
   await until(() => a.status === "idle" && b.doc.state.cards.get(todo)?.column === "done", "the late move to win");
   assert.equal(proposal(b.doc, move)?.status, "applied", "the proposal still reads as applied");
   assert.equal(b.doc.state.cards.get(other)?.column, "doing");
+});
+
+test("a delayed move loses the last Doing slot and rolls back the whole mixed batch", async (t) => {
+  const { url } = await app(t);
+  const { sync: a, network } = await httpWriter(t, url, await session(url));
+  const bob = await session(url);
+  const b = await writer(t, url, bob);
+  const seeded = a.doc.track(() => {
+    const ids = ["A", "B", "C", "D", "E"].map((title) => addCard(a.doc, title));
+    moveCard(a.doc, ids[0]!, "doing");
+    return ids;
+  });
+  assert.equal((await seeded.settled)?.status, "accepted");
+  const [first, winner, loser, d, e] = seeded.value as [string, string, string, string, string];
+  await until(() => b.doc.state.cards.get(first)?.column === "doing", "the peer to see the first Doing card");
+
+  network.offline = true;
+  const delayed = a.doc.track(() => {
+    moveCard(a.doc, loser, "doing");
+    a.doc.state.body.insert(0, "This belongs to the same transaction.");
+  });
+  assert.equal(a.doc.state.cards.get(loser)?.column, "doing", "the local move is optimistic");
+  assert.notEqual(text(a.doc), "");
+  await until(() => a.status === "retrying", "the move to wait for reconnection");
+  assert.equal((await b.doc.track(() => moveCard(b.doc, winner, "doing")).settled)?.status, "accepted");
+  const committed = b.doc.checkpoint().snapshot;
+  assert.deepEqual(cardsIn(b.doc.state, "todo"), [loser, d, e]);
+
+  network.offline = false;
+  const outcome = await delayed.settled;
+  assert.equal(outcome?.status, "rejected");
+  await until(() => b.doc.checkpoint().snapshot.serverSeq > committed.serverSeq, "the peer to receive the rejection");
+  const reader = await writer(t, url, bob);
+  for (const { doc } of [a, b, reader]) {
+    const checkpoint = doc.checkpoint();
+    assert.deepEqual(checkpoint.snapshot.data, committed.data);
+    assert.deepEqual(cardsIn(doc.state, "todo"), [loser, d, e]);
+    assert.deepEqual(cardsIn(doc.state, "doing"), [first, winner]);
+    assert.equal(text(doc), "");
+    assert.deepEqual(checkpoint.pendingBatches, []);
+  }
 });

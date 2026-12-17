@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { DocumentState, ServerDocument } from "@articollab/core";
 import type { SyncHost } from "@articollab/sync";
 import { cardsIn, placeCard } from "../src/board.ts";
-import { DOING_LIMIT, MAX_REPLACEMENT, type Proposal, type Shape } from "../src/schema.ts";
+import { DOING_LIMIT, MAX_REPLACEMENT, isProposalRevision, type Proposal, type Shape } from "../src/schema.ts";
 
 const MAX_BODY = 16 * 1024;
 const ROUTE = /^\/review\/([A-Za-z0-9_~-][A-Za-z0-9._~-]{0,199})\/approve$/;
@@ -16,13 +16,12 @@ export interface ReviewOptions {
 }
 
 type Outcome = { readonly status: number; readonly proposal?: Proposal; readonly error?: string };
+type ApprovalRequest = { readonly key: string; readonly revision: string | null };
 
 /**
- * `POST /review/<document>/approve` with `{ "key": "<proposal key>" }`. Someone other than the writer that
- * proposed it checks the proposal against the document as it is now and, in one batch, applies it and
- * marks it applied. Otherwise the proposal is marked in conflict, with the reason and what is there now,
- * so its author can revise it. Approving an applied proposal again changes nothing and answers 200, so a
- * client that lost the response can retry.
+ * `POST /review/<document>/approve` with the proposal key and the revision the reviewer saw.
+ * A different writer may approve that revision. The server applies the change and marks the proposal
+ * applied in one batch, or records a conflict when the change can no longer be made.
  */
 export function createReviewHandler({ host, sessionOf, ownerOf }: ReviewOptions) {
   return async function handleReview(request: Request): Promise<Response> {
@@ -34,13 +33,14 @@ export function createReviewHandler({ host, sessionOf, ownerOf }: ReviewOptions)
     if (request.method !== "POST") return reply({ status: 405, error: "Use POST to approve." });
     const session = sessionOf(request);
     if (session === undefined) return reply({ status: 401, error: "Load the page first to get a session." });
-    let key: string;
-    try { key = await readKey(request); }
+    let approval: ApprovalRequest;
+    try { approval = await readApproval(request); }
     catch (error) {
       return reply({ status: error instanceof RangeError ? 413 : 400, error: error instanceof Error ? error.message : "Bad request." });
     }
 
     try {
+      const { key, revision } = approval;
       return reply(await host.use(document, (server) => {
         const { proposals } = server.snapshot().data;
         const proposal = Object.hasOwn(proposals, key) ? proposals[key] : undefined;
@@ -51,6 +51,9 @@ export function createReviewHandler({ host, sessionOf, ownerOf }: ReviewOptions)
           return { status: 409, proposal, error: "The server cannot tell who made this proposal. Propose it again." };
         }
         if (author === session) return { status: 403, proposal, error: "Someone else must approve your proposal." };
+        if ((proposal.revision ?? null) !== revision) {
+          return { status: 409, proposal, error: "This proposal has changed. Review the current version before approving." };
+        }
         return approve(server, key, proposal);
       }));
     } catch {
@@ -116,7 +119,7 @@ function checkMove(state: DocumentState<Shape>, { cardId, fromColumn, toColumn }
   return { apply: () => { placeCard(state, cardId, toColumn); } };
 }
 
-async function readKey(request: Request): Promise<string> {
+async function readApproval(request: Request): Promise<ApprovalRequest> {
   if (request.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") {
     throw new TypeError("Expected a JSON request body.");
   }
@@ -141,9 +144,10 @@ async function readKey(request: Request): Promise<string> {
   let input: unknown;
   try { input = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
   catch { throw new TypeError("Expected a JSON request body."); }
-  if (typeof input !== "object" || input === null || !("key" in input) || typeof input.key !== "string" ||
-      input.key.length === 0 || input.key.length > 100) {
-    throw new TypeError("Expected { key }, the proposal's key.");
+  if (typeof input !== "object" || input === null || Object.keys(input).length !== 2 ||
+      !("key" in input) || typeof input.key !== "string" || input.key.length === 0 || input.key.length > 100 ||
+      !("revision" in input) || (input.revision !== null && !isProposalRevision(input.revision))) {
+    throw new TypeError("Expected { key, revision } for the proposal. Reload the page if you are using an older version.");
   }
-  return input.key;
+  return { key: input.key, revision: input.revision };
 }

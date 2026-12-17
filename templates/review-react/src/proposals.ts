@@ -58,10 +58,12 @@ export function describe(proposal: Proposal): string {
 /** What approval answered. */
 export type Approval = { readonly ok: true; readonly proposal: Proposal } | { readonly ok: false; readonly error: string; readonly proposal?: Proposal };
 
-/** Asks the server to approve a proposal. Safe to retry: approving an applied proposal again changes nothing. */
-export async function approve(documentId: string, key: string, fetcher: typeof fetch = fetch, base = location.origin): Promise<Approval> {
+/** Approves the revision shown to the reviewer. Retrying the same revision is safe. */
+export async function approve(
+  documentId: string, key: string, revision: string | null, fetcher: typeof fetch = fetch, base = location.origin,
+): Promise<Approval> {
   const response = await fetcher(new URL(`/review/${encodeURIComponent(documentId)}/approve`, base), {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key }),
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key, revision }),
   });
   const body: unknown = await response.json().catch(() => ({}));
   // The server's own answer: its proposal passed the schema when it was written.

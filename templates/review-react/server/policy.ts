@@ -10,9 +10,11 @@ type Operation = DocumentOperation<Shape>;
  *
  * - Links must use http: or https:.
  * - At most two cards are in Doing, however a writer moves a card there: a direct move, an update
- *   or a new value for the card, or an edit made offline that arrives late.
+ *   or a new value for the card, or an edit made offline that arrives late. If a batch also moves
+ *   a position in the order, reject the whole batch to keep the column and order changes together.
  * - A writer may propose (`pending`, as itself), revise a proposal in conflict, and withdraw its own
- *   proposal before it is applied. Only approval marks a proposal applied or in conflict.
+ *   proposal before it is applied. The server stamps each accepted revision. Only approval marks a
+ *   proposal applied or in conflict.
  * - Text typed in a paragraph that another writer moved at the same time, by dragging it, follows
  *   it, whichever edit arrives first. Without this, the typing stays behind, at the end of the paragraph
  *   that was before the moved one.
@@ -20,7 +22,8 @@ type Operation = DocumentOperation<Shape>;
  *   arrives first. Without this, deleting a sentence while someone types in it leaves their letters behind.
  */
 export function reviewPolicy(context: ServerResolveContext<Shape>): readonly Operation[] {
-  return deleteStranded(context, keepAllowed(context, followMoves(context)));
+  const allowed = keepAllowed(context, followMoves(context));
+  return allowed === undefined ? [] : deleteStranded(context, allowed);
 }
 
 /** The batch's operations, applied to where concurrent moves took the paragraphs they name. */
@@ -28,7 +31,7 @@ function followMoves({ batch, concurrent }: ServerResolveContext<Shape>): readon
   return concurrent?.followMoves("body", batch.operations) ?? batch.operations;
 }
 
-function keepAllowed({ batch, state }: ServerResolveContext<Shape>, operations: readonly Operation[]): readonly Operation[] {
+function keepAllowed({ batch, state }: ServerResolveContext<Shape>, operations: readonly Operation[]): readonly Operation[] | undefined {
   // Changes this batch's kept operations made, over the document before the batch.
   const present = new Set(state.order.toArray());
   const cards = new Map<string, Card | undefined>();
@@ -38,15 +41,19 @@ function keepAllowed({ batch, state }: ServerResolveContext<Shape>, operations: 
   const proposals = new Map<string, Proposal | undefined>();
   const proposalAt = (key: string) => proposals.has(key) ? proposals.get(key) : state.proposals.get(key);
 
-  const kept = operations.filter((operation) => {
+  const movesOrder = operations.some((operation) => operation.type === "list/move" && operation.path === "order");
+  const kept: Operation[] = [];
+  for (const [index, operation] of operations.entries()) {
     if (operation.type === "text/mark" && operation.key === "link") {
-      return operation.value === null || (typeof operation.value === "string" && /^https?:\/\//.test(operation.value));
+      if (operation.value !== null && !(typeof operation.value === "string" && /^https?:\/\//.test(operation.value))) continue;
     }
     if (operation.type === "list/insert" && operation.path === "order") {
       // A card whose column was set to Doing before it joined the board counts when it joins.
-      if (!present.has(operation.value) && columnOf(operation.value) === "doing" && inDoing() >= DOING_LIMIT) return false;
+      if (!present.has(operation.value) && columnOf(operation.value) === "doing" && inDoing() >= DOING_LIMIT) {
+        if (movesOrder) return undefined;
+        continue;
+      }
       present.add(operation.value);
-      return true;
     }
     if (operation.path === "cards") {
       const current = cardAt(operation.key);
@@ -54,28 +61,38 @@ function keepAllowed({ batch, state }: ServerResolveContext<Shape>, operations: 
         : operation.type === "map/delete" ? undefined
         : applyMapUpdate(current, operation);
       // An update that does not apply, or leaves a value that is not a card, fails the whole batch on the server.
-      if (operation.type === "map/update" && !isCard(after)) return true;
+      if (operation.type === "map/update" && !isCard(after)) {
+        kept.push(operation);
+        continue;
+      }
       const next = isCard(after) ? after : undefined;
-      if (next?.column === "doing" && current?.column !== "doing" && inDoing() >= DOING_LIMIT) return false;
+      if (next?.column === "doing" && current?.column !== "doing" && inDoing() >= DOING_LIMIT) {
+        if (movesOrder) return undefined;
+        continue;
+      }
       cards.set(operation.key, next);
-      return true;
     }
     if (operation.path === "proposals") {
       // Any other change to a proposal, such as a field update, could mark it applied.
-      if (operation.type !== "map/set" && operation.type !== "map/delete") return false;
+      if (operation.type !== "map/set" && operation.type !== "map/delete") continue;
       const current = proposalAt(operation.key);
-      const next = operation.type === "map/set" ? operation.value : undefined;
-      const allowed = next === undefined
-        // Withdraw your own proposal before it is applied.
-        ? current !== undefined && current.status !== "applied" && current.by === batch.clientId
-        // Propose a new one, or revise one in conflict, as yourself.
-        : next.status === "pending" && next.by === batch.clientId && (current === undefined || current.status === "conflict");
-      if (allowed) proposals.set(operation.key, next);
-      return allowed;
+      if (operation.type === "map/delete") {
+        if (current === undefined || current.status === "applied" || current.by !== batch.clientId) continue;
+        proposals.set(operation.key, undefined);
+      } else {
+        // Propose or revise as yourself. Each accepted revision gets a fresh server stamp.
+        if (operation.value.status !== "pending" || operation.value.by !== batch.clientId ||
+            (current !== undefined && current.status !== "conflict")) continue;
+        const revision = JSON.stringify([batch.clientId, batch.seq, index]);
+        const value: Proposal = { ...operation.value, revision };
+        proposals.set(operation.key, value);
+        kept.push({ ...operation, value });
+        continue;
+      }
     }
-    return true;
-  });
-  return kept.length === operations.length ? operations : kept;
+    kept.push(operation);
+  }
+  return kept.length === operations.length && kept.every((operation, index) => operation === operations[index]) ? operations : kept;
 }
 
 /** `operations`, the batch's own as kept, then a deletion of the text stranded inside concurrent deletions. */
