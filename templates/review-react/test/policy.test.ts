@@ -46,6 +46,29 @@ test("a writer cannot mark a proposal applied with a field update", () => {
   assert.equal(a.state.proposals.get("p")?.status, "pending", "the dropped update disappears from its writer");
 });
 
+test("the server stamps each proposal in a batch and reuses those revisions for a retry", () => {
+  const server = createServer(Review, { resolve: reviewPolicy });
+  const doc = createClient(Review, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch() {} });
+  const { batch } = doc.track(() => {
+    const value = {
+      kind: "move", cardId: "c", title: "Card", fromColumn: "todo", toColumn: "done",
+      by: doc.clientId, status: "pending", revision: "supplied-by-writer",
+    } as const;
+    doc.state.proposals.set("p", value);
+    doc.state.proposals.set("q", value);
+  });
+  assert.ok(batch);
+  const { commit } = server.receive(batch);
+  const retry = server.receive(batch);
+  assert.equal(retry.replayed, true);
+  assert.equal(retry.commit, commit);
+  doc.receive(commit);
+  assert.deepEqual(
+    ["p", "q"].map((key) => doc.state.proposals.get(key)?.revision),
+    [0, 1].map((index) => JSON.stringify([doc.clientId, batch.seq, index])),
+  );
+});
+
 test("text typed into a sentence another writer deletes goes with it, whichever arrives first", () => {
   for (const first of ["a", "b"] as const) {
     const { writer, deliver, read } = board();
@@ -114,4 +137,10 @@ test("a third card in Doing is dropped, whether moved, updated or set", () => {
   a.state.cards.update(one, { title: "One, renamed" });
   deliver(a);
   assert.equal(read().state.cards.get(one)?.title, "One, renamed");
+
+  // Reordering the two cards already in Doing is allowed even at capacity.
+  const order = a.state.order.toArray();
+  a.state.order.move(order.indexOf(two), order.indexOf(one));
+  deliver(a);
+  assert.deepEqual(cardsIn(read().state, "doing"), [two, one]);
 });

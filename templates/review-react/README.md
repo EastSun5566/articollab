@@ -55,6 +55,7 @@ Approval writes with `server.write()`: a trusted change to the current document,
 
 Approval checks the document as the server has it at that moment. It is not a lock. The tests in [`test/review.test.ts`](test/review.test.ts) show what that means:
 
+- **A revised proposal.** The server stamps every revision. **Approve** sends the stamp from the reviewer's screen, so a request for an older revision asks the reviewer to read the current proposal before trying again.
 - **A lost response.** Approving an applied proposal again changes nothing and answers that it is applied, so a client that lost the answer can simply retry. Two approvals at once are run one after the other, and the change is applied once. A writer whose answer was lost learns the outcome from the server's commits, and its proposal is stored once.
 - **A proposal made offline** waits on the writer's device and reaches the others when it reconnects. It can then be approved like any other.
 - **An edit made offline that arrives after approval** still merges, apart from text typed into what approval replaced. Approval could not see it. If someone offline turned “Friday” into “Fri-ish” while “Friday” was approved as “Monday”, their deletion does nothing (those characters are already gone), and the policy deletes “-ish”, which was typed into a word that is gone; a sentence they added elsewhere merges. A card moved offline to Done ends in Done, even after an approved move to Doing, since it is the later change to the card's column. The proposal still reads as applied.
@@ -62,11 +63,15 @@ Approval checks the document as the server has it at that moment. It is not a lo
 
 So a rule that must always hold, such as the limit on Doing, belongs in the server's policy, which sees every batch, including late ones. Approval is for changes someone should look at first.
 
+When a batch changes the board order and tries to put a third card in Doing, the server declines the whole batch. The card returns to its original column and position, and any other edits in that batch are rolled back.
+
 ## Updating from an earlier version
 
 Documents saved before Articollab 0.16 keep the board in `columns` and `titles`. Keep the original `data/` with a compatible app and use a separate data directory to start fresh.
 
 From Articollab 0.17, the editor writes a paragraph you drag elsewhere as a move. A server running Articollab 0.16 refuses that edit, so update the server together with the page. Documents saved in `data/` by 0.16 still load.
+
+Deploy the review server and page together, then reload any open tabs. Approval requests now include the displayed revision. The updated app can still read and approve proposals saved before revisions were added.
 
 If the updated app cannot use a checkpoint saved in this browser, it pauses before syncing. Use **Download checkpoint** to save a JSON copy of the checkpoint and its unsent edits for manual recovery with a compatible version. The app keeps the draft in the browser until you confirm **Discard and start fresh**.
 

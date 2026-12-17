@@ -76,7 +76,7 @@ function Item({ id, proposal, doc, documentId, onMessage, onRevise }: {
         {proposal.status === "pending" && !mine && (
           <button type="button" disabled={busy} onClick={() => {
             setBusy(true);
-            void approve(documentId, id).then((result) => { onMessage(result.ok ? "" : result.error); },
+            void approve(documentId, id, proposal.revision ?? null).then((result) => { onMessage(result.ok ? "" : result.error); },
               () => { onMessage("Could not reach the server. Approving again is safe."); })
               .finally(() => { setBusy(false); });
           }}>Approve</button>

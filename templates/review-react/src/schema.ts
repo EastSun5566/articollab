@@ -21,7 +21,7 @@ export type Card = { readonly title: string; readonly column: Column };
 export type Proposal = (
   | { readonly kind: "replace"; readonly start: Cursor; readonly end: Cursor; readonly original: string; readonly replacement: string }
   | { readonly kind: "move"; readonly cardId: string; readonly title: string; readonly fromColumn: Column; readonly toColumn: Column }
-) & { readonly by: string } & (
+) & { readonly by: string; readonly revision?: string } & (
   | { readonly status: "pending" | "applied" }
   | { readonly status: "conflict"; readonly reason: string; readonly current: string | null }
 );
@@ -33,6 +33,7 @@ function standardSchema<T extends JsonValue>(accepts: (input: unknown) => input 
 }
 
 const isId = (input: unknown): input is string => typeof input === "string" && input.length > 0 && input.length <= MAX_ID;
+export const isProposalRevision = isId;
 export const isColumn = (input: unknown): input is Column => COLUMNS.some((column) => column === input);
 export const isTitle = (input: unknown): input is string =>
   typeof input === "string" && input === input.trim() && input.length > 0 && input.length <= MAX_TITLE;
@@ -63,14 +64,16 @@ function isProposal(input: unknown): input is Proposal {
     if (typeof value.reason !== "string" || value.reason.length === 0 || value.reason.length > MAX_REASON) return false;
   } else if (status !== "pending" && status !== "applied") return false;
   if (!isId(value.by)) return false;
+  const revisionKeys = Object.hasOwn(value, "revision") ? ["revision"] : [];
+  if (revisionKeys.length > 0 && !isProposalRevision(value.revision)) return false;
   if (value.kind === "replace") {
     if (status === "conflict" && value.current !== null && !(typeof value.current === "string" && value.current.length <= MAX_REPLACEMENT + 1)) return false;
-    return hasExactly(value, ["kind", "by", "start", "end", "original", "replacement", ...statusKeys]) &&
+    return hasExactly(value, ["kind", "by", ...revisionKeys, "start", "end", "original", "replacement", ...statusKeys]) &&
       isCursor(value.start) && isCursor(value.end) && isLine(value.original) && isLine(value.replacement);
   }
   if (value.kind === "move") {
     if (status === "conflict" && value.current !== null && !isColumn(value.current)) return false;
-    return hasExactly(value, ["kind", "by", "cardId", "title", "fromColumn", "toColumn", ...statusKeys]) &&
+    return hasExactly(value, ["kind", "by", ...revisionKeys, "cardId", "title", "fromColumn", "toColumn", ...statusKeys]) &&
       isId(value.cardId) && (value.title === "" || isTitle(value.title)) &&
       isColumn(value.fromColumn) && isColumn(value.toColumn) && value.fromColumn !== value.toColumn;
   }
