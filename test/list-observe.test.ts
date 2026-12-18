@@ -3,14 +3,15 @@ import { describe, it, mock } from "node:test";
 
 import {
   createClient, createServer, decodeClientCheckpoint, decodeServerCommit,
-  defineDocument, list, text, value,
-  type ClientBatch, type ClientDocument, type DocumentOperation, type List, type ListChangeEvent,
+  defineDocument, list, map, text, value,
+  type ClientBatch, type ClientDocument, type DocumentOperation, type List, type ListChangeEvent, type MapChangeEvent,
   type ServerCommit,
 } from "@articollab/core";
 import { ListState, RuntimeList } from "../packages/core/dist/list.js";
 
 type Item = string | { readonly label: string };
-const Board = defineDocument({ items: list<Item>(), other: list<string>(), body: text(), count: value(0) });
+type Card = { readonly column: string };
+const Board = defineDocument({ items: list<Item>(), other: list<string>(), body: text(), count: value(0), cards: map<Card>() });
 type Shape = typeof Board.definition;
 type Batch = ClientBatch<DocumentOperation<Shape>>;
 type Commit = ServerCommit<DocumentOperation<Shape>>;
@@ -122,43 +123,158 @@ describe("List visible changes", () => {
     assert.equal(compare.mock.callCount(), 0);
   });
 
-  it("keeps remote moves to the same index and moves of deleted elements silent", (t) => {
+  it("reports a single List move alongside Map and Text updates without scanning the List", (t) => {
     const net = setup(), writer = net.client(), peer = net.client();
-    writer.doc.transact(() => { for (const item of ["a", "b", "c"]) writer.doc.state.items.push(item); });
+    writer.doc.transact(() => {
+      for (const item of ["a", { label: "b" }, "c", "d"]) writer.doc.state.items.push(item);
+      writer.doc.state.cards.set("b", { column: "todo" });
+    });
     net.server.receive(writer.batches.shift()!);
     net.catchUp(writer.doc); net.catchUp(peer.doc);
-    const view = mirror(peer.doc.state.items);
-    const compare = t.mock.method(ListState.prototype, "changesTo");
-    const visibleEquals = t.mock.method(ListState.prototype, "visibleEquals");
-    let changes = 0;
-    peer.doc.on("change", ({ origin }) => { if (origin === "server") changes++; });
-
-    writer.doc.state.items.move(0, 2);
-    const batch = writer.batches.shift()!;
-    const move = batch.operations[0]!;
-    assert.ok(move.type === "list/move");
-    net.server.receive({ ...batch, operations: [{ ...move, before: null }] });
-    net.catchUp(peer.doc);
-    assert.deepEqual(view.events, []);
+    const moved = peer.doc.state.items.get(1);
+    const previousCard = peer.doc.state.cards.get("b");
+    const notifications: string[] = [];
+    const assertFinalState = () => {
+      assert.equal(peer.doc.state.items.get(3), moved);
+      assert.deepEqual(peer.doc.state.cards.get("b"), { column: "doing" });
+      assert.equal(peer.doc.state.body.toString(), "Moved");
+      assert.equal(peer.doc.checkpoint().snapshot.serverSeq, 2);
+    };
+    const view = mirror(peer.doc.state.items, () => { assertFinalState(); notifications.push("list"); });
+    const mapEvents: MapChangeEvent<Card>[] = [];
+    peer.doc.state.cards.observe((event) => {
+      assertFinalState();
+      notifications.push("map");
+      mapEvents.push(event);
+    });
+    const textChanges: string[] = [];
+    peer.doc.state.body.observe(({ changes }) => {
+      assertFinalState();
+      notifications.push("text");
+      for (const change of changes) textChanges.push(...change.insert);
+    });
+    peer.doc.on("change", ({ origin }) => {
+      assert.equal(origin, "server");
+      assertFinalState();
+      notifications.push("change");
+    });
+    writer.doc.transact(() => {
+      writer.doc.state.items.move(1, 3);
+      assert.equal(writer.doc.state.cards.update("b", { column: "doing" }), true);
+      writer.doc.state.body.insert(0, "Moved");
+    });
+    const { commit } = net.server.receive(writer.batches.shift()!);
+    const diff = t.mock.method(ListState.prototype, "changesTo");
+    const compare = t.mock.method(ListState.prototype, "visibleEquals");
+    peer.doc.receive(wire(commit));
+    assert.equal(diff.mock.callCount(), 0);
     assert.equal(compare.mock.callCount(), 0);
-    assert.equal(visibleEquals.mock.callCount(), 0);
-    net.catchUp(writer.doc);
-
-    writer.doc.state.items.move(0, 2);
-    peer.doc.state.items.delete(0);
-    net.server.receive(peer.batches.shift()!);
-    net.catchUp(peer.doc);
-    const calls = compare.mock.callCount();
-    const comparisons = visibleEquals.mock.callCount();
-    net.server.receive(writer.batches.shift()!);
-    net.catchUp(peer.doc);
-    assert.equal(compare.mock.callCount(), calls);
-    assert.equal(visibleEquals.mock.callCount(), comparisons);
-    assert.equal(changes, 0);
+    assert.deepEqual(notifications, ["change", "list", "text", "map"]);
     assert.equal(view.events.length, 1);
-    assert.deepEqual(view.elements, ["b", "c"]);
-    assert.equal(peer.doc.checkpoint().snapshot.serverSeq, 4);
+    assert.deepEqual(view.events[0]?.changes, [{ type: "move", from: 1, to: 3, value: moved }]);
+    assert.deepEqual(view.elements, ["a", "c", "d", moved]);
+    assert.deepEqual(mapEvents, [{ changes: [{ type: "set", key: "b", previous: previousCard, value: { column: "doing" } }] }]);
+    assert.equal(mapEvents[0]?.changes[0]?.previous, previousCard);
+    assert.equal(textChanges.join(""), "Moved");
   });
+
+  it("uses the single-move transition independently for two Lists in one commit", (t) => {
+    const net = setup(), writer = net.client(), peer = net.client();
+    writer.doc.transact(() => {
+      for (const item of ["a", "b", "c"]) writer.doc.state.items.push(item);
+      for (const item of ["x", "y", "z"]) writer.doc.state.other.push(item);
+    });
+    net.server.receive(writer.batches.shift()!);
+    net.catchUp(writer.doc); net.catchUp(peer.doc);
+    const items = mirror(peer.doc.state.items), other = mirror(peer.doc.state.other);
+    writer.doc.transact(() => {
+      writer.doc.state.items.move(0, 2);
+      writer.doc.state.other.move(2, 0);
+    });
+    const { commit } = net.server.receive(writer.batches.shift()!);
+    const diff = t.mock.method(ListState.prototype, "changesTo");
+    const compare = t.mock.method(ListState.prototype, "visibleEquals");
+    peer.doc.receive(wire(commit));
+    assert.equal(diff.mock.callCount(), 0);
+    assert.equal(compare.mock.callCount(), 0);
+    assert.deepEqual(items.events.map(({ changes }) => changes), [[{ type: "move", from: 0, to: 2, value: "a" }]]);
+    assert.deepEqual(other.events.map(({ changes }) => changes), [[{ type: "move", from: 2, to: 0, value: "z" }]]);
+  });
+
+  for (const extra of ["set before", "set after", "second move"] as const) {
+    it(`compares a List with a move and ${extra} in full while another List uses the shortcut`, (t) => {
+      const net = setup(), writer = net.client(), peer = net.client();
+      writer.doc.transact(() => {
+        for (const item of ["a", "b", "c"]) writer.doc.state.items.push(item);
+        for (const item of ["x", "y", "z"]) writer.doc.state.other.push(item);
+      });
+      net.server.receive(writer.batches.shift()!);
+      net.catchUp(writer.doc); net.catchUp(peer.doc);
+      const items = mirror(peer.doc.state.items), other = mirror(peer.doc.state.other);
+      writer.doc.transact(() => {
+        if (extra === "set before") writer.doc.state.items.set(1, "B");
+        writer.doc.state.items.move(0, 2);
+        writer.doc.state.other.move(2, 0);
+        if (extra === "set after") writer.doc.state.items.set(0, "B");
+        if (extra === "second move") writer.doc.state.items.move(0, 1);
+      });
+      const { commit } = net.server.receive(writer.batches.shift()!);
+      const diff = t.mock.method(ListState.prototype, "changesTo");
+      const compare = t.mock.method(ListState.prototype, "visibleEquals");
+      peer.doc.receive(wire(commit));
+      assert.equal(diff.mock.callCount(), 1);
+      assert.equal(diff.mock.calls[0]?.arguments[1], undefined);
+      assert.equal(compare.mock.callCount(), 1);
+      assert.deepEqual(items.elements, extra === "second move" ? ["c", "b", "a"] : ["B", "c", "a"]);
+      assert.equal(items.events.length, 1);
+      assert.deepEqual(other.events.map(({ changes }) => changes), [[{ type: "move", from: 2, to: 0, value: "z" }]]);
+    });
+  }
+
+  for (const mixed of [false, true]) {
+    it(`keeps remote moves to the same index and moves of deleted elements silent${mixed ? " in a mixed commit" : ""}`, (t) => {
+      const net = setup(), writer = net.client(), peer = net.client();
+      writer.doc.transact(() => { for (const item of ["a", "b", "c"]) writer.doc.state.items.push(item); });
+      net.server.receive(writer.batches.shift()!);
+      net.catchUp(writer.doc); net.catchUp(peer.doc);
+      const view = mirror(peer.doc.state.items);
+      const compare = t.mock.method(ListState.prototype, "changesTo");
+      const visibleEquals = t.mock.method(ListState.prototype, "visibleEquals");
+      let changes = 0;
+      peer.doc.on("change", ({ origin }) => { if (origin === "server") changes++; });
+
+      const moveItem = () => writer.doc.transact(() => {
+        writer.doc.state.items.move(0, 2);
+        if (mixed) writer.doc.state.count.value++;
+      });
+      moveItem();
+      const batch = writer.batches.shift()!;
+      const move = batch.operations[0]!;
+      assert.ok(move.type === "list/move");
+      net.server.receive({ ...batch, operations: [{ ...move, before: null }, ...batch.operations.slice(1)] });
+      net.catchUp(peer.doc);
+      assert.deepEqual(view.events, []);
+      assert.equal(compare.mock.callCount(), 0);
+      assert.equal(visibleEquals.mock.callCount(), 0);
+      net.catchUp(writer.doc);
+
+      moveItem();
+      peer.doc.state.items.delete(0);
+      net.server.receive(peer.batches.shift()!);
+      net.catchUp(peer.doc);
+      const calls = compare.mock.callCount();
+      const comparisons = visibleEquals.mock.callCount();
+      net.server.receive(writer.batches.shift()!);
+      net.catchUp(peer.doc);
+      assert.equal(compare.mock.callCount(), calls);
+      assert.equal(visibleEquals.mock.callCount(), comparisons);
+      assert.equal(changes, mixed ? 2 : 0);
+      assert.equal(peer.doc.state.count.value, mixed ? 2 : 0);
+      assert.equal(view.events.length, 1);
+      assert.deepEqual(view.elements, ["b", "c"]);
+      assert.equal(peer.doc.checkpoint().snapshot.serverSeq, 4);
+    });
+  }
 
   it("compares the full List when a listener adds work before later subscribers run", (t) => {
     const net = setup(), writer = net.client(), peer = net.client();
@@ -170,7 +286,10 @@ describe("List visible changes", () => {
     });
     const second = mirror(peer.doc.state.items);
     const compare = t.mock.method(ListState.prototype, "changesTo");
-    writer.doc.state.items.move(0, 2);
+    writer.doc.transact(() => {
+      writer.doc.state.items.move(0, 2);
+      writer.doc.state.count.value = 1;
+    });
     net.server.receive(writer.batches.shift()!);
     net.catchUp(peer.doc);
     assert.ok(compare.mock.calls.some(({ arguments: [, targets] }) => targets === undefined));
@@ -186,18 +305,22 @@ describe("List visible changes", () => {
     writer.doc.transact(() => { for (const item of ["a", "b", "c", "d"]) writer.doc.state.items.push(item); });
     net.server.receive(writer.batches.shift()!);
     net.catchUp(writer.doc); net.catchUp(peer.doc);
+    const move = (from: number, to: number) => writer.doc.transact(() => {
+      writer.doc.state.items.move(from, to);
+      writer.doc.state.count.value++;
+    });
     const early = mirror(peer.doc.state.items);
     const compare = t.mock.method(ListState.prototype, "changesTo");
     const failure = new Error("change listener");
     const stop = peer.doc.on("change", () => { throw failure; });
-    writer.doc.state.items.move(0, 3);
+    move(0, 3);
     net.server.receive(writer.batches.shift()!);
     assert.throws(() => net.catchUp(peer.doc), (error) => error === failure);
     assert.equal(early.events.length, 0);
     stop();
     const late = mirror(peer.doc.state.items);
 
-    writer.doc.state.items.move(0, 2);
+    move(0, 2);
     net.server.receive(writer.batches.shift()!);
     net.catchUp(peer.doc);
     assert.deepEqual(early.elements, ["c", "d", "b", "a"]);
@@ -207,7 +330,7 @@ describe("List visible changes", () => {
     peer.doc.state.items.set(0, "C");
     const calls = compare.mock.callCount();
     const visibleEquals = t.mock.method(ListState.prototype, "visibleEquals");
-    writer.doc.state.items.move(3, 1);
+    move(3, 1);
     net.server.receive(writer.batches.shift()!);
     net.catchUp(peer.doc);
     assert.ok(compare.mock.calls.slice(calls).some(({ arguments: [, targets] }) => targets === undefined));
