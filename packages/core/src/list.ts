@@ -937,7 +937,12 @@ export class RuntimeList<T extends JsonValue> implements List<T> {
   }
 
   observe(listener: (event: ListChangeEvent<T>) => void): () => void {
-    return this.observers.observe(listener);
+    const stop = this.observers.observe(listener);
+    return () => {
+      stop();
+      // With no observer left waiting, nothing will track the move to release its states.
+      if (!this.observers.hasPending) this.localMove = undefined;
+    };
   }
 
   /**

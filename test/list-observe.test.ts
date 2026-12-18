@@ -144,6 +144,16 @@ describe("List visible changes", () => {
     assert.equal(compare.mock.callCount(), 0);
   });
 
+  it("lets go of a local move's states when its last observer stops", () => {
+    const net = setup(), writer = net.client();
+    writer.doc.transact(() => { for (const item of ["a", "b", "c"]) writer.doc.state.items.push(item); });
+    const { items } = writer.doc.state;
+    const stop = items.observe(() => { assert.fail("the observer stopped before the batch"); });
+    writer.doc.transact(() => { items.move(0, 2); stop(); });
+    assert.deepEqual(items.toArray(), ["b", "c", "a"]);
+    assert.equal(Reflect.get(items, "localMove"), undefined);
+  });
+
   it("compares the whole List when a batch moves more than once or also edits", () => {
     const net = setup(), writer = net.client();
     writer.doc.transact(() => { for (const item of ["a", "b", "c", "d", "e"]) writer.doc.state.items.push(item); });
