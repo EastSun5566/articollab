@@ -740,6 +740,12 @@ export class RuntimeList<T extends JsonValue> implements List<T> {
   private bunchSeq: number;
   private readonly observers: CollectionObservers<ListState<T>, ListChangeEvent<T>, Readonly<ElementId>>;
   private readonly payload: PayloadSchema | undefined;
+  /** The latest local move while observers wait for it, so they need not compare the whole List. */
+  private localMove: {
+    readonly operation: ListMoveOperation;
+    readonly before: ListState<T>;
+    readonly after: ListState<T>;
+  } | undefined;
 
   constructor(
     mutate: (operation: ListOperation<string, T>) => void,
@@ -864,7 +870,13 @@ export class RuntimeList<T extends JsonValue> implements List<T> {
       before,
       position: this.idGenerator.generateAfter(before),
     });
-    this.current = this.current.move(operation);
+    this.applyMove(operation);
+  }
+
+  private applyMove(operation: ListMoveOperation): void {
+    const before = this.current;
+    this.current = before.move(operation);
+    this.localMove = this.observers.hasPending ? { operation, before, after: this.current } : undefined;
     this.mutate(operation);
   }
 
@@ -902,7 +914,7 @@ export class RuntimeList<T extends JsonValue> implements List<T> {
         this.beforeMutation();
         const operation = freezeListOperation({ type: "list/move", path: this.path, id, before,
           position: this.idGenerator.generateAfter(before) });
-        write(operation, (state) => state.move(operation));
+        this.applyMove(operation);
         return operation.position;
       },
     };
@@ -928,10 +940,24 @@ export class RuntimeList<T extends JsonValue> implements List<T> {
     return this.observers.observe(listener);
   }
 
-  /** Inserts, sets and deletes change at most their own element; a move reorders the List. */
+  /**
+   * Inserts, sets and deletes change at most their own element; a move reorders the List. A local
+   * move describes itself to an observer whose baseline is the state just before it, as long as
+   * nothing else changed the List since.
+   */
   track(operation: ListOperation): void {
-    if (operation.type === "list/move") this.observers.requireFullComparison();
-    else this.observers.track([operation.id]);
+    if (operation.type !== "list/move") {
+      this.observers.track([operation.id]);
+      return;
+    }
+    const move = this.localMove;
+    this.localMove = undefined;
+    if (move?.operation !== operation) {
+      this.observers.requireFullComparison();
+      return;
+    }
+    this.observers.requireFullComparison((before, after) =>
+      before === move.before && after === move.after ? before.singleMoveChangesTo(after, operation.id) : undefined);
   }
 
   requireFullComparison(): void {
@@ -953,6 +979,7 @@ export class RuntimeList<T extends JsonValue> implements List<T> {
   restore(state: ListState<T>, singleMoveId?: Readonly<ElementId>): void {
     const previous = this.current;
     this.current = state;
+    this.localMove = undefined;
     if (singleMoveId !== undefined && this.observers.hasPending) {
       const id = ownId(singleMoveId);
       this.observers.requireFullComparison((before, after) =>

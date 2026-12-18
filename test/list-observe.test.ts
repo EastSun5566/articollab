@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 
 import {
-  createClient, createServer, decodeClientCheckpoint, decodeServerCommit,
+  createClient, createServer, createUndoManager, decodeClientCheckpoint, decodeServerCommit,
   defineDocument, list, text, value,
   type ClientBatch, type ClientDocument, type DocumentOperation, type List, type ListChangeEvent,
   type ServerCommit,
@@ -120,6 +120,41 @@ describe("List visible changes", () => {
     assert.equal(first.events.length, 3);
     assert.equal(second.events.length, 3);
     assert.equal(compare.mock.callCount(), 0);
+  });
+
+  it("describes a local move, and its undo and redo, without scanning the List", (t) => {
+    const net = setup(), writer = net.client();
+    writer.doc.transact(() => { for (const item of ["a", { label: "b" }, "c", "d"]) writer.doc.state.items.push(item); });
+    const history = createUndoManager(writer.doc, { captureTimeout: 0 });
+    const first = mirror(writer.doc.state.items), second = mirror(writer.doc.state.items);
+    const compare = t.mock.method(ListState.prototype, "changesTo");
+    const moved = writer.doc.state.items.get(1);
+    for (const [from, to] of [[1, 2], [2, 1], [1, 3], [3, 0], [0, 1]] as const) {
+      writer.doc.state.items.move(from, to);
+      for (const view of [first, second]) {
+        assert.deepEqual(view.events.at(-1)?.changes, [{ type: "move", from, to, value: moved }]);
+      }
+    }
+    assert.equal(history.undo(), true);
+    assert.deepEqual(first.events.at(-1)?.changes, [{ type: "move", from: 1, to: 0, value: moved }]);
+    assert.equal(history.redo(), true);
+    assert.deepEqual(first.events.at(-1)?.changes, [{ type: "move", from: 0, to: 1, value: moved }]);
+    assert.equal(first.events.length, 7);
+    assert.equal(second.events.length, 7);
+    assert.equal(compare.mock.callCount(), 0);
+  });
+
+  it("compares the whole List when a batch moves more than once or also edits", () => {
+    const net = setup(), writer = net.client();
+    writer.doc.transact(() => { for (const item of ["a", "b", "c", "d", "e"]) writer.doc.state.items.push(item); });
+    const view = mirror(writer.doc.state.items);
+    const { items } = writer.doc.state;
+    writer.doc.transact(() => { items.move(0, 4); items.move(0, 3); });
+    writer.doc.transact(() => { items.move(4, 0); items.set(1, "B"); });
+    writer.doc.transact(() => { items.insert(0, "z"); items.move(0, 5); });
+    writer.doc.transact(() => { items.move(1, 2); items.delete(0); });
+    assert.equal(view.events.length, 4);
+    assert.deepEqual(view.elements, items.toArray());
   });
 
   it("keeps remote moves to the same index and moves of deleted elements silent", (t) => {
