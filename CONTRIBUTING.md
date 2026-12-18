@@ -113,7 +113,7 @@ The fragmented-paste benchmark keeps the visible text and deleted ID counts the 
 
 - Replay records fixed IDs, deletes keep tombstones, and nothing undeletes or replays an intent.
 - With no replay conflict on either side, only the commit's target IDs can change what is visible.
-- One remote move with no pending work changes only the moved element's position.
+- With no pending work or replay conflict, a move that is the only operation on its List path changes only the moved element's position. Operations on other paths can share the remote commit. A List observer uses that move only when its baseline matches the transition.
 - An element's marks depend only on the mark list and known order. With equal mark lists, only inserted elements need their marks read; with equal content, only elements inside marks that one side lacks. Any Text mark, paragraph attribute, embed or embed value in a commit makes that Text compare in full, and so do different paragraph attribute maps. A state made from another by paragraph attribute changes alone remembers which paragraphs changed, so comparing the two reads only those.
 
 - `text/set` is a same-ID replacement: it changes an embed's value but not its element. It is safe only because it, like `text/embed`, makes its Text compare in full; keep it that way.

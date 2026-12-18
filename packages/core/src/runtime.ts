@@ -1418,11 +1418,8 @@ export class ClientDocument<S extends SchemaShape> {
       sameOperations(commit.operations, this.pendingBatches[0]!.operations, true);
     // shortcut: complete fixed-ID replay preserves untouched IDs/values. General moves compare in full.
     const compareRemoteTargets = !isOwnCommit && previous === null && conflict === null;
-    // shortcut: one remote move with no pending replay changes only the named element's position.
-    const commitOperations: readonly Operation[] = commit.operations;
-    const onlyOperation = commitOperations[0];
-    const singleRemoteMove = compareRemoteTargets && remainingBatches.length === 0 &&
-      commitOperations.length === 1 && onlyOperation?.type === "list/move" ? onlyOperation : undefined;
+    // Each moved List has an entry. Only one move on that path with no pending work can use its ID.
+    let movesByPath: Map<string, Readonly<ElementId> | undefined> | undefined;
     const listComparisonIds = compareOwnPayloads || compareRemoteTargets
       ? new Map<string, Readonly<ElementId>[]>() : undefined;
     const textComparisonOperations = compareRemoteTargets
@@ -1436,6 +1433,10 @@ export class ClientDocument<S extends SchemaShape> {
           const ids = listComparisonIds.get(operation.path) ?? [];
           ids.push(operation.id);
           listComparisonIds.set(operation.path, ids);
+        } else if (operation.type === "list/move" && compareRemoteTargets) {
+          movesByPath ??= new Map();
+          const single = remainingBatches.length === 0 && !movesByPath.has(operation.path);
+          movesByPath.set(operation.path, single ? operation.id : undefined);
         } else if (operation.type === "map/set" || operation.type === "map/update" || operation.type === "counterMap/add" ||
           (compareRemoteTargets && (operation.type === "map/delete" || operation.type === "counterMap/delete"))) {
           const keys = mapComparisonKeys!.get(operation.path) ?? [];
@@ -1451,19 +1452,24 @@ export class ClientDocument<S extends SchemaShape> {
         }
       }
     }
-    const movedPaths = new Set<string>(commit.operations.flatMap((operation) => operation.type === "list/move" ? [operation.path] : []));
+    if (movesByPath !== undefined) {
+      for (const path of movesByPath.keys()) {
+        if (listComparisonIds?.has(path)) movesByPath.set(path, undefined);
+      }
+    }
     let changed = !sameConflict;
     for (const [path, runtime] of this.collections) {
       const nextState = nextOptimisticStates.get(path);
       if (nextState === undefined) {
         throw new Error(`Missing document path: ${path}`);
       }
-      if (singleRemoteMove?.path === path && runtime instanceof RuntimeList && nextState instanceof ListState) {
-        if (!changed) changed = !runtime.state.singleMoveVisibleEquals(nextState, singleRemoteMove.id);
+      const singleMoveId = movesByPath?.get(path);
+      if (singleMoveId !== undefined && runtime instanceof RuntimeList && nextState instanceof ListState) {
+        if (!changed) changed = !runtime.state.singleMoveVisibleEquals(nextState, singleMoveId);
         continue;
       }
       // For general moves, testing only affected IDs and values cannot establish order equality.
-      const ids = listComparisonIds === undefined || (compareRemoteTargets && movedPaths.has(path))
+      const ids = listComparisonIds === undefined || movesByPath?.has(path)
         ? undefined : listComparisonIds.get(path) ?? [];
       const textOperations = textComparisonOperations === undefined ? undefined : textComparisonOperations.get(path) ?? [];
       const keys = mapComparisonKeys === undefined ? undefined : mapComparisonKeys.get(path) ?? [];
@@ -1478,13 +1484,13 @@ export class ClientDocument<S extends SchemaShape> {
 
     for (const [path, runtime] of this.collections) {
       restoreRuntime(runtime, nextOptimisticStates.get(path)!, path,
-        this.observerCount > 0 && singleRemoteMove?.path === path ? singleRemoteMove.id : undefined);
+        this.observerCount > 0 ? movesByPath?.get(path) : undefined);
       if (isObservable(runtime) &&
         (previous !== null || conflict !== null || (isOwnCommit && !compareOwnPayloads))) {
         runtime.requireFullComparison();
       }
     }
-    if (singleRemoteMove === undefined) this.trackObservedOperations(commit.operations);
+    this.trackObservedOperations(commit.operations, movesByPath);
     if (ownBatch !== undefined) this.trackObservedOperations(ownBatch.operations);
 
     return { discarded, ownBatch, changed, exactAck: false };
@@ -1534,7 +1540,9 @@ export class ClientDocument<S extends SchemaShape> {
     return () => { this.observerCount--; };
   }
 
-  private trackObservedOperations(operations: readonly Operation[]): void {
+  private trackObservedOperations(
+    operations: readonly Operation[], movesByPath?: ReadonlyMap<string, Readonly<ElementId> | undefined>
+  ): void {
     if (this.observerCount === 0) return;
     for (const operation of operations) {
       const runtime = this.collections.get(operation.path);
@@ -1547,7 +1555,10 @@ export class ClientDocument<S extends SchemaShape> {
           if (runtime instanceof RuntimeText) runtime.requireFullComparison();
           break;
         case "list/insert": case "list/delete": case "list/set": case "list/move":
-          if (runtime instanceof RuntimeList) runtime.track(operation);
+          // The matching single-move transition was already recorded by restore().
+          if (runtime instanceof RuntimeList && (operation.type !== "list/move" || movesByPath?.get(operation.path) === undefined)) {
+            runtime.track(operation);
+          }
           break;
         case "map/set": case "map/delete": case "map/update":
           if (runtime instanceof RuntimeMap) runtime.track(operation);
