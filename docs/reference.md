@@ -406,7 +406,7 @@ Apply changes in order; each index refers to the view after the changes before i
 - The remaining changes are disjoint and sorted by descending index, with a set before a splice at the same index. Without moves, every index is therefore a pre-event index.
 - A single visible move produces one move change. For an adjacent swap, either element can describe the result.
 - Same-value writes, ID-only replacements and delete-and-reinsert edits that leave equal values in place are silent. Other delete-and-reinsert edits report two splices.
-- Normal changes compare the affected IDs. A single remote move can use its old and new indices when there is no pending work or replay conflict and the observer's baseline matches. Other moves, conflicts and transformed own acknowledgements can require comparing the whole List.
+- Normal changes compare the affected IDs. A single move can use its old and new indices when the observer's baseline is the List just before it: a local `move()` alone in its batch, or a remote move that is the only operation on its List, with no pending work or replay conflict. Other moves, conflicts and transformed own acknowledgements can require comparing the whole List.
 
 See the [incremental List example](transactions.md#update-a-list-view-incrementally).
 

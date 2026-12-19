@@ -11,7 +11,7 @@ These numbers come from Articollab 0.17 with Node 26, on a 4-core Intel Xeon (2.
 | Operation | 50,000 items or characters |
 | --- | ---: |
 | Insert one List item or one character | 0.06 ms |
-| Move a List item, with no observer on this writer | 0.07 ms |
+| Move a List item, with or without an observer | 0.1 ms |
 | Receive another writer's List move, with an observer | 0.1 ms |
 | Type one key in ProseMirror, without layout or paint | 0.9 ms locally, 0.7 ms for the other writer |
 
@@ -19,7 +19,6 @@ These numbers come from Articollab 0.17 with Node 26, on a 4-core Intel Xeon (2.
 
 | Operation | 1,000 | 10,000 | 50,000 |
 | --- | ---: | ---: | ---: |
-| Move a List item while this writer observes the List | 3 ms | 39 ms | 257 ms |
 | Read a whole List with `toArray()` | 0.2 ms | 2 ms | 11 ms |
 
 | Operation | 2,048 characters | 8,192 characters |
@@ -35,7 +34,7 @@ These numbers come from Articollab 0.17 with Node 26, on a 4-core Intel Xeon (2.
 
 ## What to do
 
-**Large Lists with an observer.** A local `move()` on an observed List compares the whole List to find what moved. A move from another writer stays fast. Until this is optimized, keep an observed List that users reorder under about 10,000 items, or split it, for example one List per column. See the [roadmap](https://github.com/EastSun5566/articollab/issues/89).
+**Several moves in one transaction.** A single `move()` on an observed List reports only that move. When one transaction moves more than once, or moves and also edits the same List, observers compare the whole List, which takes about 300 ms at 50,000 items. If the moves need not be one batch, make them one at a time. Articollab 0.17.1 and earlier compare the whole List for every local move on an observed List.
 
 **Reading the whole document.** `toArray()` and `toString()` copy everything. Reading a whole 50,000-item List costs more than 100 edits. Instead, update the view from change events. See [Update a list view incrementally](transactions.md#update-a-list-view-incrementally). In React, select only the value a component needs. See [React](react.md).
 
