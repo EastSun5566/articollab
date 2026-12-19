@@ -5,7 +5,7 @@ import type { Reply } from "./socket-handler.ts";
  * The sync protocol version this release speaks. Both transports send it in every request URL, as
  * the `articollab-protocol` query parameter: browsers cannot set headers on a WebSocket, and a
  * header on a cross-origin fetch needs a CORS preflight. Handlers also read an
- * `Articollab-Protocol` header. A request without either speaks 1, as 0.17 did.
+ * `Articollab-Protocol` header. A request without either speaks 1, as 0.18 and earlier did.
  */
 export const SYNC_PROTOCOL = 1;
 

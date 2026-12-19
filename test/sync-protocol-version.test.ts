@@ -157,7 +157,7 @@ describe("sync protocol versions", () => {
     assert.deepEqual(await socketReply(port, "?articollab-protocol=2", { id: 7, type: "register" }), { id: 7, status: 409, body: refusal });
   });
 
-  it("serves requests that name no protocol, as 0.17 clients send them", async (t) => {
+  it("serves requests that name no protocol, as clients of 0.18 and earlier send them", async (t) => {
     const { handle, port } = await host(t);
     const response = await handle(new Request("http://sync.test/api/clients", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",

@@ -11,7 +11,7 @@ New operation types are different: a runtime that does not know an operation rej
 
 Keep the original checkpoints until you no longer need to roll back. Once saved data contains a new operation, rolling back means restoring those backups, not just installing the old package.
 
-## Upgrading from 0.17 to 0.18
+## Upgrading from 0.18 to 0.19
 
 ### Sync protocol versions
 
@@ -20,11 +20,21 @@ The sync transports now name the sync protocol they speak, `SYNC_PROTOCOL`, in a
 Upgrade in either order: a request without a version counts as protocol 1, the one both releases speak, so either release's clients work with either release's servers. Code that matches request URLs as whole strings must match the path instead, as the examples do, or the new parameter stops it from matching. That covers a server that routes requests or WebSocket upgrades by URL, and a `fetch` you pass to `createHttpTransport` that checks the URL:
 
 ```ts
-// 0.17: matched "https://example.com/sync/batches"
+// 0.18: matched "https://example.com/sync/batches"
 url.endsWith("/batches");
-// 0.18 sends "https://example.com/sync/batches?articollab-protocol=1"
+// 0.19 sends "https://example.com/sync/batches?articollab-protocol=1"
 new URL(url).pathname.endsWith("/batches");
 ```
+
+## Upgrading from 0.17 to 0.18
+
+The Articollab wire and saved formats stay the same. Existing writers can restore their checkpoints and replay pending work.
+
+### Removing fields from Map values
+
+With TypeScript's `exactOptionalPropertyTypes` enabled, [`map.update()`](collections.md#change-some-fields) accepts `undefined` only for optional fields. For a required field, supply a value of the declared type. If your schema allows that field to be absent, declare it optional. An `undefined` field in `expect` still checks for absence.
+
+The Review starter now sends the proposal revision with an approval. Deploy its server and page together, then reload open tabs. Existing Review checkpoints remain readable.
 
 ## Upgrading from 0.16 to 0.17
 
