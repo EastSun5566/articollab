@@ -2,6 +2,28 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [0.18.0](https://github.com/EastSun5566/articollab/compare/v0.17.1...v0.18.0) (2026-12-19)
+
+### Upgrading from 0.17
+
+* With TypeScript's `exactOptionalPropertyTypes`, `Map.update()` now accepts `undefined` to remove optional fields only. The wire and saved formats are unchanged. See the [upgrade guide](docs/upgrading.md#upgrading-from-017-to-018).
+
+### Performance
+
+* Deliver observed List moves directly when a local batch or eligible remote commit contains a single operation on that List. Other collections can change in the same transaction.
+* Reuse already decoded client and server checkpoints on restore, and validate allocation counters without parsing every saved bunch ID as JSON.
+
+### Bug Fixes
+
+* Keep formatting and embeds when dragging text within CodeMirror lines. Read only a run's own marks and embeds in ProseMirror.
+* Preserve marks at the start and end of text when a concurrent paragraph move changes which paragraph sits at that edge.
+
+### Examples
+
+* Both React starters keep incompatible offline drafts available for download until the user chooses to discard them.
+* Review requires approval of the revision the reviewer saw, leaves cards in place when the destination is full, and checks conflicting text by code point.
+* File-tree conflict renames stay within the name length limit, including names with long extensions.
+
 ## [0.17.1](https://github.com/EastSun5566/articollab/compare/v0.17.0...v0.17.1) (2026-12-15)
 
 ### Upgrading from 0.17.0
