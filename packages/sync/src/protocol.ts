@@ -20,11 +20,13 @@ const VERSION = /^[1-9][0-9]{0,8}$/;
 /**
  * The answer to a request that speaks a protocol version this handler does not serve, or names
  * none it can read; undefined when it may proceed. Both carriers are read, so a forwarded or
- * proxied socket upgrade that kept either is understood.
+ * proxied socket upgrade that kept either is understood. Fetch joins a repeated header with ", ",
+ * so the header's value is split back into the versions it names.
  */
 export function protocolRefusal(request: Request): Reply | undefined {
-  const named = [request.headers.get(PROTOCOL_HEADER), ...new URL(request.url).searchParams.getAll(PROTOCOL_PARAMETER)]
-    .filter((value) => value !== null);
+  const header = request.headers.get(PROTOCOL_HEADER);
+  const named = [...(header === null ? [] : header.split(",").map((value) => value.trim())),
+    ...new URL(request.url).searchParams.getAll(PROTOCOL_PARAMETER)];
   if (named.length === 0) return undefined;
   if (!named.every((value) => VERSION.test(value)) || new Set(named).size !== 1) {
     return { status: 400, body: { error: "Expected one positive integer Articollab-Protocol version" } };

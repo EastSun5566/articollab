@@ -182,6 +182,15 @@ describe("sync protocol versions", () => {
     // The same version in both places is one version.
     const both = await handle(new Request("http://sync.test/api/commits?articollab-protocol=1&since=0", { headers: { "Articollab-Protocol": "1" } }));
     assert.equal(both.status, 200);
+    // Fetch joins a repeated header with ", ": the same version sent twice is still one version.
+    const repeated = (...values: string[]) => {
+      const headers = new Headers();
+      for (const value of values) headers.append("Articollab-Protocol", value);
+      return handle(new Request("http://sync.test/api/commits?since=0", { headers }));
+    };
+    assert.equal((await repeated("1", "1")).status, 200);
+    assert.equal((await repeated("1", "2")).status, 400);
+    assert.equal((await repeated("1", "")).status, 400);
     const reply = await socketReply(port, "?articollab-protocol=x", { id: 2, type: "register" });
     assert.ok(typeof reply === "object" && reply !== null && "status" in reply);
     assert.equal(reply.status, 400);
