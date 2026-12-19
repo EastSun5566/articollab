@@ -2,6 +2,7 @@ import type { ClientBatch, JsonValue } from "@articollab/core";
 import type { SyncSubscription, SyncTransport } from "./client.ts";
 import { syncRequestError, SyncResponseError } from "./errors.ts";
 import { readRegistration, readResume } from "./http-client.ts";
+import { PROTOCOL_PARAMETER, SYNC_PROTOCOL } from "./protocol.ts";
 import { isJsonObject } from "@articollab/core/adapter";
 
 /** The part of the standard `WebSocket` the transport uses. */
@@ -20,6 +21,17 @@ export interface WebSocketTransportOptions {
   readonly url: string | URL | (() => string | URL | Promise<string | URL>);
   /** Default: the global `WebSocket`. */
   readonly WebSocket?: new (url: string) => WebSocketLike;
+}
+
+/**
+ * `address` naming this release's sync protocol, as a WebSocket cannot carry a header for it. The
+ * rest is kept as written: re-encoding the query could change a signed token in it.
+ */
+function withProtocol(address: string): string {
+  const hash = address.indexOf("#");
+  const path = hash === -1 ? address : address.slice(0, hash);
+  const separator = !path.includes("?") ? "?" : path.endsWith("?") || path.endsWith("&") ? "" : "&";
+  return `${path}${separator}${PROTOCOL_PARAMETER}=${SYNC_PROTOCOL}${hash === -1 ? "" : address.slice(hash)}`;
 }
 
 /** The socket closed before a request was answered: the outcome is unknown, so the client retries. */
@@ -95,7 +107,7 @@ export function createWebSocketTransport(options: WebSocketTransportOptions): Sy
     }
   }
   async function open(): Promise<WebSocketLike> {
-    const address = String(typeof url === "function" ? await url() : url);
+    const address = withProtocol(String(typeof url === "function" ? await url() : url));
     if (closed) throw new SyncConnectionError("WebSocket transport is closed");
     const socket = new Socket(address);
     current = socket;
