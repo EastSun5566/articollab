@@ -128,10 +128,11 @@ Adding undelete, other same-ID Text replacement or intent-based replay breaks th
 | [Validation](.github/workflows/checks.yml) | Called by CI and Release. Runs full checks on Node.js 26, with tests, type checking and package consumer tests also on Node.js 24. |
 | [Deploy documentation](.github/workflows/docs.yml) | Called by CI on `main` when `PAGES_ENABLED=true` |
 | [Release](.github/workflows/release.yml) | Pushed `v*` tags |
+| [Update starters](.github/workflows/templates.yml) | A successful Release run, or a manual run with a version |
 
 The full validation job checks GitHub Actions workflow files with actionlint. Run `actionlint` from the repository root to check workflow changes locally.
 
-Approve workflow runs from forks only after reviewing them. For the docs site, set Pages to deploy from GitHub Actions and set `PAGES_ENABLED=true`.
+Approve workflow runs from forks only after reviewing them. Update starters opens pull requests with `GITHUB_TOKEN`, so allow GitHub Actions to create pull requests in the repository's Actions settings. For the docs site, set Pages to deploy from GitHub Actions and set `PAGES_ENABLED=true`.
 
 ## Release
 
@@ -185,3 +186,19 @@ gh workflow run release.yml --ref main -f tag=vX.Y.Z -f published_through=core
 Use `published_through=none` only when the run log confirms that uploads never started.
 
 The workflow builds from the tag and checks that `main` differs only in the release workflow, its tests and this guide. It checks the published tarballs and dist-tags through the last attempted package, then checks that the remaining versions are absent before publishing them. Each upload happens once. Registry checks allow up to 15 minutes of waiting per package. Keep the original tag and run a new dispatch when resuming.
+
+### Update the starters
+
+The starters in `templates/` install Articollab from npm with their own lockfiles. After a stable release publishes, the **Update starters** workflow raises their `@articollab/*` ranges to the new version, updates their lockfiles and opens a pull request. It starts CI on that pull request, which checks, tests and builds each starter. Beta releases leave the starters alone.
+
+If the starters need code changes for the release, push them to that pull request. To make the same change by hand, run:
+
+```sh
+node scripts/update-templates.ts <version>
+```
+
+To open the pull request again, delete its `chore/templates-articollab-<version>` branch if it still exists, then run the workflow with the version:
+
+```sh
+gh workflow run templates.yml --ref main -f version=<version>
+```
