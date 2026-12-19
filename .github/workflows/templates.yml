@@ -1,0 +1,112 @@
+# The starters install Articollab from npm with their own lockfiles. After a stable release is
+# published, this opens a pull request that installs it in every starter.
+name: Update starters
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published stable version to install, such as 0.18.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-starters
+  cancel-in-progress: false
+
+jobs:
+  update:
+    # A failed release run is followed by a recovery dispatch; only a successful run published.
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # Push the update branch.
+      pull-requests: write # Open its pull request.
+      actions: write # Start CI on it: a push with this token starts no workflow.
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0 # The release commit is read from main's history.
+
+      - name: Set up Node.js from .nvmrc
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Choose the published version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            version=$INPUT_VERSION
+          else
+            # The released commit names the version in all six manifests; the tag run checked them.
+            version=$(git show "$RELEASE_SHA:packages/core/package.json" | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version')
+          fi
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::notice::The starters install stable releases only, not $version."
+            exit 0
+          fi
+          for package in core sync react prosemirror tiptap codemirror; do
+            test "$(npm view "@articollab/$package@$version" version)" = "$version"
+          done
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install it in the starters
+        id: update
+        if: steps.version.outputs.version != ''
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          changed=$(node scripts/update-templates.ts "$VERSION")
+          if [[ -z "$changed" ]]; then
+            echo "::notice::Every starter already installs $VERSION."
+            exit 0
+          fi
+          printf 'branch=chore/templates-articollab-%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
+          {
+            echo 'changed<<EOF'
+            echo "$changed"
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Open a pull request and start CI
+        if: steps.update.outputs.branch != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          BRANCH: ${{ steps.update.outputs.branch }}
+          CHANGED: ${{ steps.update.outputs.changed }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$BRANCH"
+          git commit -am "chore(templates): install Articollab $VERSION in the starters"
+          git push origin "HEAD:refs/heads/$BRANCH"
+          tick='`'
+          starters=$(while read -r starter; do echo "- $tick$starter$tick"; done <<< "$CHANGED")
+          body=$(cat <<EOF
+          Installs the published Articollab $VERSION in:
+
+          $starters
+
+          Each $tick@articollab/*$tick range becomes $tick^$VERSION$tick, and ${tick}npm install --package-lock-only$tick updates the lockfile. CI checks, tests and builds the starters against it.
+
+          Opened by the [Update starters]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) workflow after the release.
+          EOF
+          )
+          gh api "repos/$GITHUB_REPOSITORY/pulls" -f title="chore(templates): install Articollab $VERSION in the starters" \
+            -f head="$BRANCH" -f base=main -f body="$body" --jq .html_url
+          gh workflow run verify.yml --ref "$BRANCH"
