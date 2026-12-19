@@ -463,6 +463,8 @@ If `sync.error` is a `SyncRequestError` with `code: "watermark_ahead"`, the clie
 
 If `sync.error` is a `SyncRequestError` with `code: "schema_version"`, this writer's code is on another [schema version](reference.md#schema-versions) than the server's. Ask the user to reload; see [Deploying a new schema](recovery.md#deploying-a-new-schema).
 
+If `sync.error` is a `SyncRequestError` with `code: "protocol_version"`, the client and the server come from Articollab releases whose sync protocols do not overlap. Retrying cannot help. Pending work and the checkpoint are kept, so ask the user to reload once the app is updated, or update the server. A new client gets the same error from `connectSync()` itself.
+
 See the [reference](reference.md#sync-adapter) for exact retry, persistence and shutdown behavior.
 
 [Previous: Recovery](recovery.md) · [Next: React](react.md)

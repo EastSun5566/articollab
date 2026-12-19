@@ -23,6 +23,7 @@ import {
 } from "@articollab/core/adapter";
 import { SCHEMA_VERSION, SCHEMA_VERSION_MESSAGE, WATERMARK_AHEAD, WATERMARK_AHEAD_MESSAGE } from "./errors.ts";
 import { bodyTooLarge, DEFAULT_MAX_BODY_SIZE, readBody } from "./http-body.ts";
+import { protocolRefusal } from "./protocol.ts";
 import { restoreServer } from "./restore.ts";
 import {
   acceptSocket,
@@ -520,6 +521,9 @@ export function createSyncHandler<S extends SchemaShape>(
   }
 
   async function handle(request: Request): Promise<Response> {
+    // First: a client of another protocol may not even know the routes or their answers.
+    const refused = protocolRefusal(request);
+    if (refused !== undefined) return toResponse(refused);
     if (failed) return error(503, STORAGE_FAILED);
     if (closing !== undefined) return error(503, CLOSED);
     const url = new URL(request.url);

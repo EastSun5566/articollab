@@ -1,6 +1,7 @@
 import type { ServerCommit, JsonValue } from "@articollab/core";
 import { isJsonObject } from "@articollab/core/adapter";
 import type { SyncAction } from "./http-handler.ts";
+import { protocolRefusal } from "./protocol.ts";
 
 export const DEFAULT_MAX_SOCKETS = 1000;
 
@@ -88,6 +89,8 @@ const isNonNegativeInteger = (value: unknown): value is number =>
 /** Serves one socket with the same operations as the HTTP routes. */
 export function acceptSocket(core: SyncCore, socket: SyncSocket, request: Request): SyncConnection {
   const allowed = core.allow(request);
+  /** Every request gets this answer when the socket speaks a protocol the handler does not serve. */
+  const refused = protocolRefusal(request);
   /** Identifies this socket as the sender of presence states. */
   let open = true;
   const owner: PresenceOwner = { get active() { return open; } };
@@ -213,6 +216,7 @@ export function acceptSocket(core: SyncCore, socket: SyncSocket, request: Reques
         return;
       }
       const id = input.id;
+      if (refused !== undefined) { send({ id, ...refused }); return; }
       void handle(input, id).then(
         (reply) => { if (reply !== undefined) send({ id, ...reply }); },
         () => { send({ id, ...failure(500, "Internal server error") }); }
