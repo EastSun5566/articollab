@@ -2,7 +2,7 @@ import type { ElementId } from "articulated";
 import { copyJsonValue, jsonArray, jsonEquals, jsonPointer, jsonRecord, type JsonPathSegment } from "./json.ts";
 import { decodedCollectionStates, initialStates, replayPending } from "./state.ts";
 import { PendingReplayError } from "./conflict.ts";
-import { localBunchSeq } from "./namespace.ts";
+import { localBunchSeq, localBunchSeqReader } from "./namespace.ts";
 import { clientNumber } from "./client-id.ts";
 import type { Cursor, CursorRange } from "./cursor.ts";
 
@@ -973,11 +973,21 @@ export function decodeSnapshot<S extends SchemaShape>(
   return decodeSnapshotAt(schema, input, []);
 }
 
+/**
+ * The checkpoints each decoder returned, with the schema they were checked against. They are
+ * deeply frozen, so they still hold: decoding one again for that schema returns it unchecked, which
+ * spares `createClient` and `createServer` a second pass over a checkpoint the caller just decoded.
+ */
+const decodedClientCheckpoints = new WeakMap<object, object>();
+const decodedServerCheckpoints = new WeakMap<object, object>();
+
 /** Decodes and validates the pending replay needed to restore a client. */
 export function decodeClientCheckpoint<S extends SchemaShape>(
   schema: DocumentSchema<S>,
   input: unknown
 ): ClientCheckpoint<S> {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Only this function's own results, for this schema, are remembered.
+  if (typeof input === "object" && input !== null && decodedClientCheckpoints.get(input) === schema) return input as ClientCheckpoint<S>;
   const record = decodeRecord(input, [], "Client checkpoint");
   requireExactFields(record, [], [
     "clientId",
@@ -1034,8 +1044,9 @@ export function decodeClientCheckpoint<S extends SchemaShape>(
   for (const path of allocationPaths) {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Allocation paths contain only List/Text descriptors in this validated snapshot.
     const data = snapshot.data[path] as ListSnapshotData | TextSnapshotData;
+    const localSeq = localBunchSeqReader(clientId, path);
     for (const range of data.idList) {
-      const seq = localBunchSeq(range.bunchId, clientId, path);
+      const seq = localSeq(range.bunchId);
       if (seq !== undefined && seq > allocations[path]!) {
         fail(
           ["lastBunchSeqs", path],
@@ -1110,7 +1121,7 @@ export function decodeClientCheckpoint<S extends SchemaShape>(
       `invalid pending replay: ${error.message}`);
   }
 
-  return Object.freeze({
+  const decoded: ClientCheckpoint<S> = Object.freeze({
     clientId,
     snapshot,
     lastLocalSeq,
@@ -1118,6 +1129,8 @@ export function decodeClientCheckpoint<S extends SchemaShape>(
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The validated allocation paths and safe counters match the schema’s List/Text keys.
     lastBunchSeqs: allocations as ClientCheckpoint<S>["lastBunchSeqs"],
   });
+  decodedClientCheckpoints.set(decoded, schema);
+  return decoded;
 }
 
 /**
@@ -1203,6 +1216,8 @@ export function decodeServerCheckpoint<S extends SchemaShape>(
   schema: DocumentSchema<S>,
   input: unknown
 ): ServerCheckpoint<S> {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Only this function's own results, for this schema, are remembered.
+  if (typeof input === "object" && input !== null && decodedServerCheckpoints.get(input) === schema) return input as ServerCheckpoint<S>;
   const record = decodeRecord(input, [], "Server checkpoint");
   requireFields(record, [], ["snapshot", "lastClientNumber", "clients", "history"], ["historyBaseSeqs", "historyCopies", "historyMapBefore"]);
   const snapshot = decodeSnapshotAt(schema, record.snapshot, ["snapshot"]);
@@ -1300,12 +1315,14 @@ export function decodeServerCheckpoint<S extends SchemaShape>(
       }
     }
   }
-  return Object.freeze({
+  const decoded: ServerCheckpoint<S> = Object.freeze({
     snapshot, lastClientNumber, clients, history,
     ...decodeHistoryBaseSeqs(record),
     ...decodeHistoryCopies(schema, record, history),
     ...decodeHistoryMapBefore(schema, record, history),
   });
+  decodedServerCheckpoints.set(decoded, schema);
+  return decoded;
 }
 
 /** `[serverSeq, values]` in increasing order; the keys of a commit in `history` must be its Map keys. */

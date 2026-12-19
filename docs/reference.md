@@ -59,7 +59,7 @@ Import from `"@articollab/core"`; internal modules and example helpers are not p
 | `server.write(edit)` | Make a trusted change on the server, in one batch the resolver does not see; returns `{ value, commit }`. See [Server writes](#server-writes). |
 | `server.snapshot()`, `server.checkpoint()`, `server.commitsSince(watermark)` | Late join, server restore, and complete ordered catch-up or `null`. |
 | `server.on("entry", listener)` | Subscribes to each session opened or closed and each new batch processed, as [log entries](#server-log); returns an unsubscribe function. |
-| `decodeClientBatch`, `decodeServerCommit`, `decodeSnapshot`, `decodeClientCheckpoint`, `decodeServerCheckpoint`, `decodeServerLogEntry` | Each takes `(schema, unknown)`, validates parsed wire data and returns an owned frozen object. |
+| `decodeClientBatch`, `decodeServerCommit`, `decodeSnapshot`, `decodeClientCheckpoint`, `decodeServerCheckpoint`, `decodeServerLogEntry` | Each takes `(schema, unknown)`, validates parsed wire data and returns an owned frozen object. A checkpoint decoder given its own result for the same schema returns it without checking it again. |
 | `decodeCursor(unknown)` | Validates a parsed cursor, such as one from an application presence channel, and returns an owned frozen copy. |
 | `decodeCursorRange(unknown)` | Validates a parsed `{ from, to }` range, such as one stored with a comment, and returns an owned frozen copy. |
 | `assertClientBatchNamespace(batch, expectedClientId)` | Explicit authenticated writer binding and canonical insertion namespace check; returns `void` or throws `TypeError`. |
@@ -717,7 +717,7 @@ An operation that is well formed but cannot apply to the current state is a coll
 #### Client checkpoints
 
 - `doc.checkpoint()` is `{ clientId, snapshot, lastLocalSeq, pendingBatches, lastBunchSeqs }`: authoritative state, the original pending work and allocation progress. It is not a separate optimistic snapshot.
-- `createClient(schema, { clientId, checkpoint, onBatch })` validates the restore data and matching identity, rebuilds optimistic state and any conflict, and emits no changes or outgoing batches.
+- `createClient(schema, { clientId, checkpoint, onBatch })` validates the restore data, unless `decodeClientCheckpoint` returned it for this schema, and checks the matching identity. It rebuilds optimistic state and any conflict, and emits no changes or outgoing batches.
 - `snapshot` and `checkpoint` options cannot be combined.
 
 #### Server checkpoints

@@ -89,7 +89,8 @@ describe("client batch namespace guard", () => {
         ...[0, -1, 1.5, "1", null, Number.MAX_SAFE_INTEGER + 1].map((seq) => JSON.stringify(["writer", path, seq])),
         JSON.stringify(["writer", path]), JSON.stringify(["writer", path, 1, "extra"]),
         JSON.stringify(["writer", path, 1], null, 2), ` ["writer","${path}",1]`,
-        `["writer","${path}",1e0]`, `["writer","${path}",1.0]`,
+        `["writer","${path}",1e0]`, `["writer","${path}",1.0]`, `["writer","${path}",01]`,
+        `["writer","${path}",1 ]`, `["writer","${path}",1]x`, `["writer","${path}",1]]`, `["writer","${path}",]`,
         `["\\u0077riter","${path}",1]`, "not-json", "null", "{}", "1",
       ];
       for (const bunchId of invalid) {

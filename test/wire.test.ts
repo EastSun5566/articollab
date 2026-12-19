@@ -217,7 +217,10 @@ describe("wire decoding", () => {
     assert.equal(listLoad.mock.calls.length, 1);
     assert.equal(textLoad.mock.calls.length, 1);
     const restored = createClient(Board, { clientId, checkpoint, onBatch() {} });
-    // Constructors decode again: reuse is within each owned decoding boundary.
+    // Constructors decode too, but a checkpoint their decoder returned is not loaded again.
+    assert.equal(listLoad.mock.calls.length, 1);
+    assert.equal(textLoad.mock.calls.length, 1);
+    createClient(Board, { clientId, checkpoint: { ...checkpoint }, onBatch() {} });
     assert.equal(listLoad.mock.calls.length, 2);
     assert.equal(textLoad.mock.calls.length, 2);
     assert.deepEqual(restored.checkpoint(), checkpoint);
@@ -228,8 +231,8 @@ describe("wire decoding", () => {
     const restoredServer = createServer(Board, {
       checkpoint: decodeServerCheckpoint(Board, serverInput),
     });
-    assert.equal(listLoad.mock.calls.length, 2);
-    assert.equal(textLoad.mock.calls.length, 2);
+    assert.equal(listLoad.mock.calls.length, 1);
+    assert.equal(textLoad.mock.calls.length, 1);
     assert.deepEqual(restoredServer.checkpoint(), server.checkpoint());
   });
 
