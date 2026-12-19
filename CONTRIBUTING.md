@@ -205,7 +205,7 @@ gh workflow run templates.yml --ref main -f version=<version>
 
 ### Keep each release's saved data
 
-`test/saved/` holds the snapshots, checkpoints, server logs and replayed commits that earlier releases saved. `saved-data.test.ts` checks that the current code restores each file, saves it unchanged and replays its pending edits as that release did. A failure means users' stored data would no longer restore. Fix the code or document the break in [Upgrading](docs/upgrading.md). Never edit or regenerate an old file.
+`test/saved/` holds the snapshots, checkpoints, server logs and replayed commits that earlier releases saved. `saved-data.test.ts` checks that the current code restores each file, saves it unchanged and replays its pending edits as that release did. A failure means users' stored data would no longer restore. Fix the code or document the break in [Upgrading](docs/upgrading.md). Never edit or regenerate an old file: the script refuses to replace one.
 
 After a stable minor release, and after any release that changes a saved format, add that release's file. Generate it with the published package, not this checkout:
 

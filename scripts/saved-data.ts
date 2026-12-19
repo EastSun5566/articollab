@@ -165,7 +165,8 @@ async function main(packageDirectory: string) {
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The release's public entry point, checked by its manifest.
   const api = await import(pathToFileURL(join(packageDirectory, "dist", "index.js")).href) as Api;
   const output = join(import.meta.dirname, "..", "test", "saved", `${manifest.version}.json`);
-  await writeFile(output, `${JSON.stringify({ version: manifest.version, ...savedData(api) }, null, 2)}\n`);
+  // Never replace a release's file: this checkout's own package may carry the same version.
+  await writeFile(output, `${JSON.stringify({ version: manifest.version, ...savedData(api) }, null, 2)}\n`, { flag: "wx" });
   console.log(output);
 }
 
