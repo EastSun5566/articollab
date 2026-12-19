@@ -202,3 +202,16 @@ To open the pull request again, delete its `chore/templates-articollab-<version>
 ```sh
 gh workflow run templates.yml --ref main -f version=<version>
 ```
+
+### Keep each release's saved data
+
+`test/saved/` holds the snapshots, checkpoints, server logs and replayed commits that earlier releases saved. `saved-data.test.ts` checks that the current code restores each file, saves it unchanged and replays its pending edits as that release did. A failure means users' stored data would no longer restore. Fix the code or document the break in [Upgrading](docs/upgrading.md). Never edit or regenerate an old file: the script refuses to replace one.
+
+After a stable minor release, and after any release that changes a saved format, add that release's file. Generate it with the published package, not this checkout:
+
+```sh
+npm install --prefix /tmp/articollab-saved @articollab/core@<version>
+node scripts/saved-data.ts /tmp/articollab-saved/node_modules/@articollab/core
+```
+
+Every file was written with the schema and edits in `scripts/saved-data.ts`, and the test restores all of them with that schema. Do not change them. To cover a newer feature, add a schema and edits of its own, with a file for each release that has the feature.

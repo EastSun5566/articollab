@@ -1,6 +1,6 @@
 # Upgrading
 
-Check the notes for both versions before upgrading. When restoring saved data, use the same schema and document lineage. Keep pending batches with their original operations and sequence numbers.
+Check the notes for both versions before upgrading. When restoring saved data, use the same schema and document lineage. Keep pending batches with their original operations and sequence numbers. Every release is tested to restore snapshots, client and server checkpoints and server logs saved by 0.17.1 and later, and to replay their pending edits as the release that saved them did.
 
 New operation types are different: a runtime that does not know an operation rejects it everywhere it appears, including pending work, retry records and history. So the order is always the same:
 
