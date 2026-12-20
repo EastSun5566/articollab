@@ -45,14 +45,31 @@ type PathSegment = JsonPathSegment;
 type CollectionKind = CollectionSchema["kind"];
 type WireRecord = Readonly<Record<string, unknown>>;
 
-/** An invalid value encountered while decoding parsed wire JSON. */
+/**
+ * The newest saved-data format this release reads. Snapshots, checkpoints and server log entries
+ * name their format in a top-level `format` field only once they need a newer reader than 0.18;
+ * data without one is format 1, which every release reads.
+ */
+export const SAVED_DATA_FORMAT = 1;
+
+/**
+ * An invalid value encountered while decoding parsed wire JSON. Saved data whose `format` is newer
+ * than `SAVED_DATA_FORMAT` has `code: "newer_format"` and that `format`: a newer release saved it,
+ * and an app can ask the user to update rather than report it as corrupt.
+ */
 export class WireDecodeError extends Error {
   readonly path: string;
+  readonly code?: "newer_format";
+  readonly format?: number;
 
-  constructor(path: string, message: string) {
+  constructor(path: string, message: string, newerFormat?: number) {
     super(`Invalid wire value at ${path}: ${message}`);
     this.name = "WireDecodeError";
     this.path = path;
+    if (newerFormat !== undefined) {
+      this.code = "newer_format";
+      this.format = newerFormat;
+    }
   }
 }
 
@@ -103,6 +120,18 @@ function requireFields(
   const allowed = new Set([...required, ...optional]);
   for (const field of Object.keys(record)) {
     if (!allowed.has(field)) fail([...path, field], "field is not allowed");
+  }
+}
+
+/**
+ * Refuses saved data in a newer format, before any other check: newer data may hold fields and
+ * values this release does not know, and those would otherwise be reported as invalid.
+ */
+function checkFormat(record: WireRecord): void {
+  if (!Object.hasOwn(record, "format")) return;
+  const format = decodeSafeInteger(record.format, ["format"], "Saved data format", 1);
+  if (format > SAVED_DATA_FORMAT) {
+    throw new WireDecodeError("/format", `format ${format} was saved by a newer release; this release reads format ${SAVED_DATA_FORMAT} and older`, format);
   }
 }
 
@@ -934,7 +963,9 @@ function decodeSnapshotAt<S extends SchemaShape>(
   path: readonly PathSegment[]
 ): DocumentSnapshot<S> {
   const record = decodeRecord(input, path, "Document snapshot");
-  requireExactFields(record, path, ["serverSeq", "data"]);
+  // Only saved data names a format, at its top level: a snapshot inside a checkpoint has none.
+  if (path.length === 0) checkFormat(record);
+  requireFields(record, path, ["serverSeq", "data"], path.length === 0 ? ["format"] : []);
   const serverSeq = decodeSafeInteger(
     record.serverSeq,
     [...path, "serverSeq"],
@@ -989,13 +1020,14 @@ export function decodeClientCheckpoint<S extends SchemaShape>(
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Only this function's own results, for this schema, are remembered.
   if (typeof input === "object" && input !== null && decodedClientCheckpoints.get(input) === schema) return input as ClientCheckpoint<S>;
   const record = decodeRecord(input, [], "Client checkpoint");
-  requireExactFields(record, [], [
+  checkFormat(record);
+  requireFields(record, [], [
     "clientId",
     "snapshot",
     "lastLocalSeq",
     "pendingBatches",
     "lastBunchSeqs",
-  ]);
+  ], ["format"]);
   const clientId = decodeString(record.clientId, ["clientId"], "Client id", true);
   const snapshot = decodeSnapshotAt(schema, record.snapshot, ["snapshot"]);
   const lastLocalSeq = decodeSafeInteger(
@@ -1186,10 +1218,11 @@ export function decodeServerLogEntry<S extends SchemaShape>(
   input: unknown
 ): ServerLogEntry<S> {
   const record = decodeRecord(input, [], "Server log entry");
+  checkFormat(record);
   const { type } = record;
   if (type === "open" || type === "close" || type === "write") {
-    if (type === "write") requireFields(record, [], ["type", "clientId", "commit"], ["copies"]);
-    else requireExactFields(record, [], ["type", "clientId"]);
+    if (type === "write") requireFields(record, [], ["type", "clientId", "commit"], ["copies", "format"]);
+    else requireFields(record, [], ["type", "clientId"], ["format"]);
     const clientId = decodeString(record.clientId, ["clientId"], "Client ID", true);
     if (clientNumber(clientId) === undefined) fail(["clientId"], "client ID must be an issued ID");
     if (type === "write") {
@@ -1202,7 +1235,7 @@ export function decodeServerLogEntry<S extends SchemaShape>(
     return Object.freeze({ type, clientId });
   }
   if (type !== "batch") fail(["type"], 'type must be "open", "close", "batch" or "write"');
-  requireFields(record, [], ["type", "batch", "commit"], ["copies"]);
+  requireFields(record, [], ["type", "batch", "commit"], ["copies", "format"]);
   const batch = decodeClientBatchAt(schema, record.batch, ["batch"]);
   const commit = decodeServerCommitAt(schema, record.commit, ["commit"]);
   if (commit.source.clientId !== batch.clientId || commit.source.seq !== batch.seq) {
@@ -1219,7 +1252,8 @@ export function decodeServerCheckpoint<S extends SchemaShape>(
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Only this function's own results, for this schema, are remembered.
   if (typeof input === "object" && input !== null && decodedServerCheckpoints.get(input) === schema) return input as ServerCheckpoint<S>;
   const record = decodeRecord(input, [], "Server checkpoint");
-  requireFields(record, [], ["snapshot", "lastClientNumber", "clients", "history"], ["historyBaseSeqs", "historyCopies", "historyMapBefore"]);
+  checkFormat(record);
+  requireFields(record, [], ["snapshot", "lastClientNumber", "clients", "history"], ["format", "historyBaseSeqs", "historyCopies", "historyMapBefore"]);
   const snapshot = decodeSnapshotAt(schema, record.snapshot, ["snapshot"]);
   const lastClientNumber = decodeSafeInteger(
     record.lastClientNumber, ["lastClientNumber"], "Client allocation counter", 0
