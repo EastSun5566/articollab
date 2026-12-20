@@ -17,7 +17,7 @@ Upgrade every runtime that reads a document before it exchanges new operations o
 
 Numeric options, indices and counts follow one rule: a non-number throws `TypeError`, and a number that is out of range or not an integer throws `RangeError`. Size and count limits are named `max*`, and objects that hold connections, locks or storage are released with `close()`.
 
-Private implementation details, exact runtime error wording, performance figures and example helpers are not compatibility guarantees. `WireDecodeError` promises its documented `name`, JSON Pointer `path` and readable message, not exact wording.
+Private implementation details, exact runtime error wording, performance figures and example helpers are not compatibility guarantees. `WireDecodeError` promises its documented `name`, JSON Pointer `path`, `code` and `format`, and a readable message, not exact wording.
 
 ## Public API
 
@@ -63,7 +63,8 @@ Import from `"@articollab/core"`; internal modules and example helpers are not p
 | `decodeCursor(unknown)` | Validates a parsed cursor, such as one from an application presence channel, and returns an owned frozen copy. |
 | `decodeCursorRange(unknown)` | Validates a parsed `{ from, to }` range, such as one stored with a comment, and returns an owned frozen copy. |
 | `assertClientBatchNamespace(batch, expectedClientId)` | Explicit authenticated writer binding and canonical insertion namespace check; returns `void` or throws `TypeError`. |
-| `WireDecodeError` | Decoder error with `name`, JSON Pointer `path` (root `/`) and a readable message. |
+| `WireDecodeError` | Decoder error with `name`, JSON Pointer `path` (root `/`) and a readable message. Saved data in a newer format also has `code: "newer_format"` and the `format` it names. |
+| `SAVED_DATA_FORMAT` | The newest saved-data format this release reads. See [saved-data formats](#saved-data-formats). |
 | `CollectionConflictError` | Thrown by `server.receive()` for an operation that cannot apply to the current state, such as an unknown List anchor; the server is unchanged. |
 
 The entrypoint also exports these types, grouped by role rather than implementation file:
@@ -775,6 +776,14 @@ A `batch` or `write` entry whose commit has copies also has `copies`, as in [`hi
 - If you persist, save server checkpoints before delivering new commits, and client pending work before sending. Saving and transport are your application's job. After a failed save, do not keep using the advanced in-memory server.
 - Nested payloads in snapshots and checkpoints follow the immutable-value rule. Point-in-time containers do not protect against mutating shared JSON.
 
+#### Saved-data formats
+
+- Snapshots, client and server checkpoints and server log entries may name their format in a top-level `format` field, a positive integer. Data without one is format 1, which every release reads.
+- A release writes `format` only when the data needs a newer reader than 0.18. This release never does: the data it saves is format 1, without the field, as 0.18 and earlier saved it.
+- `decodeSnapshot`, `decodeClientCheckpoint`, `decodeServerCheckpoint` and `decodeServerLogEntry` check `format` before anything else. One newer than `SAVED_DATA_FORMAT` throws `WireDecodeError` with `code: "newer_format"`, `path: "/format"` and that `format`. So do `createClient`, `createServer` and `connectSync`, which decode what they restore.
+- A `format` that is not a positive integer throws `WireDecodeError` without a `code`. A snapshot inside a checkpoint has no `format` of its own.
+- Releases 0.18 and earlier do not know `format`: given newer data, they throw `WireDecodeError` with the message `field is not allowed` at `/format`.
+
 ### Wire validation and error boundaries
 
 - Pass parsed `unknown` through the matching `decode*(schema, input)` before typed runtime use. Decoders do not parse raw strings or encode messages; wire objects support `JSON.stringify()`.
@@ -783,7 +792,7 @@ A `batch` or `write` entry whose commit has copies also has `copies`, as in [`hi
 - JSON validation does not check your business type `T`. Application rules belong to you, often in server policy.
 - Questions about current state, such as unknown anchors, duplicate insertion IDs or already-consumed sequences, are answered when the runtime applies data, not by decoders.
 - Checkpoint decoders also validate restore metadata and rebuild collection state. Structurally valid pending work that conflicts with state is kept as a replay conflict, not silently removed.
-- Runtime errors have readable messages, not a stable error-code hierarchy. `WireDecodeError` promises its `name`, JSON Pointer `path` and a readable `message`, not exact wording.
+- Runtime errors have readable messages, not a stable error-code hierarchy. `WireDecodeError` promises its `name`, JSON Pointer `path`, `code`, `format` and a readable `message`, not exact wording.
 - A thrown callback does not prove that a mutation or receive failed atomically. Your transport must handle parsing, quotas, delivery order, ambiguous outcomes and recovery without assuming a throw means nothing happened.
 
 ## Sync adapter

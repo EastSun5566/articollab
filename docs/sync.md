@@ -465,6 +465,8 @@ If `sync.error` is a `SyncRequestError` with `code: "schema_version"`, this writ
 
 If `sync.error` is a `SyncRequestError` with `code: "protocol_version"`, the client and the server come from Articollab releases whose sync protocols do not overlap. Retrying cannot help. Pending work and the checkpoint are kept, so ask the user to reload once the app is updated, or update the server. A new client gets the same error from `connectSync()` itself.
 
+A checkpoint saved by a newer release, in `store` or `checkpoint`, makes `connectSync()` reject with `WireDecodeError` and `code: "newer_format"` before it contacts the server. Keep the checkpoint and ask the user to reload once the app is updated. See [Saved-data formats](reference.md#saved-data-formats).
+
 See the [reference](reference.md#sync-adapter) for exact retry, persistence and shutdown behavior.
 
 [Previous: Recovery](recovery.md) · [Next: React](react.md)

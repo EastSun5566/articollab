@@ -26,6 +26,10 @@ url.endsWith("/batches");
 new URL(url).pathname.endsWith("/batches");
 ```
 
+### Saved-data formats
+
+Snapshots, checkpoints and server log entries can now name their format in a `format` field. A release writes it only when the data needs a newer reader, and 0.19 never does, so data saved by 0.19 stays readable by 0.18. From 0.19 on, data in a newer format throws `WireDecodeError` with `code: "newer_format"`, so an app can ask the user to update instead of treating it as corrupt. See [saved-data formats](reference.md#saved-data-formats).
+
 ## Upgrading from 0.17 to 0.18
 
 The Articollab wire and saved formats stay the same. Existing writers can restore their checkpoints and replay pending work.

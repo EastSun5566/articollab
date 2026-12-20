@@ -151,6 +151,7 @@ export {
   decodeServerLogEntry,
   decodeServerCommit,
   decodeSnapshot,
+  SAVED_DATA_FORMAT,
   WireDecodeError,
 } from "./wire.ts";
 
