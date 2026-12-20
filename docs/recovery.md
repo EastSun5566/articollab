@@ -160,7 +160,9 @@ if (saved !== undefined) {
 const sync = await connectSync(Board, { transport, store });
 ```
 
-If the new schema cannot read the checkpoint at all, `decodeClientCheckpoint` throws `WireDecodeError`; handle it the same way. A `WireDecodeError` with `code: "newer_format"` is different: a newer Articollab release saved the checkpoint, perhaps in another tab that already loaded a newer app. Keep it, and ask the user to reload rather than offering to discard it:
+If the new schema cannot read the checkpoint at all, `decodeClientCheckpoint` throws `WireDecodeError`; handle it the same way. A server with `allowRejections` can instead cancel the old batches with [`rejectPending()`](#cancel-a-range-of-pending-work) from a client that has not sent them yet.
+
+A `WireDecodeError` with `code: "newer_format"` is different: a newer Articollab release saved the checkpoint, perhaps in another tab that already loaded a newer app. Keep it, and ask the user to reload rather than offering to discard it:
 
 ```ts
 try {
@@ -172,7 +174,7 @@ try {
     // Unreadable by this schema: show or copy it for the user, then start a new writer.
   }
 }
-``` A server with `allowRejections` can instead cancel the old batches with [`rejectPending()`](#cancel-a-range-of-pending-work) from a client that has not sent them yet.
+```
 
 ## Permanently retiring a writer
 
