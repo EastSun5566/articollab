@@ -240,7 +240,7 @@ describe("Text editor on the sync adapter", { timeout: 30_000 }, () => {
     let submissions = 0, lose = true;
     const lossy: typeof fetch = async (input, init) => {
       const response = await fetch(input, init);
-      if ((input instanceof Request ? input.url : input.toString()).endsWith("/sync/batches")) {
+      if (new URL(input instanceof Request ? input.url : input).pathname.endsWith("/sync/batches")) {
         submissions++;
         if (lose) { lose = false; await response.text(); throw new Error("lost response"); }
       }
@@ -295,7 +295,7 @@ describe("Text editor on the sync adapter", { timeout: 30_000 }, () => {
     let holdBatches = false;
     const b = await f.connect({ fetch: (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      return holdBatches && url.endsWith("/batches") ? Promise.reject(new TypeError("batch held")) : fetch(input, init);
+      return holdBatches && new URL(url).pathname.endsWith("/batches") ? Promise.reject(new TypeError("batch held")) : fetch(input, init);
     } });
     await until(() => a.sync.push === "open" && b.sync.push === "open", "both push channels");
     const showB = () => a.setRemote([...a.sync.presence.peers.values()].flatMap((state) => {

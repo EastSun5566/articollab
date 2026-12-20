@@ -2,6 +2,7 @@ import type { ClientBatch, JsonValue } from "@articollab/core";
 import { isJsonObject } from "@articollab/core/adapter";
 import type { SyncSubscription, SyncTransport } from "./client.ts";
 import { syncRequestError, SyncResponseError } from "./errors.ts";
+import { PROTOCOL_PARAMETER, SYNC_PROTOCOL } from "./protocol.ts";
 import { readServerSentEvents } from "./sse.ts";
 
 export interface HttpTransportOptions {
@@ -49,11 +50,20 @@ export function createHttpTransport(options: HttpTransportOptions): SyncTranspor
   if (!base.pathname.endsWith("/")) base.pathname += "/";
   // Read once: a native fetch must not be called as a method of the options object.
   const fetch = options.fetch ?? globalThis.fetch;
+  /**
+   * A route's URL, naming this release's sync protocol. A query parameter rather than a header:
+   * browsers send a header of their own only after a CORS preflight the server may not allow.
+   */
+  const address = (path: string) => {
+    const url = new URL(path, base);
+    url.searchParams.append(PROTOCOL_PARAMETER, String(SYNC_PROTOCOL));
+    return url;
+  };
 
   async function request(path: string, status: number, init: RequestInit = {}): Promise<string> {
     const headers = new Headers(await options.headers?.());
     new Headers(init.headers).forEach((value, name) => { headers.set(name, value); });
-    const response = await fetch(new URL(path, base), { ...init, headers });
+    const response = await fetch(address(path), { ...init, headers });
     const message = await response.text(); // Consume every body, including errors.
     if (response.status !== status) throw readRequestError(response.status, message);
     return message;
@@ -75,7 +85,7 @@ export function createHttpTransport(options: HttpTransportOptions): SyncTranspor
       void (async () => {
         const headers = new Headers(await options.headers?.());
         headers.set("Accept", "text/event-stream");
-        const response = await fetch(new URL(`events?since=${watermark}`, base), { headers, signal: abort.signal });
+        const response = await fetch(address(`events?since=${watermark}`), { headers, signal: abort.signal });
         if (response.status !== 200 || response.body === null) {
           throw readRequestError(response.status, await response.text());
         }

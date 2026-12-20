@@ -43,7 +43,7 @@ export async function runSyncAdapterDemo(server: ServerDocument<Shape> = createS
   let loseNextResponse = true;
   const lossy: typeof fetch = async (input, init) => {
     const response = await fetch(input, init);
-    if (loseNextResponse && (input instanceof Request ? input.url : input.toString()).endsWith("/batches")) {
+    if (loseNextResponse && new URL(input instanceof Request ? input.url : input).pathname.endsWith("/batches")) {
       loseNextResponse = false;
       await response.text();
       throw new Error("Connection reset after the server accepted the batch");
