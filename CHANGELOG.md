@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [0.19.0](https://github.com/EastSun5566/articollab/compare/v0.18.0...v0.19.0) (2026-12-23)
+
+### Upgrading from 0.18
+
+* Request URLs now carry an `articollab-protocol` parameter. Code that compares whole request URLs must compare the path instead.
+* Saved data stays readable by 0.18 until your server gives reasons for changed or refused batches. After that, rolling back needs a backup. See the [upgrade guide](docs/upgrading.md#upgrading-from-018-to-019).
+* A test that builds a resolver's context itself needs the new `explain` function to type-check.
+
+### Features
+
+* **core:** Check the state a batch leaves with named rules: the `checks` option of `createServer` and `openServer`. A check that calls `reject()` refuses the whole batch, whichever operations led there ([#183](https://github.com/EastSun5566/articollab/pull/183)).
+* **core, sync:** Tell writers why the server changed or refused a batch, with `reject(detail)` in a check and `explain(code, detail)` in a resolver. The reason is in the `transform` event and the `settled` outcome, also after a reload ([#184](https://github.com/EastSun5566/articollab/pull/184)).
+* **sync:** Name the sync protocol version on every request. A client the server cannot serve stops with `code: "protocol_version"` and keeps its pending work ([#179](https://github.com/EastSun5566/articollab/pull/179)).
+* **core:** Name the format of saved data that needs a newer reader. Reading data from a newer release throws `WireDecodeError` with `code: "newer_format"` ([#181](https://github.com/EastSun5566/articollab/pull/181)).
+
 ## [0.18.0](https://github.com/EastSun5566/articollab/compare/v0.17.1...v0.18.0) (2026-12-19)
 
 ### Upgrading from 0.17
