@@ -120,6 +120,11 @@ export interface SyncClient<S extends SchemaShape> {
   sync(): Promise<boolean>;
   /** Confirms cancellation of the pending batches that exist when it is called. */
   rejectPending(): Promise<boolean>;
+  /**
+   * Goes on after "blocked": cancels only the batches that cannot apply, of those pending when it is
+   * called, and submits the others. True when everything pending was acknowledged, as for `sync()`.
+   */
+  rejectConflicting(): Promise<boolean>;
   /** After a history gap with no pending work, registers a new session and closes this client. */
   restartFromSnapshot(): Promise<SyncClient<S>>;
   on(event: "status", listener: (status: SyncStatus) => void): () => void;
@@ -220,6 +225,8 @@ async function start<S extends SchemaShape>(
   let scheduled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let attempt = 0;
+  /** `rejectConflicting()` cancels conflicting batches up to this one, also in later passes. */
+  let rejectThrough = 0;
   let savedVersion = "";
   let saving: Promise<void> = Promise.resolve();
   const listeners = new Set<(status: SyncStatus) => void>();
@@ -521,11 +528,12 @@ async function start<S extends SchemaShape>(
       const batch = readClientProgress(document).nextPendingBatch;
       // Work created before this check is sent by this pass; only later work needs a rerun.
       if (batch === undefined) { rerun = false; setStatus("idle"); return true; }
-      // Batches before the conflicting one still replay; send them, then wait.
-      if (document.replayConflict?.batch.seq === batch.seq) { setStatus("blocked"); return false; }
+      // Batches before the conflicting one still replay; send them, then wait or cancel it.
+      const conflicts = document.replayConflict?.batch.seq === batch.seq;
+      if (conflicts && batch.seq > rejectThrough) { setStatus("blocked"); return false; }
       await persist();
       usable();
-      await transport.submit(batch);
+      await (conflicts ? transport.reject(batch) : transport.submit(batch));
       usable();
       if (!(await catchUp())) { clearTimer(); setStatus("gap"); return false; }
       if (readClientProgress(document).nextPendingBatch?.seq === batch.seq) {
@@ -623,6 +631,16 @@ async function start<S extends SchemaShape>(
     });
   }
 
+  function rejectConflicting(): Promise<boolean> {
+    try {
+      usable();
+      requireNoRestart();
+      rejectThrough = readClientProgress(document).lastLocalSeq;
+    } catch (cause) { return Promise.reject(cause); }
+    clearTimer();
+    return exclusive(runSync);
+  }
+
   function requireNoRestart(): void {
     if (restart !== undefined) throw new Error("A sync restart is in progress");
   }
@@ -669,6 +687,7 @@ async function start<S extends SchemaShape>(
     get push() { return push; },
     sync,
     rejectPending,
+    rejectConflicting,
     restartFromSnapshot() {
       return restart ??= replace().finally(() => { restart = undefined; });
     },

@@ -341,7 +341,7 @@ Edge cases:
 
 #### `transform` events
 
-`doc.on("transform", listener)` reports this writer's batches whose acknowledged commit differs from what it sent: a resolver transformed them, or `reject()`, `rejectPending()` or a resolver returning `[]` left them without effect.
+`doc.on("transform", listener)` reports this writer's batches whose acknowledged commit differs from what it sent: a resolver transformed them, or `reject()`, `rejectPending()`, `rejectConflicting()` or a resolver returning `[]` left them without effect.
 
 - When `receive()` applies an acknowledgement whose operations are not JSON-equal to the batch's, in order, each listener gets `{ batch, commit, dropped, added }` once, with the commit's [`reason`](#reasons) when it has one.
 - Comparison is by JSON value, ignoring object key order, so a decoded copy of an unchanged batch is not reported. A peer's commit never is.
@@ -352,7 +352,7 @@ Edge cases:
 - Transform listeners run after any server `change` event for that commit and before discard listeners and observers. A throw propagates from `receive()` after the commit has been applied, skips later transform and discard listeners and does not roll back.
 - Discards and transforms are independent: one commit can trigger both, or only a discard when the commit is unchanged.
 - The event is not part of checkpoints. A restored writer reports transforms for acknowledgements of restored pending batches.
-- `reject()` and `rejectPending()` also report each cancelled batch, so an application that cancels on purpose can ignore events during that call.
+- `reject()`, `rejectPending()` and `rejectConflicting()` also report each cancelled batch, so an application that cancels on purpose can ignore events during that call.
 
 #### `track()` and `settled()`
 
@@ -611,7 +611,7 @@ An operation that is well formed but cannot apply to the current state is a coll
 - When a check refuses a batch, `code` is the check's name and `detail` what it passed to `reject(detail)`.
 - A resolver calls `explain(code, detail?)`, with a non-empty `code`. The last call counts, and only if the batch is committed as the resolver returned it and that differs from the batch, by the `transform` event's comparison. A check that then refuses the batch gives its own reason.
 - `detail` is any JSON value, copied. One that is not JSON throws `TypeError`, and `receive()` then changes nothing.
-- There is no reason when nobody gave one: a resolver that did not call `explain()`, `server.reject()`, `rejectPending()`, or a `map/update` that no longer applies.
+- There is no reason when nobody gave one: a resolver that did not call `explain()`, `server.reject()`, `rejectPending()`, `rejectConflicting()`, or a `map/update` that no longer applies.
 - The reason is part of the commit: it is stored with it in history, checkpoints and the log, and **every writer that receives the commit can read it**. Do not put anything in it that only one user may see. An error thrown by a check or resolver is never sent.
 - `decodeServerCommit` in 0.18 and earlier refuses a commit with a `reason`. The sync handler leaves it out for clients that speak protocol 1. With your own transport, do so for clients you have not upgraded.
 
@@ -829,6 +829,7 @@ Import from `"@articollab/sync"`. It uses Core's document and adapter interfaces
 | `openIndexedDbStore({ database, key, slots?, indexedDB?, locks? })`, `openFileStore(path, { locks?, fs? })` | Open a `CheckpointStore` after taking an exclusive lock; a lock held elsewhere throws `CheckpointLockedError`. The IndexedDB store is an `IndexedDbCheckpointStore` with the `slot` and `key` it took. |
 | `client.doc`, `client.status`, `client.error`, `client.push` | The document, the current `SyncStatus`, the failure while `status` is `"failed"`, and the push channel's `SyncPushState`. |
 | `client.sync()`, `client.rejectPending()` | Run a pass now, or confirm cancellation of the pending batches that exist when called. Both resolve `true` on success. |
+| `client.rejectConflicting()` | Cancel, of the pending batches that exist when called, those that cannot apply, and submit the others. Resolves like `sync()`. |
 | `client.restartFromSnapshot()`, `client.on("status" \| "push", listener)`, `client.close()` | Recover from a gap without pending work, observe status or push-channel changes, stop polling, retries and push and close the store and transport. |
 | `createHttpTransport({ url, fetch?, headers? })` | A `SyncTransport` for the handler's routes under `url`. Every request URL carries `articollab-protocol=<SYNC_PROTOCOL>`. |
 | `SYNC_PROTOCOL` | The newest sync protocol version, which this release's transports speak. Its handlers also serve older ones. A custom transport sends it as the `articollab-protocol` URL parameter or the `Articollab-Protocol` header; with neither, a handler takes the request to speak protocol 1. |
@@ -862,7 +863,7 @@ Types: `SyncClient`, `PresenceSyncClient`, `SyncStatus`, `SyncPushState`, `SyncT
 - `connectSync` loads the store and decodes a saved value with `decodeClientCheckpoint`. An invalid value rejects the call instead of starting over.
 - The client saves through the store and closes it in `close()`.
 - If `connectSync()` fails, it calls `close()` on the supplied store and on the transport if it has `close()`. The original startup error is reported even if cleanup throws. Before retrying, reopen the store if you supplied one and replace any closed transport.
-- Concurrent calls to `restartFromSnapshot()` share one restart. While it runs, the old client rejects document edits, `sync()` and `rejectPending()`. The new client registers without loading the store and takes over the store and transport after its first save. On failure, the old client keeps both resources and can try again.
+- Concurrent calls to `restartFromSnapshot()` share one restart. While it runs, the old client rejects document edits, `sync()`, `rejectPending()` and `rejectConflicting()`. The new client registers without loading the store and takes over the store and transport after its first save. On failure, the old client keeps both resources and can try again.
 - Calling `close()` during a restart cancels the handoff. A save already in progress can still finish. The restart rejects and no replacement starts syncing.
 - `client.close()` ends polling, push and presence, and attempts to close the store and transport once. If a listener or cleanup throws, it finishes the other cleanup steps and then throws the first error.
 
@@ -1006,7 +1007,7 @@ If `open` throws a `CheckpointLockedError` with a `holder`, the host treats that
   - A snapshot older than the watermark fails the client with `watermark_ahead`. An invalid snapshot, or a `lastSeq` the rebase refuses, also fails it.
   - A retryable error retries the pass. Any other error from `resume`, such as 403 or 409, sets `"gap"`.
 - Otherwise a `null` catch-up result sets `"gap"` and keeps pending work.
-- A replay conflict sets `"blocked"` once the batches before the conflict are acknowledged. Submission waits for the conflict to clear or for `rejectPending()` to confirm cancellation.
+- A replay conflict sets `"blocked"` once the batches before the conflict are acknowledged. Submission waits for the conflict to clear, or for `rejectConflicting()` or `rejectPending()` to confirm cancellation.
 
 #### Retries and failure
 
@@ -1018,6 +1019,8 @@ If `open` throws a `CheckpointLockedError` with a `holder`, the host treats that
 
 - Each queued cancellation keeps its own cutoff from when it was called. Newer batches are not cancelled by it, though normal syncing may submit them.
 - If a cancellation request fails with a retryable error, `rejectPending()` rejects with that error and the client resumes receiving commits. Its status is `"blocked"` if a replay conflict remains, or `"idle"` otherwise. A later cancellation catches up first to confirm any work the server already processed.
+- `rejectConflicting()` runs a pass that cancels a conflicting batch instead of stopping at it, up to the last batch that existed when it was called. It catches up after each batch, so a later batch is cancelled only if it still conflicts then, and a batch the server refuses during the pass can make later ones conflict.
+- A network error during `rejectConflicting()` resolves it `false`, like `sync()`, and the retries go on cancelling. The request is not saved with the checkpoint: a restored client that is blocked needs a new call.
 - Work checks terminal state again after waiting in the queue: closing interrupts queued and running work with `false`, while failure rejects it with the original `client.error`.
 - New calls after `close()` reject, and no queued work can turn a closed or failed client back to syncing or idle.
 - I/O already started may complete, but late results are ignored, and no new transport call, save or commit delivery starts after termination.

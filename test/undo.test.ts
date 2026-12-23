@@ -200,6 +200,33 @@ describe("Undo manager", () => {
     again.destroy(); again.destroy();
   });
 
+  it("undoes past a mark that was cancelled with the text it was on", () => {
+    const Marked = defineDocument({ body: text({ marks: { bold: { expand: "after" } } }) });
+    const server = createServer(Marked);
+    const batches: ClientBatch<DocumentOperation<typeof Marked.definition>>[] = [];
+    const doc = createClient(Marked, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { batches.push(batch); } });
+    const history = createUndoManager(doc, { captureTimeout: 0 });
+    const next = (cancel: boolean) => { const batch = batches.shift()!; doc.receive((cancel ? server.reject(batch) : server.receive(batch)).commit); };
+    doc.state.body.insert(0, "kept");
+    doc.state.body.format(0, 4, "bold", true);
+    next(false);
+    next(false);
+    doc.state.body.insert(4, " refused");
+    doc.state.body.format(5, 7, "bold", null);
+    next(true);
+    assert.equal(doc.replayConflict?.batch.seq, 4, "the mark names text that never was");
+    next(true);
+    assert.deepEqual(doc.state.body.toDelta(), [{ insert: "kept", attributes: { bold: true } }]);
+    assert.equal(history.undo(), true);
+    assert.deepEqual(doc.state.body.toDelta(), [{ insert: "kept" }]);
+    assert.equal(history.undo(), true, "skips the steps without an effect");
+    assert.equal(doc.state.body.toString(), "");
+    assert.equal(history.canUndo, false);
+    assert.equal(history.redo(), true);
+    assert.equal(history.redo(), true);
+    assert.deepEqual(doc.state.body.toDelta(), [{ insert: "kept", attributes: { bold: true } }]);
+  });
+
   it("returns to every earlier view for one writer under random edits, undos and redos", () => {
     for (let seed = 1; seed <= 30; seed++) {
       let state = seed;

@@ -430,9 +430,29 @@ Presence lives only in the handler's memory: it is not saved, not part of checkp
 | `failed` | An unrecoverable error | Stops syncing. Inspect `sync.error`. |
 | `closed` | `close()` was called | Later responses are ignored |
 
-If you choose to discard blocked work, call `rejectPending()`. It cancels batches pending when you call it and catches up first to confirm any edits the server already accepted. Each cancelled batch is reported by the document's [`transform`](server-wire.md#accept-transform-or-reject) event, so ignore those events while your own call runs.
+A client is `blocked` when the server refused an edit and a later one builds on it. Say a writer adds a List item offline, edits that item and types in a note. If the server refuses the new item, the edit of it can never apply. Call one of these to go on; both need a handler with [`allowRejections`](reference.md#http-handler):
 
-If a temporary network error interrupts cancellation, the call rejects and the client keeps receiving updates. It stays blocked while a replay conflict remains. Calling `rejectPending()` again catches up before sending any further cancellations.
+| Call | Cancels |
+| --- | --- |
+| `rejectConflicting()` | Only the batches that cannot apply: the edit of the item. The note is submitted. |
+| `rejectPending()` | Every pending batch, the note included. |
+
+`rejectConflicting()` loses the least, so most apps can call it whenever the client is blocked, and tell the writer what was undone:
+
+```ts
+sync.doc.on("transform", ({ commit }) => {
+  if (commit.operations.length === 0) console.log("An edit was undone");
+});
+sync.on("status", (status) => {
+  if (status === "blocked") void sync.rejectConflicting().catch(console.error);
+});
+```
+
+It cancels whole batches: when one operation of a transaction cannot apply, the rest of that transaction goes too. It does not look at meaning. A Map `set()` for a card whose List entry was refused can still apply, so [check the result](server-wire.md#check-the-result) if that matters. After a network error it goes on when the client reconnects; after a reload, call it again.
+
+`rejectPending()` cancels the batches pending when you call it and catches up first to confirm any edits the server already accepted. The document's [`transform`](server-wire.md#accept-transform-or-reject) event reports every batch either call cancels, so ignore those events during `rejectPending()` if your app asked for it.
+
+If a temporary network error interrupts `rejectPending()`, the call rejects and the client keeps receiving updates. It stays blocked while a replay conflict remains. Calling `rejectPending()` again catches up before sending any further cancellations.
 
 After a long disconnect, the server may no longer have the commits the writer missed. The sync client tries to resume the same session.
 
