@@ -15,7 +15,7 @@ Keep the original checkpoints until you no longer need to roll back. Once saved 
 
 ### Sync protocol versions
 
-The sync transports now name the sync protocol they speak, `SYNC_PROTOCOL`, in an `articollab-protocol` parameter of every request URL and of the socket URL. A query parameter needs no change to CORS settings, and browsers cannot set headers on a WebSocket. A handler refuses a protocol it does not serve with 409 and `code: "protocol_version"`, and the client stops in `failed` with its pending work kept. See [Status and failures](sync.md#status-and-failures).
+The sync transports now name the sync protocol they speak, `SYNC_PROTOCOL`, in an `articollab-protocol` parameter of every request URL and of the socket URL. A query parameter needs no change to CORS settings, and browsers cannot set headers on a WebSocket. A handler refuses a protocol it does not serve with 409 and `code: "protocol_version"`, and the client stops in `failed` with its pending work kept. See [Status and failures](sync.md#status-and-failures). `SyncErrorCode` includes the new code, so a `switch` that must handle every case needs one for it.
 
 0.19 speaks protocol 2, which adds an optional [`reason`](server-wire.md#say-why) to commits. Upgrade in either order: a request without a version counts as protocol 1, which 0.18 speaks and 0.19 servers still serve, leaving reasons out, and 0.18 servers ignore the parameter. With your own transport instead, upgrade clients before your server gives reasons: `decodeServerCommit` in 0.18 refuses a commit that has one.
 
@@ -30,7 +30,7 @@ new URL(url).pathname.endsWith("/batches");
 
 ### Saved-data formats
 
-Snapshots, checkpoints and server log entries can now name their format in a `format` field. A release writes it only when the data needs a newer reader. 0.19 does so, as format 2, for server checkpoints and log entries that hold a commit with a [reason](server-wire.md#say-why). If your server gives no reasons, data saved by 0.19 stays readable by 0.18. Once it does, 0.18 cannot restore the server's data: roll back from your backups. From 0.19 on, data in a newer format throws `WireDecodeError` with `code: "newer_format"`, so an app can ask the user to update instead of treating it as corrupt. See [saved-data formats](reference.md#saved-data-formats).
+Snapshots, checkpoints and server log entries can now name their format in a `format` field. A release writes it only when the data needs a newer reader. 0.19 does so, as format 2, for server checkpoints and log entries that hold a commit with a [reason](server-wire.md#say-why). If your server gives no reasons, data saved by 0.19 stays readable by 0.18. Once it does, 0.18 cannot restore the server's data: roll back from your backups. If several hosts share a Postgres store, upgrade all of them before your server gives reasons: a 0.18 host that takes over such a document cannot open it. From 0.19 on, data in a newer format throws `WireDecodeError` with `code: "newer_format"`, so an app can ask the user to update instead of treating it as corrupt. See [saved-data formats](reference.md#saved-data-formats).
 
 ### Resolver tests
 
