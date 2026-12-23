@@ -5,7 +5,7 @@ import {
   ClientDocument, createServer, decodeClientBatch, decodeClientCheckpoint, defineDocument, list, value,
   type ClientBatch, type ClientCheckpoint, type CreateServerOptions,
 } from "@articollab/core";
-import { connectSync, type SyncClient, type SyncStatus, type SyncSubscription, type SyncTransport } from "@articollab/sync";
+import { connectSync, type ConnectSyncOptions, type SyncClient, type SyncStatus, type SyncSubscription, type SyncTransport } from "@articollab/sync";
 
 const Board = defineDocument({ items: list<string>(), count: value(0) });
 type Shape = typeof Board.definition;
@@ -47,6 +47,11 @@ function harness(options: CreateServerOptions<Shape> = {}) {
     };
   }
   return { server, calls, transport, fault(next: (call: string) => Fault) { nextFault = next; } };
+}
+
+async function reaches(client: SyncClient<Shape>, status: SyncStatus): Promise<void> {
+  for (let wait = 0; client.status !== status && wait < 500; wait++) await new Promise((resolve) => { setTimeout(resolve, 1); });
+  assert.equal(client.status, status);
 }
 
 function statuses(client: { on(event: "status", listener: (status: SyncStatus) => void): () => void }) {
@@ -269,6 +274,110 @@ describe("connectSync", () => {
     assert.deepEqual(a.doc.checkpoint().pendingBatches, []);
     assert.deepEqual(a.doc.state.items.toArray(), ["base"]);
     a.close();
+  });
+
+  /** A client blocked by batch 3 and by batch 5, which needs what batch 3 inserts; 4 and 6 need neither. */
+  async function blocked(h: ReturnType<typeof harness>, options: Partial<ConnectSyncOptions<Shape>> = {}) {
+    const a = await connectSync(Board, { transport: h.transport(), pollInterval: 0, retry: { initialDelay: 1, maxDelay: 1 }, ...options });
+    let offline = true;
+    h.fault(() => offline ? "before" : undefined);
+    a.doc.state.items.push("base");
+    a.doc.state.items.push("refused");
+    a.doc.state.items.push("after refused");
+    a.doc.state.count.value = 1;
+    a.doc.state.items.push("after that");
+    a.doc.state.items.set(0, "base, edited");
+    offline = false;
+    assert.equal(await a.sync(), false);
+    assert.equal(a.status, "blocked");
+    assert.deepEqual(a.doc.checkpoint().pendingBatches.map(({ seq }) => seq), [3, 4, 5, 6]);
+    return a;
+  }
+  const refuse = (item: string): CreateServerOptions<Shape> => ({
+    resolve: ({ batch }) => batch.operations.some((operation) => operation.type === "list/insert" && operation.value === item) ? [] : batch.operations,
+  });
+
+  it("cancels only the batches that cannot apply and sends the others", async () => {
+    const h = harness(refuse("refused"));
+    const a = await blocked(h);
+    const seen = statuses(a), before = h.calls.length, cancelled: number[] = [];
+    a.doc.on("transform", ({ batch, commit }) => { if (commit.operations.length === 0) cancelled.push(batch.seq); });
+    assert.equal(await a.rejectConflicting(), true);
+    assert.deepEqual(h.calls.slice(before).filter((call) => !call.startsWith("commits")),
+      ["reject:client-1:3", "submit:client-1:4", "reject:client-1:5", "submit:client-1:6"]);
+    assert.deepEqual(cancelled, [3, 5]);
+    assert.deepEqual(seen, ["syncing", "idle"]);
+    assert.deepEqual([a.doc.state.items.toArray(), a.doc.state.count.value], [["base, edited"], 1]);
+    a.doc.state.items.push("next");
+    assert.equal(await a.sync(), true);
+    assert.deepEqual(h.server.snapshot().data.items.values, a.doc.state.items.toArray());
+    a.close();
+  });
+
+  it("goes on cancelling after lost requests and lost answers", async () => {
+    for (const lost of ["before", "after"] as const) {
+      const h = harness(refuse("refused"));
+      const a = await blocked(h);
+      let faults = 2;
+      h.fault((call) => call === "reject" && faults-- > 0 ? lost : undefined);
+      assert.equal(await a.rejectConflicting(), false);
+      assert.equal(a.status, "retrying");
+      await reaches(a, "idle");
+      assert.deepEqual([a.doc.state.items.toArray(), a.doc.state.count.value], [["base, edited"], 1], lost);
+      a.close();
+    }
+  });
+
+  it("does not cancel batches made after the call", async () => {
+    const h = harness({ resolve: ({ batch }) => batch.operations.some((operation) => operation.type === "list/insert" &&
+      (operation.value === "refused" || operation.value === "late")) ? [] : batch.operations });
+    const a = await blocked(h);
+    a.doc.on("transform", ({ batch }) => {
+      if (batch.seq !== 5) return;
+      // The writer can edit again, and its next edits are refused and blocked in turn.
+      queueMicrotask(() => { a.doc.state.items.push("late"); a.doc.state.items.push("after late"); });
+    });
+    await a.rejectConflicting();
+    await reaches(a, "blocked");
+    assert.deepEqual(a.doc.checkpoint().pendingBatches.map(({ seq }) => seq), [8]);
+    assert.equal(await a.rejectConflicting(), true);
+    a.close();
+  });
+
+  it("can be called whenever the client reports that it is blocked", async () => {
+    const h = harness(refuse("refused"));
+    const a = await connectSync(Board, { transport: h.transport(), pollInterval: 0 });
+    a.on("status", (status) => { if (status === "blocked") void a.rejectConflicting(); });
+    for (let round = 0; round < 3; round++) {
+      a.doc.state.items.push("refused");
+      a.doc.state.items.push("after refused");
+      a.doc.state.count.value = round;
+      await a.sync();
+      await reaches(a, "idle");
+      assert.deepEqual([h.server.snapshot().data.items.values, h.server.snapshot().data.count], [[], round]);
+      assert.deepEqual(a.doc.checkpoint().pendingBatches, []);
+    }
+    a.close();
+  });
+
+  it("cancels again from a restored checkpoint, and nothing when nothing conflicts", async () => {
+    const h = harness(refuse("refused"));
+    const a = await blocked(h);
+    const checkpoint = a.doc.checkpoint();
+    a.close();
+    await assert.rejects(a.rejectConflicting(), /closed/);
+    const restored = await connectSync(Board, { transport: h.transport(), checkpoint, pollInterval: 0 });
+    assert.equal(await restored.sync(), false);
+    assert.equal(restored.status, "blocked", "asking is not saved");
+    assert.equal(await restored.rejectConflicting(), true);
+    assert.deepEqual(restored.doc.state.items.toArray(), ["base, edited"]);
+    restored.doc.state.count.value = 2;
+    assert.equal(await restored.rejectConflicting(), true);
+    assert.equal(h.server.snapshot().data.count, 2);
+    let inside: Promise<boolean> | undefined;
+    restored.doc.transact(() => { inside = restored.rejectConflicting(); });
+    await assert.rejects(inside!, /during a transaction/);
+    restored.close();
   });
 
   it("stops at a history gap, keeps pending work and restarts from a snapshot only without it", async (t) => {

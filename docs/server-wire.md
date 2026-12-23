@@ -96,7 +96,7 @@ const server = createServer(Board, {
 A writer's later batches do not go with a refused one:
 
 - A Map `update()` of a key the refused batch would have added is rejected too. A `set()` of that key is accepted, and can leave a card that is on no list. If that matters, check it: every key in `cards` must be in `order`.
-- An edit of a List or Text element the refused batch inserted cannot apply. The writer's client reports a `replayConflict`, and the sync client is `"blocked"` until the app calls [`rejectPending()`](sync.md#status-and-failures).
+- An edit of a List or Text element the refused batch inserted cannot apply. The writer's client reports a `replayConflict`, and the sync client is `"blocked"` until the app calls [`rejectConflicting()`](sync.md#status-and-failures), which cancels that edit and sends the others.
 
 `server.write()` skips checks, like the resolver. See the [exact contract](reference.md#checks).
 
