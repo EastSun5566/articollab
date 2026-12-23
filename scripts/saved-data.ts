@@ -157,6 +157,27 @@ function savedData(api: Api) {
   };
 }
 
+export function refusalsSchema(api: Api) {
+  return api.defineDocument({ votes: api.counter() });
+}
+
+/** The server's side of a document with refused batches, whose reasons 0.19 and later save. */
+function refusalsData(api: Api) {
+  const schema = refusalsSchema(api);
+  const server = api.createServer(schema, {
+    checks: { limit: { paths: ["votes"], test({ after, reject }) { if (after.votes.value > 5) reject({ limit: 5 }); } } },
+  });
+  const entries: unknown[] = [];
+  const base = server.checkpoint();
+  server.on("entry", (entry) => { entries.push(entry); });
+  const doc = api.createClient(schema, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) {
+    doc.receive(server.receive(batch).commit);
+  } });
+  for (const amount of [3, 4, 2]) doc.state.votes.add(amount); // The second is refused.
+  assert.equal(doc.state.votes.value, 5);
+  return { serverCheckpoint: server.checkpoint(), serverLog: { base, entries }, commits: server.commitsSince(0) };
+}
+
 async function main(packageDirectory: string) {
   const manifest: unknown = JSON.parse(await readFile(join(packageDirectory, "package.json"), "utf8"));
   assert.ok(typeof manifest === "object" && manifest !== null && "name" in manifest && "version" in manifest);
@@ -165,8 +186,13 @@ async function main(packageDirectory: string) {
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The release's public entry point, checked by its manifest.
   const api = await import(pathToFileURL(join(packageDirectory, "dist", "index.js")).href) as Api;
   const output = join(import.meta.dirname, "..", "test", "saved", `${manifest.version}.json`);
+  const data = {
+    version: manifest.version, ...savedData(api),
+    // Releases before 0.19 have no checks.
+    ...("SAVED_DATA_FORMAT" in api ? { refusals: refusalsData(api) } : {}),
+  };
   // Never replace a release's file: this checkout's own package may carry the same version.
-  await writeFile(output, `${JSON.stringify({ version: manifest.version, ...savedData(api) }, null, 2)}\n`, { flag: "wx" });
+  await writeFile(output, `${JSON.stringify(data, null, 2)}\n`, { flag: "wx" });
   console.log(output);
 }
 

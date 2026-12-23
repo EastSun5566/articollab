@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 
 import * as api from "@articollab/core";
-import { savedSchema, savedView } from "../scripts/saved-data.ts";
+import { refusalsSchema, savedSchema, savedView } from "../scripts/saved-data.ts";
 
 // Data saved by earlier releases, written by scripts/saved-data.ts with each release's own package.
 // Every release must keep restoring it the way the release that saved it did.
@@ -21,6 +21,12 @@ interface SavedRelease {
   readonly serverLog: { readonly base: unknown; readonly entries: readonly unknown[] };
   readonly replay: readonly unknown[];
   readonly views: { readonly server: unknown; readonly offline: unknown; readonly replayed: unknown };
+  /** From 0.19 on: saved commits that carry a reason. */
+  readonly refusals?: {
+    readonly serverCheckpoint: unknown;
+    readonly serverLog: { readonly base: unknown; readonly entries: readonly unknown[] };
+    readonly commits: readonly unknown[];
+  };
 }
 
 function load(release: string): SavedRelease {
@@ -30,7 +36,7 @@ function load(release: string): SavedRelease {
 
 describe("data saved by earlier releases", () => {
   it("has data from 0.17.1 on", () => {
-    for (const release of ["0.17.1", "0.18.0"]) assert.ok(releases.includes(release), release);
+    for (const release of ["0.17.1", "0.18.0", "0.19.0"]) assert.ok(releases.includes(release), release);
   });
 
   for (const release of releases) {
@@ -97,6 +103,24 @@ describe("data saved by earlier releases", () => {
         assert.deepEqual(savedView(reader), savedView(offline));
         assert.equal(reader.state.body.toString().startsWith("New "), true);
         assert.deepEqual(reader.state.cards.toArray().at(-1), { id: "c5", label: "Next" });
+      });
+
+      const { refusals } = saved;
+      if (refusals === undefined) return;
+      it("restores refused batches with their reasons, from a checkpoint and from a log", () => {
+        const Refusals = refusalsSchema(api);
+        for (const server of [
+          api.createServer(Refusals, { checkpoint: api.decodeServerCheckpoint(Refusals, refusals.serverCheckpoint) }),
+          api.createServer(Refusals, {
+            checkpoint: api.decodeServerCheckpoint(Refusals, refusals.serverLog.base),
+            log: refusals.serverLog.entries.map((entry) => api.decodeServerLogEntry(Refusals, entry)),
+          }),
+        ]) {
+          assert.deepEqual(json(server.checkpoint()), refusals.serverCheckpoint);
+          assert.deepEqual(json(server.commitsSince(0)), refusals.commits);
+          assert.deepEqual(server.commitsSince(0)?.map((commit) => commit.reason),
+            [undefined, { code: "limit", detail: { limit: 5 } }, undefined]);
+        }
       });
     });
   }
