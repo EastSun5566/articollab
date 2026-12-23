@@ -9,6 +9,7 @@ import { connectSync, createHttpTransport, createWebSocketTransport, openServer 
 import { openFileServerStore } from "@articollab/sync/node";
 import { addCard, cardsIn, moveCard } from "../src/board.ts";
 import { approve, proposeMove, proposeReplacement, rangeOf, type Approval } from "../src/proposals.ts";
+import { watchRefusals } from "../src/refusals.ts";
 import { Review, type Proposal, type Shape } from "../src/schema.ts";
 import { start } from "../server/server.ts";
 
@@ -302,14 +303,14 @@ test("the server keeps writers from approving, impersonating or rewriting propos
   // Its author may withdraw it.
   assert.equal((await a.doc.track(() => { a.doc.state.proposals.delete(pending); }).settled)?.status, "accepted");
 
-  // Two cards may be in Doing; a third direct move is dropped, and the card stays where it was.
+  // Two cards may be in Doing; a third direct move is refused, and the card stays where it was.
   const cards = ["One", "Two", "Three"].map((title) => addCard(a.doc, title)) as [string, string, string];
   moveCard(a.doc, cards[0], "doing");
   moveCard(a.doc, cards[1], "doing");
   const third = a.doc.track(() => { moveCard(a.doc, cards[2], "doing"); });
   assert.equal((await third.settled)?.status, "rejected");
   assert.equal(a.doc.state.cards.get(cards[2])?.column, "todo");
-  // Nor can a batch put cards in Doing before adding them to the board.
+  // Nor can a batch put cards in Doing before adding them to the board: it is refused whole.
   moveCard(a.doc, cards[1], "todo");
   const ghosts = ["g1", "g2"];
   await a.doc.track(() => {
@@ -317,7 +318,8 @@ test("the server keeps writers from approving, impersonating or rewriting propos
     for (const id of ghosts) a.doc.state.order.push(id);
   }).settled;
   await b.sync();
-  assert.deepEqual(cardsIn(b.doc.state, "doing"), [cards[0], "g1"]);
+  assert.deepEqual(cardsIn(b.doc.state, "doing"), [cards[0]]);
+  for (const id of ghosts) assert.equal(b.doc.state.cards.get(id), undefined);
 });
 
 test("approval refuses a proposal when the server no longer knows who made it", async (t) => {
@@ -538,4 +540,45 @@ test("a delayed move loses the last Doing slot and rolls back the whole mixed ba
     assert.equal(text(doc), "");
     assert.deepEqual(checkpoint.pendingBatches, []);
   }
+});
+
+test("a writer sees why its move was refused, also when it reloaded before the answer arrived", async (t) => {
+  const { url } = await app(t);
+  const cookie = await session(url);
+  const { sync: a, network } = await httpWriter(t, url, cookie);
+  const refusals = watchRefusals(a.doc);
+  let updates = 0;
+  refusals.subscribe(() => { updates++; });
+  const [one, two, three] = ["One", "Two", "Three"].map((title) => addCard(a.doc, title)) as [string, string, string];
+  moveCard(a.doc, one, "doing");
+  moveCard(a.doc, two, "doing");
+  assert.equal(await a.sync(), true);
+  assert.equal(refusals.current(), undefined);
+
+  moveCard(a.doc, three, "doing");
+  assert.equal(await a.sync(), true);
+  assert.equal(refusals.current(), "Your edit was undone: Doing can hold at most 2 cards.");
+  refusals.dismiss();
+  assert.deepEqual([refusals.current(), updates], [undefined, 2]);
+
+  // The server refuses the next move, but the page closes before it hears so.
+  network.lose = (body) => { network.offline = body.includes('"operations"'); return network.offline; };
+  moveCard(a.doc, three, "doing");
+  await until(() => a.status === "retrying", "the answer to be lost");
+  const checkpoint = a.doc.checkpoint();
+  assert.equal(checkpoint.pendingBatches.length, 1);
+  a.close();
+
+  const reloaded = await connectSync(Review, {
+    checkpoint, pollInterval: 20, push: false,
+    transport: createHttpTransport({
+      url: `${url}/sync/plan/`,
+      fetch: (input, init) => { const headers = new Headers(init?.headers); headers.set("cookie", cookie); return fetch(input, { ...init, headers }); },
+    }),
+  });
+  t.after(() => { reloaded.close(); });
+  const after = watchRefusals(reloaded.doc);
+  await until(() => after.current() !== undefined, "the reason to arrive after the reload");
+  assert.equal(after.current(), "Your edit was undone: Doing can hold at most 2 cards.");
+  assert.equal(reloaded.doc.state.cards.get(three)?.column, "todo");
 });

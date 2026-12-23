@@ -4,6 +4,7 @@ import { connectSync, createWebSocketTransport, openIndexedDbStore } from "@arti
 import { Review } from "./schema.ts";
 import { presenceSchema } from "./presence.ts";
 import { App } from "./App.tsx";
+import { watchRefusals } from "./refusals.ts";
 import { startOrRecover, type CheckpointRecovery } from "./checkpoint-recovery.ts";
 
 // Each path is a document: /welcome, /meeting-notes, … Names starting with "." are the server's own files.
@@ -40,8 +41,9 @@ try {
           presence: { schema: presenceSchema },
         });
         close = () => sync.close();
+        const refusals = watchRefusals(sync.doc);
         if (leaving) sync.close();
-        else root.render(<StrictMode><App sync={sync} documentId={documentId} /></StrictMode>);
+        else root.render(<StrictMode><App sync={sync} refusals={refusals} documentId={documentId} /></StrictMode>);
       } catch (error) {
         showStartupError("Could not start syncing", error);
       }

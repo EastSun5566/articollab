@@ -64,7 +64,7 @@ export function createReviewHandler({ host, sessionOf, ownerOf }: ReviewOptions)
 
 /**
  * Runs synchronously, in the document's write queue, so no other batch lands between the check and the
- * write. `server.write()` skips the policy, so the checks below enforce what approval may change.
+ * write. `server.write()` skips the policy and its checks, so the ones below enforce what approval may change.
  */
 function approve(server: ServerDocument<Shape>, key: string, proposal: Proposal): Outcome {
   if (proposal.status === "applied") return { status: 200, proposal };

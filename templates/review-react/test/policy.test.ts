@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createClient, createServer, type ClientBatch, type ClientDocument, type DocumentOperation } from "@articollab/core";
-import { reviewPolicy } from "../server/policy.ts";
+import { createClient, createServer, type ClientBatch, type ClientDocument, type DocumentOperation, type DocumentState } from "@articollab/core";
+import { reviewChecks, reviewPolicy } from "../server/policy.ts";
 import { addCard, cardsIn, moveCard } from "../src/board.ts";
 import { Review, type Shape } from "../src/schema.ts";
 
@@ -9,7 +9,7 @@ type Doc = ClientDocument<Shape>;
 
 /** A server with the review policy, and writers whose batches reach it only when `deliver` sends them. */
 function board() {
-  const server = createServer(Review, { resolve: reviewPolicy });
+  const server = createServer(Review, { resolve: reviewPolicy, checks: reviewChecks });
   const writers: { doc: Doc; outbox: ClientBatch<DocumentOperation<Shape>>[] }[] = [];
   return {
     writer(): Doc {
@@ -27,6 +27,11 @@ function board() {
           for (const each of writers) each.doc.receive(commit);
         }
       }
+    },
+    /** Changes the document as the server, which skips the policy and its checks. */
+    write(edit: (state: DocumentState<Shape>) => void): void {
+      const { commit } = server.write(edit);
+      if (commit !== undefined) for (const each of writers) each.doc.receive(commit);
     },
     /** The document as the server has it. */
     read(): Doc {
@@ -47,7 +52,7 @@ test("a writer cannot mark a proposal applied with a field update", () => {
 });
 
 test("the server stamps each proposal in a batch and reuses those revisions for a retry", () => {
-  const server = createServer(Review, { resolve: reviewPolicy });
+  const server = createServer(Review, { resolve: reviewPolicy, checks: reviewChecks });
   const doc = createClient(Review, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch() {} });
   const { batch } = doc.track(() => {
     const value = {
@@ -118,7 +123,7 @@ test("a card renamed and moved at the same time keeps both changes, whichever ar
   }
 });
 
-test("a third card in Doing is dropped, whether moved, updated or set", () => {
+test("a third card in Doing is refused, whether moved, updated or set", () => {
   const { writer, deliver, read } = board();
   const a = writer();
   const [one, two, three] = ["One", "Two", "Three"].map((title) => addCard(a, title)) as [string, string, string];
@@ -143,4 +148,77 @@ test("a third card in Doing is dropped, whether moved, updated or set", () => {
   a.state.order.move(order.indexOf(two), order.indexOf(one));
   deliver(a);
   assert.deepEqual(cardsIn(read().state, "doing"), [two, one]);
+});
+
+/** Three cards, two of them in Doing, and what became of one more batch. */
+function fullBoard() {
+  const { writer, deliver, read, write } = board();
+  const doc = writer();
+  const ids = ["A", "B", "C"].map((title) => addCard(doc, title)) as [string, string, string];
+  moveCard(doc, ids[0], "doing");
+  moveCard(doc, ids[1], "doing");
+  deliver(doc);
+  return {
+    ids, doc, read, write,
+    /** Makes `edit` in one batch, delivers it, and gives its outcome: "accepted", or the reason's code. */
+    attempt(edit: (state: DocumentState<Shape>) => void): string {
+      let outcome = "accepted";
+      const off = doc.on("transform", ({ commit, reason }) => {
+        assert.deepEqual(commit.operations, [], "a refused batch is undone as a whole");
+        outcome = reason?.code ?? "no reason";
+      });
+      doc.transact(() => { edit(doc.state); });
+      deliver(doc);
+      off();
+      return outcome;
+    },
+  };
+}
+
+test("the rules hold for every operation that can break them, and only for the state a batch leaves", () => {
+  // Replacing a card's place on the board with a Doing card that was not on it.
+  {
+    const { ids: [, , c], attempt, read } = fullBoard();
+    const before = read().checkpoint().snapshot.data;
+    assert.equal(attempt((state) => {
+      state.cards.set("d", { title: "D", column: "doing" });
+      state.order.set(state.order.toArray().indexOf(c), "d");
+    }), "doingLimit");
+    assert.deepEqual(read().checkpoint().snapshot.data, before);
+  }
+  // Listing a card twice.
+  {
+    const { ids: [a, b, c], attempt, read } = fullBoard();
+    assert.equal(attempt((state) => { state.order.push(a); }), "doingLimit");
+    assert.equal(attempt((state) => { state.order.push(c); }), "cardsOnBoard");
+    assert.deepEqual(cardsIn(read().state, "doing"), [a, b]);
+  }
+  // Making room and using it in one batch.
+  {
+    const { ids: [a, b, c], attempt, read } = fullBoard();
+    assert.equal(attempt((state) => {
+      state.cards.update(c, { column: "doing" });
+      state.order.delete(state.order.toArray().indexOf(a));
+      state.cards.delete(a);
+    }), "accepted");
+    assert.deepEqual(cardsIn(read().state, "doing"), [c, b]);
+  }
+  // A card that no column shows.
+  {
+    const { ids: [, , c], attempt } = fullBoard();
+    assert.equal(attempt((state) => { state.cards.set("d", { title: "D", column: "todo" }); }), "cardsOnBoard");
+    assert.equal(attempt((state) => { state.order.delete(state.order.toArray().indexOf(c)); }), "cardsOnBoard");
+  }
+});
+
+test("a board that already breaks a rule can be edited and put right", () => {
+  const { ids: [a, , c], attempt, write } = fullBoard();
+  write((state) => {
+    state.cards.update(c, { column: "doing" });
+    state.cards.set("hidden", { title: "Hidden", column: "todo" });
+  });
+  assert.equal(attempt((state) => { state.cards.update(a, { title: "A, renamed" }); }), "accepted");
+  assert.equal(attempt((state) => { state.cards.update(a, { column: "done" }); }), "accepted");
+  assert.equal(attempt((state) => { state.order.push("hidden"); }), "accepted");
+  assert.equal(attempt((state) => { state.cards.update(a, { column: "doing" }); }), "doingLimit");
 });

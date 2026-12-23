@@ -8,11 +8,12 @@ import type { Shape } from "./schema.ts";
 import { selectionOf, type Presence } from "./presence.ts";
 import { Board } from "./Board.tsx";
 import { Proposals } from "./Proposals.tsx";
+import type { Refusals } from "./refusals.ts";
 
 type Sync = PresenceSyncClient<Shape, Presence>;
 
 /** The note's editor with the other writers' carets, the board, the proposals, and the writer's sync status. */
-export function App({ sync, documentId }: { sync: Sync; documentId: string }) {
+export function App({ sync, refusals, documentId }: { sync: Sync; refusals: Refusals; documentId: string }) {
   const { status } = useSyncStatus(sync);
   const peers = usePeers(sync);
 
@@ -53,7 +54,7 @@ export function App({ sync, documentId }: { sync: Sync; documentId: string }) {
       </header>
       <EditorContent editor={editor} />
       <Proposals doc={sync.doc} editor={editor} documentId={documentId} />
-      <Board doc={sync.doc} />
+      <Board doc={sync.doc} refusals={refusals} />
       <p className="hint">Open this page in another browser, or a private window, to approve as someone else. Try <code>/another-document</code> for a new document.</p>
     </main>
   );
