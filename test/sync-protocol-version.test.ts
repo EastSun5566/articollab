@@ -74,7 +74,7 @@ async function socketReply(port: number, query: string, message: Record<string, 
 
 describe("sync protocol versions", () => {
   it("names this release's protocol on every request of both transports", { timeout: 10_000 }, async (t) => {
-    assert.equal(SYNC_PROTOCOL, 1);
+    assert.equal(SYNC_PROTOCOL, 2);
     const { seen, transports } = await host(t);
     for (const kind of ["http", "socket"]) {
       const sync = await connectSync(Board, { transport: transports[kind]!(), pollInterval: 0 });
@@ -85,9 +85,9 @@ describe("sync protocol versions", () => {
     for (const route of ["clients?", "batches?", "commits?", "events?"]) {
       assert.ok(seen.requests.some((request) => request.startsWith(route)), route);
     }
-    for (const request of seen.requests) assert.match(request, /^(clients\?|batches\?|(commits|events)\?since=\d+&)articollab-protocol=1$/, request);
+    for (const request of seen.requests) assert.match(request, /^(clients\?|batches\?|(commits|events)\?since=\d+&)articollab-protocol=2$/, request);
     // The rest of the socket URL is kept as written, so a signed token in it still verifies.
-    assert.deepEqual(seen.sockets, ["/sync/socket?token=a%20b+c&articollab-protocol=1"]);
+    assert.deepEqual(seen.sockets, ["/sync/socket?token=a%20b+c&articollab-protocol=2"]);
   });
 
   it("adds the protocol to any WebSocket URL without changing the rest", async () => {
@@ -103,15 +103,15 @@ describe("sync protocol versions", () => {
       await assert.rejects(createWebSocketTransport({ url: () => url, WebSocket: Recorder }).register());
     }
     assert.deepEqual(opened, [
-      "ws://h/s?articollab-protocol=1", "ws://h/s?articollab-protocol=1", "ws://h/s?a=1&articollab-protocol=1",
-      "ws://h/s?a=%2B&articollab-protocol=1#f", "/relative/socket?articollab-protocol=1", "/relative?x=y&articollab-protocol=1#f",
+      "ws://h/s?articollab-protocol=2", "ws://h/s?articollab-protocol=2", "ws://h/s?a=1&articollab-protocol=2",
+      "ws://h/s?a=%2B&articollab-protocol=2#f", "/relative/socket?articollab-protocol=2", "/relative?x=y&articollab-protocol=2#f",
     ]);
   });
 
   for (const kind of ["http", "socket"]) {
     it(`refuses a new client of a protocol the server does not serve, over ${kind}`, { timeout: 10_000 }, async (t) => {
       const { speak, transports } = await host(t);
-      speak.version = "2";
+      speak.version = "3";
       await assert.rejects(connectSync(Board, { transport: transports[kind]!(), pollInterval: 0, push: false }), (error) => {
         assert.ok(error instanceof SyncRequestError);
         assert.deepEqual([error.status, error.code, error.retryable], [409, "protocol_version", false]);
@@ -129,7 +129,7 @@ describe("sync protocol versions", () => {
       sync.doc.state.items.push("sent");
       assert.equal(await sync.sync(), true);
       // The server is replaced by one that no longer serves this client's protocol.
-      speak.version = "2";
+      speak.version = "3";
       restart();
       sync.doc.state.items.push("kept");
       // Over a socket, the request that finds it closed is retried, on a new socket.
@@ -148,13 +148,13 @@ describe("sync protocol versions", () => {
   it("answers before routing, and names the versions it serves", async (t) => {
     const { handle, port } = await host(t);
     const refusal = { error: "The client speaks a sync protocol version the server does not serve", code: "protocol_version",
-      protocol: { oldest: 1, newest: 1 } };
+      protocol: { oldest: 1, newest: 2 } };
     for (const path of ["clients", "commits?since=0", "no-such-route"]) {
-      const response = await handle(new Request(`http://sync.test/api/${path}`, { headers: { "Articollab-Protocol": "2" } }));
+      const response = await handle(new Request(`http://sync.test/api/${path}`, { headers: { "Articollab-Protocol": "3" } }));
       assert.equal(response.status, 409, path);
       assert.deepEqual(await response.json(), refusal);
     }
-    assert.deepEqual(await socketReply(port, "?articollab-protocol=2", { id: 7, type: "register" }), { id: 7, status: 409, body: refusal });
+    assert.deepEqual(await socketReply(port, "?articollab-protocol=3", { id: 7, type: "register" }), { id: 7, status: 409, body: refusal });
   });
 
   it("serves requests that name no protocol, as clients of 0.18 and earlier send them", async (t) => {

@@ -1,3 +1,4 @@
+import type { ServerCommit } from "@articollab/core";
 import { PROTOCOL_VERSION, PROTOCOL_VERSION_MESSAGE } from "./errors.ts";
 import type { Reply } from "./socket-handler.ts";
 
@@ -6,8 +7,9 @@ import type { Reply } from "./socket-handler.ts";
  * the `articollab-protocol` query parameter: browsers cannot set headers on a WebSocket, and a
  * header on a cross-origin fetch needs a CORS preflight. Handlers also read an
  * `Articollab-Protocol` header. A request without either speaks 1, as 0.18 and earlier did.
+ * Protocol 2 adds `reason` to commits.
  */
-export const SYNC_PROTOCOL = 1;
+export const SYNC_PROTOCOL = 2;
 
 /** The oldest protocol version handlers of this release still serve. */
 const OLDEST_PROTOCOL = 1;
@@ -17,22 +19,28 @@ export const PROTOCOL_PARAMETER = "articollab-protocol";
 
 const VERSION = /^[1-9][0-9]{0,8}$/;
 
+/** The commits as a client of `protocol` can decode them: protocol 1 refuses a commit with a reason. */
+export function commitsFor(protocol: number, commits: readonly ServerCommit[]): readonly ServerCommit[] {
+  if (protocol >= 2 || !commits.some((commit) => commit.reason !== undefined)) return commits;
+  return commits.map(({ reason: _reason, ...commit }) => commit);
+}
+
 /**
- * The answer to a request that speaks a protocol version this handler does not serve, or names
- * none it can read; undefined when it may proceed. Both carriers are read, so a forwarded or
+ * The protocol version a request speaks, or the answer to one that speaks a version this handler
+ * does not serve or names none it can read. Both carriers are read, so a forwarded or
  * proxied socket upgrade that kept either is understood. Fetch joins a repeated header with ", ",
  * so the header's value is split back into the versions it names.
  */
-export function protocolRefusal(request: Request): Reply | undefined {
+export function requestProtocol(request: Request): { readonly protocol: number } | { readonly refused: Reply } {
   const header = request.headers.get(PROTOCOL_HEADER);
   const named = [...(header === null ? [] : header.split(",").map((value) => value.trim())),
     ...new URL(request.url).searchParams.getAll(PROTOCOL_PARAMETER)];
-  if (named.length === 0) return undefined;
+  if (named.length === 0) return { protocol: 1 };
   if (!named.every((value) => VERSION.test(value)) || new Set(named).size !== 1) {
-    return { status: 400, body: { error: "Expected one positive integer Articollab-Protocol version" } };
+    return { refused: { status: 400, body: { error: "Expected one positive integer Articollab-Protocol version" } } };
   }
-  const version = Number(named[0]);
-  if (version >= OLDEST_PROTOCOL && version <= SYNC_PROTOCOL) return undefined;
-  return { status: 409, body: { error: PROTOCOL_VERSION_MESSAGE, code: PROTOCOL_VERSION,
-    protocol: { oldest: OLDEST_PROTOCOL, newest: SYNC_PROTOCOL } } };
+  const protocol = Number(named[0]);
+  if (protocol >= OLDEST_PROTOCOL && protocol <= SYNC_PROTOCOL) return { protocol };
+  return { refused: { status: 409, body: { error: PROTOCOL_VERSION_MESSAGE, code: PROTOCOL_VERSION,
+    protocol: { oldest: OLDEST_PROTOCOL, newest: SYNC_PROTOCOL } } } };
 }

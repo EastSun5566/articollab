@@ -65,7 +65,7 @@ import type {
   ValueSchema,
 } from "./schema.ts";
 import { SchemaVersionError } from "./schema.ts";
-import { decodeClientCheckpoint, decodeServerCheckpoint, decodeServerLogEntry } from "./wire.ts";
+import { decodeClientCheckpoint, decodeServerCheckpoint, decodeServerLogEntry, formatField } from "./wire.ts";
 import { clientNumber } from "./client-id.ts";
 import { assertClientBatchNamespace } from "./namespace.ts";
 import {
@@ -78,7 +78,7 @@ import {
   wrongCollectionKind,
   type CollectionState,
 } from "./state.ts";
-import { canonicalJson, jsonEquals, validateJsonValue } from "./json.ts";
+import { canonicalJson, copyJsonValue, jsonEquals, jsonPointer, validateJsonValue } from "./json.ts";
 import { checkPayload, PayloadValidationError, type PayloadSchema } from "./payload.ts";
 import { integerOption, requireNumber } from "./options.ts";
 
@@ -153,10 +153,19 @@ export interface PendingReplayConflict<TOperation extends Operation = Operation>
   readonly message: string;
 }
 
+/** Why the server changed or refused a batch, for the app to act on or show. */
+export interface CommitReason {
+  /** The name of the check that refused the batch, or what the resolver passed to `explain()`. */
+  readonly code: string;
+  readonly detail?: JsonValue;
+}
+
 export interface ServerCommit<TOperation extends Operation = Operation> {
   readonly serverSeq: number;
   readonly source: ClientBatchRef;
   readonly operations: readonly TOperation[];
+  /** Only on a commit that differs from its batch, when a check or the resolver gave a reason. */
+  readonly reason?: CommitReason;
 }
 
 /** Transport-local routing information; only the commit goes on the wire. */
@@ -207,6 +216,8 @@ export interface KnownBatchOutcome<TOperation extends Operation = Operation> {
   readonly added: readonly TOperation[];
   /** Committed List sets and moves whose element was already deleted, as `discard` reports them. */
   readonly discarded: readonly Extract<TOperation, { readonly type: "list/set" | "list/move" }>[];
+  /** The commit's reason, when a check or the resolver gave one. */
+  readonly reason?: CommitReason;
 }
 
 /**
@@ -220,6 +231,7 @@ export interface UnknownBatchOutcome<TOperation extends Operation = Operation> {
   readonly dropped: readonly [];
   readonly added: readonly [];
   readonly discarded: readonly [];
+  readonly reason?: undefined;
 }
 
 /** What the server did with one of this writer's batches, or `"unknown"` after a rebase. */
@@ -254,6 +266,8 @@ export interface TransformEvent<TOperation extends Operation = Operation> {
   readonly commit: ServerCommit<TOperation>;
   readonly dropped: readonly TOperation[];
   readonly added: readonly TOperation[];
+  /** The commit's reason, when a check or the resolver gave one. */
+  readonly reason?: CommitReason;
 }
 
 /** The document was rebased onto a newer snapshot with `rebase()`; there is no commit to show. */
@@ -282,6 +296,8 @@ export interface DocumentSnapshot<
 export interface ServerCheckpoint<
   S extends SchemaShape = SchemaShape,
 > {
+  /** The saved-data format, when a commit's reason needs a newer reader than 0.18. */
+  readonly format?: number;
   readonly snapshot: DocumentSnapshot<S>;
   readonly lastClientNumber: number;
   readonly clients: readonly {
@@ -330,6 +346,8 @@ export type ServerLogEntry<S extends SchemaShape = SchemaShape> =
     readonly batch: ClientBatch<DocumentOperation<S>>;
     readonly commit: ServerCommit<DocumentOperation<S>>;
     readonly copies?: readonly TextCopy[];
+    /** The saved-data format, when the commit's reason needs a newer reader than 0.18. */
+    readonly format?: number;
   };
 
 export interface ClientCheckpoint<S extends SchemaShape = SchemaShape> {
@@ -365,6 +383,11 @@ export interface ServerResolveContext<S extends SchemaShape> {
    * commits that old (`maxHistory`).
    */
   readonly concurrent: ConcurrentChanges<S> | null;
+  /**
+   * Gives the reason the writer receives if the returned operations differ from the batch; the last
+   * call counts. Every writer can read it.
+   */
+  readonly explain: (code: string, detail?: JsonValue) => void;
 }
 
 export type ServerResolver<S extends SchemaShape> = (
@@ -378,8 +401,11 @@ export interface ServerCheckContext<S extends SchemaShape> {
   readonly before: DocumentState<S>;
   /** The document as the batch would leave it, after `resolve`. Its collections throw if edited. */
   readonly after: DocumentState<S>;
-  /** Refuses the whole batch and ends the check. */
-  readonly reject: () => never;
+  /**
+   * Refuses the whole batch and ends the check. The writer receives the check's name and `detail` as
+   * the reason; every writer can read it.
+   */
+  readonly reject: (detail?: JsonValue) => never;
 }
 
 /** A rule on the state a batch leaves. */
@@ -536,6 +562,23 @@ function operationKey(operation: Operation): string {
   return canonicalJson(rest);
 }
 
+const reasonField = (reason: CommitReason | undefined): { readonly reason?: CommitReason } =>
+  reason === undefined ? {} : { reason };
+
+/** An owned, frozen reason; throws unless `detail` is JSON. */
+function commitReason(code: string, detail: JsonValue | undefined): CommitReason {
+  if (detail === undefined) return Object.freeze({ code });
+  return Object.freeze({ code, detail: copyJsonValue(detail, [], (path, message) => {
+    throw new TypeError(`The detail of reason ${code} must be JSON: ${message} at ${jsonPointer(path)}`);
+  }) });
+}
+
+/** Whether the writer of `batch` sees `commit` as transformed or rejected. */
+function changesBatch(batch: ClientBatch, commit: Pick<ServerCommit, "operations">): boolean {
+  return batch.operations.length !== commit.operations.length ||
+    batch.operations.some((operation, index) => operationKey(operation) !== operationKey(commit.operations[index]!));
+}
+
 /** For a changed batch, matches sent and committed operations as a JSON multiset in each side's order. */
 function transformEvent<TOperation extends Operation>(
   batch: ClientBatch<TOperation>, commit: ServerCommit<TOperation>
@@ -561,7 +604,7 @@ function transformEvent<TOperation extends Operation>(
     sent.set(key, count - 1);
     return false;
   });
-  return Object.freeze({ batch, commit, dropped: Object.freeze(dropped), added: Object.freeze(added) });
+  return Object.freeze({ batch, commit, dropped: Object.freeze(dropped), added: Object.freeze(added), ...reasonField(commit.reason) });
 }
 
 /** JSON equality would lose payload identity and signed-zero changes. */
@@ -1279,6 +1322,7 @@ export class ClientDocument<S extends SchemaShape> {
             dropped: transform?.dropped ?? Object.freeze([]),
             added: transform?.added ?? Object.freeze([]),
             discarded: Object.freeze([...discarded]),
+            ...reasonField(commit.reason),
           }));
         }
       } finally {
@@ -1727,6 +1771,7 @@ function checkEntries<S extends SchemaShape>(
   }
   const entries = Object.entries<ServerCheck<S>>(checks);
   for (const [name, check] of entries) {
+    if (name === "") throw new TypeError("A check needs a name: it is the code of its reason");
     if (typeof check !== "object" || check === null || typeof check.test !== "function" ||
       !Array.isArray(check.paths) || check.paths.length === 0) {
       throw new TypeError(`Check ${name} needs a test function and at least one path`);
@@ -1738,21 +1783,21 @@ function checkEntries<S extends SchemaShape>(
   return entries;
 }
 
-/** Runs one check; returns whether it refused the batch. */
+/** Runs one check; returns the reason if it refused the batch. */
 function refusedBy<S extends SchemaShape>(
   name: string, check: ServerCheck<S>, context: Omit<ServerCheckContext<S>, "reject">
-): boolean {
-  let refused = false, running = true;
-  const reject = (): never => {
+): CommitReason | undefined {
+  let refused: CommitReason | undefined, running = true;
+  const reject = (detail?: JsonValue): never => {
     if (!running) throw new Error(`Check ${name} called reject() after the check returned`);
-    refused = true;
+    refused = commitReason(name, detail);
     throw new Error(`Check ${name} refused the batch`);
   };
   let result: unknown;
   try {
     result = check.test(Object.freeze({ ...context, reject }));
   } catch (error) {
-    if (!refused) throw error;
+    if (refused === undefined) throw error;
   } finally {
     running = false;
   }
@@ -1991,6 +2036,8 @@ export class ServerDocument<S extends SchemaShape> {
   /** Returns the state needed to restore this authoritative server. */
   checkpoint(): ServerCheckpoint<S> {
     return Object.freeze({
+      ...formatField([...this.history.slice(this.historyStart),
+        ...[...this.clients.values()].flatMap((replay) => replay === null ? [] : [replay.commit])]),
       snapshot: this.snapshot(),
       lastClientNumber: this.lastClientNumber,
       clients: Object.freeze(
@@ -2135,24 +2182,30 @@ export class ServerDocument<S extends SchemaShape> {
     const { receipt, copies } = this.processNewBatch(batch, reject, false);
     if (!receipt.replayed) {
       const replay = this.clients.get(receipt.commit.source.clientId)!;
-      this.record(Object.freeze({ type: "batch", batch: replay.batch, commit: receipt.commit, ...copiesField(copies) }));
+      this.record(Object.freeze({
+        type: "batch", batch: replay.batch, commit: receipt.commit, ...copiesField(copies), ...formatField([receipt.commit]),
+      }));
     }
     return receipt;
   }
 
-  /** Whether a check refuses `batch`, whose resolved `operations` lead to `next`. */
+  /** The reason of the first check that refuses `batch`, whose resolved `operations` lead to `next`. */
   private refused(
     batch: ClientBatch<DocumentOperation<S>>, operations: readonly Operation[], next: ReadonlyMap<string, CollectionState>
-  ): boolean {
+  ): CommitReason | undefined {
     const touched = new Set<string>(operations.map((operation) => operation.path));
     const checks = this.checks.filter(([, check]) => check.paths.some((path) => touched.has(path)));
-    if (checks.length === 0) return false;
+    if (checks.length === 0) return undefined;
     const context = {
       batch,
       before: readOnlyState(this.schema, this.authoritativeStates, this.nextServerSeq - 1),
       after: readOnlyState(this.schema, next, this.nextServerSeq),
     };
-    return checks.some(([name, check]) => refusedBy(name, check, context));
+    for (const [name, check] of checks) {
+      const reason = refusedBy(name, check, context);
+      if (reason !== undefined) return reason;
+    }
+    return undefined;
   }
 
   private processNewBatch(
@@ -2210,6 +2263,7 @@ export class ServerDocument<S extends SchemaShape> {
       let snapshot: DocumentSnapshot<S> | undefined;
       let state: DocumentState<S> | undefined;
       let concurrent: ConcurrentChanges<S> | null | undefined;
+      let reason: CommitReason | undefined;
       const findConcurrent = () => this.concurrentWith(ownedBatch, watermark, states);
       const schema = this.schema;
       const resolvedOperations =
@@ -2231,6 +2285,10 @@ export class ServerDocument<S extends SchemaShape> {
                     if (concurrent === undefined) concurrent = findConcurrent();
                     return concurrent;
                   },
+                  explain(code: string, detail?: JsonValue): void {
+                    if (typeof code !== "string" || code === "") throw new TypeError("explain() needs a non-empty code");
+                    reason = commitReason(code, detail);
+                  },
                 })
               );
       if (!Array.isArray(resolvedOperations)) {
@@ -2243,18 +2301,23 @@ export class ServerDocument<S extends SchemaShape> {
       let nextAuthoritativeStates = new Map(this.authoritativeStates);
       // A Map update applies to the value the server has. If it no longer applies, or leaves a value
       // its schema rejects, the batch is rejected: a thrown error would stop the writer instead.
-      if (!applyOperations(nextAuthoritativeStates, operations) ||
-        !updatedValuesValid(this.definition, nextAuthoritativeStates, operations) ||
-        (!trusted && this.refused(ownedBatch, operations, nextAuthoritativeStates))) {
+      const applies = applyOperations(nextAuthoritativeStates, operations) &&
+        updatedValuesValid(this.definition, nextAuthoritativeStates, operations);
+      const refusal = applies && !trusted ? this.refused(ownedBatch, operations, nextAuthoritativeStates) : undefined;
+      if (!applies || refusal !== undefined) {
         operations = Object.freeze([]);
         copies = [];
         nextAuthoritativeStates = new Map(this.authoritativeStates);
+        // The resolver's reason explained operations that are not committed.
+        reason = refusal;
       }
+      if (reason !== undefined && !changesBatch(ownedBatch, { operations })) reason = undefined;
 
       const commit: ServerCommit<DocumentOperation<S>> = Object.freeze({
         serverSeq: this.nextServerSeq,
         source: Object.freeze({ clientId: ownedBatch.clientId, seq: ownedBatch.seq }),
         operations,
+        ...reasonField(reason),
       });
       const before = this.authoritativeStates;
       this.authoritativeStates = nextAuthoritativeStates;

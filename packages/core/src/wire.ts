@@ -33,6 +33,7 @@ import type {
   ClientBatch,
   ClientBatchRef,
   ClientCheckpoint,
+  CommitReason,
   DocumentOperation,
   DocumentSnapshot,
   DocumentSnapshotData,
@@ -48,9 +49,14 @@ type WireRecord = Readonly<Record<string, unknown>>;
 /**
  * The newest saved-data format this release reads. Snapshots, checkpoints and server log entries
  * name their format in a top-level `format` field only once they need a newer reader than 0.18;
- * data without one is format 1, which every release reads.
+ * data without one is format 1, which every release reads. Format 2 adds the reasons of commits.
  */
-export const SAVED_DATA_FORMAT = 1;
+export const SAVED_DATA_FORMAT = 2;
+
+/** The format as a field, for saved data that holds these commits: only those with a reason need one. */
+export function formatField(commits: readonly ServerCommit[]): { readonly format?: number } {
+  return commits.some((commit) => commit.reason !== undefined) ? { format: 2 } : {};
+}
 
 /**
  * An invalid value encountered while decoding parsed wire JSON. Saved data whose `format` is newer
@@ -942,7 +948,7 @@ function decodeServerCommitAt<S extends SchemaShape>(
   path: readonly PathSegment[]
 ): ServerCommit<DocumentOperation<S>> {
   const record = decodeRecord(input, path, "Server commit");
-  requireExactFields(record, path, ["serverSeq", "source", "operations"]);
+  requireFields(record, path, ["serverSeq", "source", "operations"], ["reason"]);
   return Object.freeze({
     serverSeq: decodeSafeInteger(
       record.serverSeq,
@@ -954,6 +960,16 @@ function decodeServerCommitAt<S extends SchemaShape>(
     operations: decodeOperations(
       schema, record.operations, [...path, "operations"], true
     ),
+    ...(record.reason === undefined ? {} : { reason: decodeCommitReason(record.reason, [...path, "reason"]) }),
+  });
+}
+
+function decodeCommitReason(input: unknown, path: readonly PathSegment[]): CommitReason {
+  const record = decodeRecord(input, path, "Commit reason");
+  requireFields(record, path, ["code"], ["detail"]);
+  return Object.freeze({
+    code: decodeString(record.code, [...path, "code"], "Reason code", true),
+    ...(record.detail === undefined ? {} : { detail: copyJsonValue(record.detail, [...path, "detail"], fail) }),
   });
 }
 
@@ -1241,7 +1257,7 @@ export function decodeServerLogEntry<S extends SchemaShape>(
   if (commit.source.clientId !== batch.clientId || commit.source.seq !== batch.seq) {
     fail(["commit", "source"], "source must match the batch");
   }
-  return Object.freeze({ type, batch, commit, ...decodeOptionalTextCopies(schema, record, commit) });
+  return Object.freeze({ type, batch, commit, ...decodeOptionalTextCopies(schema, record, commit), ...formatField([commit]) });
 }
 
 /** Decodes parsed state used to restore an authoritative server. */
@@ -1350,6 +1366,7 @@ export function decodeServerCheckpoint<S extends SchemaShape>(
     }
   }
   const decoded: ServerCheckpoint<S> = Object.freeze({
+    ...formatField([...history, ...clients.flatMap(({ replay }) => replay === null ? [] : [replay.commit])]),
     snapshot, lastClientNumber, clients, history,
     ...decodeHistoryBaseSeqs(record),
     ...decodeHistoryCopies(schema, record, history),
