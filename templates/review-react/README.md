@@ -42,12 +42,13 @@ On first startup, the server publishes the completed signing key at `data/.sessi
 | [`src/schema.ts`](src/schema.ts) | The document: `body` (a Text), the board (`order`, the card IDs in board order, and `cards`, each card's `{ title, column }`), and `proposals`. The schema checks the values of both Maps on both sides, and its `version` turns away a tab running an earlier version at its first edit. |
 | [`src/proposals.ts`](src/proposals.ts) | Proposing a replacement or a move, and asking the server to approve one. A replacement records cursors bound to its first and last characters, plus the original text. |
 | [`src/board.ts`](src/board.ts) | Adding and moving cards, shared by the page and the server. A move changes only the card's column, with `cards.update()`, so a title edited at the same time is kept. |
-| [`server/policy.ts`](server/policy.ts) | The server's rule for every batch. Writers may propose as themselves, revise a proposal in conflict, and withdraw their own; only approval marks a proposal applied or in conflict. At most two cards are in Doing, however a writer's edit puts a card there. Links must use `http:` or `https:`. Text typed in a paragraph that another writer drags elsewhere at the same time follows it ([Keep typing in a moved paragraph](https://eastsun5566.github.io/articollab/#/concurrency?id=keep-typing-in-a-moved-paragraph)). Text typed into text that another writer deleted at the same time goes with it ([Delete what was typed into deleted text](https://eastsun5566.github.io/articollab/#/concurrency?id=delete-what-was-typed-into-deleted-text)). |
+| [`server/policy.ts`](server/policy.ts) | The server's rules for every batch. Two [checks](https://eastsun5566.github.io/articollab/#/server-wire?id=check-the-result) look at the board a batch leaves: at most two cards are in Doing, and every card is on the board once. `reviewPolicy` looks at the operations. Writers may propose as themselves, revise a proposal in conflict, and withdraw their own; only approval marks a proposal applied or in conflict. Links must use `http:` or `https:`. Text typed in a paragraph that another writer drags elsewhere at the same time follows it ([Keep typing in a moved paragraph](https://eastsun5566.github.io/articollab/#/concurrency?id=keep-typing-in-a-moved-paragraph)). Text typed into text that another writer deleted at the same time goes with it ([Delete what was typed into deleted text](https://eastsun5566.github.io/articollab/#/concurrency?id=delete-what-was-typed-into-deleted-text)). |
+| [`src/refusals.ts`](src/refusals.ts) | What the page says when a check refuses the writer's edit, also when the answer arrives after a reload. |
 | [`server/review.ts`](server/review.ts) | `POST /review/<document>/approve`. In the document's write queue (`host.use`), it checks the proposal against the document as it is now and, with `server.write()`, applies the change and marks the proposal applied in one commit. Otherwise it marks the proposal in conflict. |
 | [`server/server.ts`](server/server.ts) | One Node.js server: the sync host under `/sync/`, the approval route, and the app. |
 | [`src/App.tsx`](src/App.tsx), [`src/Proposals.tsx`](src/Proposals.tsx), [`src/Board.tsx`](src/Board.tsx) | The page: the Tiptap note, the proposals, and the board. |
 
-Approval writes with `server.write()`: a trusted change to the current document, committed whole or not at all, which the policy does not see. So approval's own checks keep the rules the policy keeps for writers, such as the limit on Doing, and writers can never mark a proposal applied.
+Approval writes with `server.write()`: a trusted change to the current document, committed whole or not at all, which skips the policy and its checks. So approval checks the limit on Doing itself, and writers can never mark a proposal applied.
 
 `npm test` runs the flows above against the real server, together with the starter's own tests. `npm run check` type-checks everything.
 
@@ -61,9 +62,9 @@ Approval checks the document as the server has it at that moment. It is not a lo
 - **An edit made offline that arrives after approval** still merges, apart from text typed into what approval replaced. Approval could not see it. If someone offline turned “Friday” into “Fri-ish” while “Friday” was approved as “Monday”, their deletion does nothing (those characters are already gone), and the policy deletes “-ish”, which was typed into a word that is gone; a sentence they added elsewhere merges. A card moved offline to Done ends in Done, even after an approved move to Doing, since it is the later change to the card's column. The proposal still reads as applied.
 - **A paragraph moved before approval.** A replacement's range points to where its text was. When someone has since dragged that paragraph elsewhere, approval finds the text gone and marks the proposal in conflict (“The selected text was deleted.”); propose it again where the text is now.
 
-So a rule that must always hold, such as the limit on Doing, belongs in the server's policy, which sees every batch, including late ones. Approval is for changes someone should look at first.
+So a rule that must always hold, such as the limit on Doing, belongs in the server's checks, which see every batch, including late ones. Approval is for changes someone should look at first.
 
-When a batch changes the board order and tries to put a third card in Doing, the server declines the whole batch. The card returns to its original column and position, and any other edits in that batch are rolled back.
+When a batch would leave a third card in Doing, the server refuses the whole batch, whichever operations it used. The card returns to its original column and position, any other edits in that batch are undone too, and the board says why.
 
 ## Updating from an earlier version
 
@@ -72,6 +73,8 @@ Documents saved before Articollab 0.16 keep the board in `columns` and `titles`.
 From Articollab 0.17, the editor writes a paragraph you drag elsewhere as a move. A server running Articollab 0.16 refuses that edit, so update the server together with the page. Documents saved in `data/` by 0.16 still load.
 
 Deploy the review server and page together, then reload any open tabs. Approval requests now include the displayed revision. The updated app can still read and approve proposals saved before revisions were added.
+
+From Articollab 0.19, the server saves why it refused an edit. Once `data/` holds such a refusal, a server running 0.18 cannot open that document, so back up `data/` before updating.
 
 If the updated app cannot use a checkpoint saved in this browser, it pauses before syncing. Use **Download checkpoint** to save a JSON copy of the checkpoint and its unsent edits for manual recovery with a compatible version. The app keeps the draft in the browser until you confirm **Discard and start fresh**.
 
@@ -82,3 +85,4 @@ Recovery covers edits already saved in IndexedDB. If the browser cannot read the
 - **Sign-in.** Replace the anonymous sessions in `server/sessions.ts` with your own accounts, and decide in `server/review.ts` who may approve.
 - **History.** Applied proposals stay in the list. Delete them from the server after a while, or show only recent ones.
 - **More kinds of proposals.** Add a kind to `Proposal` in `src/schema.ts`, a check to `server/review.ts`, and a rule to `server/policy.ts`.
+- **More rules.** Add a check to `reviewChecks` in `server/policy.ts`, and its message to `src/refusals.ts`.

@@ -1,17 +1,19 @@
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import type { ClientDocument } from "@articollab/core";
 import { useCollection } from "@articollab/react";
 import { addCard, moveCard } from "./board.ts";
 import { proposeMove } from "./proposals.ts";
+import type { Refusals } from "./refusals.ts";
 import { COLUMN_NAMES, COLUMNS, isTitle, type Column, type Shape } from "./schema.ts";
 
 /**
  * Three columns of cards. The arrows move a card at once; "Propose" asks someone else to approve the
- * move first. The server drops any move that would put a third card in Doing.
+ * move first. The server refuses any move that would put a third card in Doing, and the board says why.
  */
-export function Board({ doc }: { doc: ClientDocument<Shape> }) {
+export function Board({ doc, refusals }: { doc: ClientDocument<Shape>; refusals: Refusals }) {
   const order = useCollection(doc, "order");
   const cards = useCollection(doc, "cards");
+  const refusal = useSyncExternalStore(refusals.subscribe, refusals.current);
   const [title, setTitle] = useState("");
 
   return (
@@ -27,6 +29,9 @@ export function Board({ doc }: { doc: ClientDocument<Shape> }) {
         <input value={title} onChange={(event) => { setTitle(event.target.value); }} placeholder="New card" aria-label="New card title" />
         <button type="submit" disabled={!isTitle(title.trim())}>Add card</button>
       </form>
+      {refusal !== undefined && (
+        <p className="message" role="alert">{refusal} <button type="button" onClick={refusals.dismiss}>Dismiss</button></p>
+      )}
       <div className="board">
         {COLUMNS.map((column, index) => (
           <div key={column} className="column" aria-label={COLUMN_NAMES[column]}>

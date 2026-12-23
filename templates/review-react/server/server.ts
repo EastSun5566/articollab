@@ -7,7 +7,7 @@ import { createSyncHost, openServer } from "@articollab/sync";
 import { openFileServerStore, toFetchRequest, toNodeListener } from "@articollab/sync/node";
 import { Review } from "../src/schema.ts";
 import { presenceSchema } from "../src/presence.ts";
-import { reviewPolicy } from "./policy.ts";
+import { reviewChecks, reviewPolicy } from "./policy.ts";
 import { createReviewHandler } from "./review.ts";
 import { openSessions, openWriters } from "./sessions.ts";
 
@@ -33,7 +33,7 @@ export async function start({ port = 5173, data = join(root, "data"), dev = fals
   const writers = await openWriters(join(data, ".writers.json"));
   // Every document of the Review schema, each opened from its own directory on first use.
   const host = createSyncHost(Review, {
-    open: async (id) => openServer(Review, await openFileServerStore(join(data, id)), { resolve: reviewPolicy }),
+    open: async (id) => openServer(Review, await openFileServerStore(join(data, id)), { resolve: reviewPolicy, checks: reviewChecks }),
     presence: { schema: presenceSchema },
     // Anyone with a session may open any note; names starting with "." are the session files.
     // Check here who may open which note.

@@ -3,7 +3,7 @@ import { decodeCursor, defineDocument, list, map, text, type Cursor, type JsonVa
 export const COLUMNS = ["todo", "doing", "done"] as const;
 export type Column = (typeof COLUMNS)[number];
 export const COLUMN_NAMES: Readonly<Record<Column, string>> = { todo: "To do", doing: "Doing", done: "Done" };
-/** Approval refuses a move, and the server drops any other move, that would put more cards than this in Doing. */
+/** Approval refuses a move, and the server refuses any other batch, that would put more cards than this in Doing. */
 export const DOING_LIMIT = 2;
 export const MAX_TITLE = 200;
 /** The longest text a replacement can select or insert, in characters. */

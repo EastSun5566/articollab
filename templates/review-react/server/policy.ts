@@ -1,17 +1,49 @@
-import { applyMapUpdate, type DocumentOperation, type ServerResolveContext } from "@articollab/core";
-import { DOING_LIMIT, isCard, type Card, type Proposal, type Shape } from "../src/schema.ts";
+import type { DocumentOperation, DocumentState, ServerCheck, ServerResolveContext } from "@articollab/core";
+import { cardsIn } from "../src/board.ts";
+import { DOING_LIMIT, type Proposal, type Shape } from "../src/schema.ts";
 
 type Operation = DocumentOperation<Shape>;
 
 /**
- * The server's rule for every writer's batch. Any writer can send any operation, so the server checks;
- * what it drops disappears from the writer that sent it. Approval writes with `server.write()`, which
- * this rule does not see, and checks its own changes.
+ * Rules about the board a batch leaves, whichever operations led there. Any writer can send any
+ * operation, so the server checks. A refused batch is undone as a whole, and its writer gets the
+ * rule's name, which `src/refusals.ts` puts into words. Approval writes with `server.write()`, which
+ * skips these checks, and checks its own changes.
+ *
+ * Both rules compare with the board before the batch, so a board that already breaks one can still
+ * be edited, and put right.
+ */
+export const reviewChecks = {
+  /** At most two cards are in Doing. */
+  doingLimit: {
+    paths: ["order", "cards"],
+    test({ before, after, reject }) {
+      const doing = cardsIn(after, "doing").length;
+      if (doing > DOING_LIMIT && doing > cardsIn(before, "doing").length) reject();
+    },
+  },
+  /** Every card is on the board once: no hidden cards, and none listed twice. */
+  cardsOnBoard: {
+    paths: ["order", "cards"],
+    test({ before, after, reject }) {
+      const misplacedBefore = new Set(misplaced(before));
+      if (misplaced(after).some((id) => !misplacedBefore.has(id))) reject();
+    },
+  },
+} satisfies Record<string, ServerCheck<Shape>>;
+
+/** The cards that `order` does not list exactly once. */
+function misplaced(state: DocumentState<Shape>): string[] {
+  const listed = new Map<string, number>();
+  for (const id of state.order.toArray()) listed.set(id, (listed.get(id) ?? 0) + 1);
+  return [...state.cards].map(([id]) => id).filter((id) => listed.get(id) !== 1);
+}
+
+/**
+ * The server's rule for the operations of every writer's batch. What it drops disappears from the
+ * writer that sent it. Like the checks, it does not see `server.write()`.
  *
  * - Links must use http: or https:.
- * - At most two cards are in Doing, however a writer moves a card there: a direct move, an update
- *   or a new value for the card, or an edit made offline that arrives late. If a batch also moves
- *   a position in the order, reject the whole batch to keep the column and order changes together.
  * - A writer may propose (`pending`, as itself), revise a proposal in conflict, and withdraw its own
  *   proposal before it is applied. The server stamps each accepted revision. Only approval marks a
  *   proposal applied or in conflict.
@@ -22,8 +54,7 @@ type Operation = DocumentOperation<Shape>;
  *   arrives first. Without this, deleting a sentence while someone types in it leaves their letters behind.
  */
 export function reviewPolicy(context: ServerResolveContext<Shape>): readonly Operation[] {
-  const allowed = keepAllowed(context, followMoves(context));
-  return allowed === undefined ? [] : deleteStranded(context, allowed);
+  return deleteStranded(context, keepAllowed(context, followMoves(context)));
 }
 
 /** The batch's operations, applied to where concurrent moves took the paragraphs they name. */
@@ -31,46 +62,15 @@ function followMoves({ batch, concurrent }: ServerResolveContext<Shape>): readon
   return concurrent?.followMoves("body", batch.operations) ?? batch.operations;
 }
 
-function keepAllowed({ batch, state }: ServerResolveContext<Shape>, operations: readonly Operation[]): readonly Operation[] | undefined {
-  // Changes this batch's kept operations made, over the document before the batch.
-  const present = new Set(state.order.toArray());
-  const cards = new Map<string, Card | undefined>();
-  const cardAt = (id: string) => cards.has(id) ? cards.get(id) : state.cards.get(id);
-  const columnOf = (id: string) => cardAt(id)?.column;
-  const inDoing = () => [...present].filter((id) => columnOf(id) === "doing").length;
+function keepAllowed({ batch, state }: ServerResolveContext<Shape>, operations: readonly Operation[]): readonly Operation[] {
+  // Changes this batch's kept operations made, over the proposals before the batch.
   const proposals = new Map<string, Proposal | undefined>();
   const proposalAt = (key: string) => proposals.has(key) ? proposals.get(key) : state.proposals.get(key);
 
-  const movesOrder = operations.some((operation) => operation.type === "list/move" && operation.path === "order");
   const kept: Operation[] = [];
   for (const [index, operation] of operations.entries()) {
     if (operation.type === "text/mark" && operation.key === "link") {
       if (operation.value !== null && !(typeof operation.value === "string" && /^https?:\/\//.test(operation.value))) continue;
-    }
-    if (operation.type === "list/insert" && operation.path === "order") {
-      // A card whose column was set to Doing before it joined the board counts when it joins.
-      if (!present.has(operation.value) && columnOf(operation.value) === "doing" && inDoing() >= DOING_LIMIT) {
-        if (movesOrder) return undefined;
-        continue;
-      }
-      present.add(operation.value);
-    }
-    if (operation.path === "cards") {
-      const current = cardAt(operation.key);
-      const after = operation.type === "map/set" ? operation.value
-        : operation.type === "map/delete" ? undefined
-        : applyMapUpdate(current, operation);
-      // An update that does not apply, or leaves a value that is not a card, fails the whole batch on the server.
-      if (operation.type === "map/update" && !isCard(after)) {
-        kept.push(operation);
-        continue;
-      }
-      const next = isCard(after) ? after : undefined;
-      if (next?.column === "doing" && current?.column !== "doing" && inDoing() >= DOING_LIMIT) {
-        if (movesOrder) return undefined;
-        continue;
-      }
-      cards.set(operation.key, next);
     }
     if (operation.path === "proposals") {
       // Any other change to a proposal, such as a field update, could mark it applied.
