@@ -30,7 +30,7 @@ function load(release: string): SavedRelease {
 
 describe("data saved by earlier releases", () => {
   it("has data from 0.17.1 on", () => {
-    assert.ok(releases.includes("0.17.1"));
+    for (const release of ["0.17.1", "0.18.0"]) assert.ok(releases.includes(release), release);
   });
 
   for (const release of releases) {
