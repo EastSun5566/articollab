@@ -35,6 +35,8 @@ export async function start({ port = 5173, data = join(root, "data"), dev = fals
   const host = createSyncHost(Review, {
     open: async (id) => openServer(Review, await openFileServerStore(join(data, id)), { resolve: reviewPolicy, checks: reviewChecks }),
     presence: { schema: presenceSchema },
+    // A writer whose pending edits can no longer apply may discard them, see src/Blocked.tsx.
+    allowRejections: true,
     // Anyone with a session may open any note; names starting with "." are the session files.
     // Check here who may open which note.
     authorizeDocument: (request, id) => sessions.sessionOf(request) !== undefined && !id.startsWith("."),

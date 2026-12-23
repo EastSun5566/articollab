@@ -7,7 +7,7 @@ import { WebSocket as NodeWebSocket } from "ws";
 import type { ClientDocument } from "@articollab/core";
 import { connectSync, createHttpTransport, createWebSocketTransport, openServer } from "@articollab/sync";
 import { openFileServerStore } from "@articollab/sync/node";
-import { addCard, cardsIn, moveCard } from "../src/board.ts";
+import { addCard, cardsIn, hasRoom, moveCard } from "../src/board.ts";
 import { approve, proposeMove, proposeReplacement, rangeOf, type Approval } from "../src/proposals.ts";
 import { watchRefusals } from "../src/refusals.ts";
 import { Review, type Proposal, type Shape } from "../src/schema.ts";
@@ -581,4 +581,44 @@ test("a writer sees why its move was refused, also when it reloaded before the a
   await until(() => after.current() !== undefined, "the reason to arrive after the reload");
   assert.equal(after.current(), "Your edit was undone: Doing can hold at most 2 cards.");
   assert.equal(reloaded.doc.state.cards.get(three)?.column, "todo");
+});
+
+test("a writer whose later edits depend on a refused move can discard them and go on", async (t) => {
+  const { url } = await app(t);
+  const { sync: a, network } = await httpWriter(t, url, await session(url));
+  const { sync: b } = await httpWriter(t, url, await session(url));
+  const [one, two, three, four] = ["One", "Two", "Three", "Four"].map((title) => addCard(a.doc, title)) as [string, string, string, string];
+  moveCard(a.doc, one, "doing");
+  assert.equal(await a.sync(), true);
+  assert.equal(await b.sync(), true);
+
+  // Offline, the first writer still sees room in Doing, which someone else fills.
+  network.offline = true;
+  assert.equal(hasRoom(a.doc.state, "doing"), true);
+  moveCard(a.doc, two, "doing");
+  moveCard(a.doc, two, "done"); // Applies without the move before it.
+  moveCard(a.doc, three, "done"); // Goes after the place the first move gave the second card.
+  a.doc.state.body.insert(0, "Typed offline");
+  moveCard(b.doc, four, "doing");
+  assert.equal(hasRoom(b.doc.state, "doing"), false);
+  assert.equal(await b.sync(), true);
+
+  network.offline = false;
+  await until(() => a.status === "blocked", "the writer to be blocked");
+  assert.throws(() => { a.doc.state.body.insert(0, "x"); });
+  // A lost connection keeps the edits, so the writer can try again.
+  network.offline = true;
+  const { pendingBatches } = a.doc.checkpoint();
+  await assert.rejects(a.rejectPending());
+  assert.deepEqual(a.doc.checkpoint().pendingBatches, pendingBatches);
+
+  network.offline = false;
+  assert.equal(await a.rejectPending(), true);
+  assert.equal(a.doc.checkpoint().pendingBatches.length, 0);
+  assert.deepEqual(cardsIn(a.doc.state, "doing"), [one, four]);
+  assert.deepEqual([cardsIn(a.doc.state, "todo"), cardsIn(a.doc.state, "done")], [[three], [two]]);
+  a.doc.state.body.insert(0, "Again");
+  assert.equal(await a.sync(), true);
+  assert.equal(await b.sync(), true);
+  assert.equal(b.doc.state.body.toString(), "Again");
 });
