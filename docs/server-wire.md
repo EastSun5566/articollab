@@ -63,6 +63,43 @@ For explicit cancellation, trusted application code can call `server.reject(orig
 
 Resolver throws or invalid output leave server state and sequences unchanged. Side effects cannot be rolled back; keep decisions pure. If a Text transform reuses incoming IDs, preserve the code-point length. Different-length insertions need globally unique application-supplied ID ranges.
 
+### Check the result
+
+A resolver sees the operations and the document before them. A rule about the result, such as "at most two cards in Doing", is easier to write as a check: it sees the document the batch would leave, whichever operations led there.
+
+```ts
+import { createServer, defineDocument, list, map, type DocumentState } from "@articollab/core";
+
+const Board = defineDocument({ order: list<string>(), cards: map<{ title: string; column: string }>() });
+const doing = (state: DocumentState<typeof Board.definition>) =>
+  state.order.toArray().filter((id) => state.cards.get(id)?.column === "doing").length;
+
+const server = createServer(Board, {
+  checks: {
+    doingLimit: {
+      paths: ["order", "cards"],
+      test({ before, after, reject }) {
+        if (doing(after) > Math.max(2, doing(before))) reject();
+      },
+    },
+  },
+});
+```
+
+`reject()` refuses the whole batch, so nothing is half applied, and the writer sees `"rejected"`. A batch that moves one card out of Doing and another in is accepted, in either order.
+
+- **List every collection the rule reads in `paths`.** The check runs only for batches that touch one of them. Leave out a collection and its edits can break the rule; list one the rule does not read, such as a large Text, and every typed character runs it.
+- **Compare with `before`.** The document may already break the rule, for example after you lowered the limit. With `doing(after) > 2`, four cards in Doing would refuse even an edit that moves one of them out.
+- **Call `reject()`; do not return a boolean.** A check that returns anything throws.
+- **Keep merging in `resolve`.** Checks run on what it returns, and cannot change a batch, only refuse it.
+
+A writer's later batches do not go with a refused one:
+
+- A Map `update()` of a key the refused batch would have added is rejected too. A `set()` of that key is accepted, and can leave a card that is on no list. If that matters, check it: every key in `cards` must be in `order`.
+- An edit of a List or Text element the refused batch inserted cannot apply. The writer's client reports a `replayConflict`, and the sync client is `"blocked"` until the app calls [`rejectPending()`](sync.md#status-and-failures).
+
+`server.write()` skips checks, like the resolver. See the [exact contract](reference.md#checks).
+
 ### Read the document in a resolver
 
 `state` is the document before the batch, read like a client's `doc.state`, so a policy can resolve cursors and ranges or read a List in order without decoding the snapshot. It shares the server's state instead of copying it, so reading it costs the same whatever the document's size. Editing it throws.

@@ -371,8 +371,29 @@ export type ServerResolver<S extends SchemaShape> = (
   context: ServerResolveContext<S>
 ) => readonly DocumentOperation<S>[];
 
+export interface ServerCheckContext<S extends SchemaShape> {
+  /** The batch as its writer sent it, before `resolve`. */
+  readonly batch: ClientBatch<DocumentOperation<S>>;
+  /** The document before the batch. Its collections throw if edited. */
+  readonly before: DocumentState<S>;
+  /** The document as the batch would leave it, after `resolve`. Its collections throw if edited. */
+  readonly after: DocumentState<S>;
+  /** Refuses the whole batch and ends the check. */
+  readonly reject: () => never;
+}
+
+/** A rule on the state a batch leaves. */
+export interface ServerCheck<S extends SchemaShape> {
+  /** The collections the rule reads: it runs only for batches whose resolved operations touch one. */
+  readonly paths: readonly (keyof S & string)[];
+  /** Calls `reject()` to refuse the batch; returns nothing to let it through. Synchronous. */
+  test(context: ServerCheckContext<S>): undefined;
+}
+
 export interface CreateServerOptions<S extends SchemaShape> {
   readonly resolve?: ServerResolver<S>;
+  /** Rules on the state each client batch leaves, by name, run in order after `resolve`. */
+  readonly checks?: Readonly<Record<string, ServerCheck<S>>>;
   readonly checkpoint?: ServerCheckpoint<S>;
   /**
    * Changes recorded after `checkpoint`, or after a new server without one, in the order the
@@ -854,6 +875,8 @@ export let pauseClientEdits: <S extends SchemaShape>(document: ClientDocument<S>
 /** Each client's schema, for `restoreSnapshot`. Internal. */
 export const clientSchemas = new WeakMap<object, DocumentSchema<SchemaShape>>();
 
+const READ_ONLY = "The state a resolver or check reads is read-only";
+
 /** States for the next client constructed, set only by the server for its own clients. */
 let presetStates: { readonly states: ReadonlyMap<string, CollectionState>; readonly serverSeq: number; readonly readOnly: boolean } | undefined;
 
@@ -870,13 +893,20 @@ function serverClient<S extends SchemaShape>(
   }
 }
 
+/** The document in `states`, for the server's own rules to read. */
+function readOnlyState<S extends SchemaShape>(
+  schema: DocumentSchema<S>, states: ReadonlyMap<string, CollectionState>, serverSeq: number
+): DocumentState<S> {
+  return serverClient(schema, "resolver", states, serverSeq, true, () => { throw new TypeError(READ_ONLY); }).state;
+}
+
 /** A client-side optimistic document with server reconciliation. */
 export class ClientDocument<S extends SchemaShape> {
   readonly state: DocumentState<S>;
   /** The writer ID this client was created with: the `clientId` of its batches. */
   readonly clientId: string;
 
-  /** Whether this client only reads the server's state, as a resolver's `state` does. */
+  /** Whether this client only reads the server's state, for a resolver or a check. */
   private readonly readOnly: boolean;
   private readonly onBatch: CreateClientOptions<S>["onBatch"];
   private readonly listeners = new Set<ChangeListener<S>>();
@@ -1100,7 +1130,7 @@ export class ClientDocument<S extends SchemaShape> {
   }
 
   private assertCanMutate(): void {
-    if (this.readOnly) throw new TypeError("The resolver's state is read-only");
+    if (this.readOnly) throw new TypeError(READ_ONLY);
     if (this.editsPaused) throw new Error("Cannot edit while a sync restart is in progress");
     this.assertReplayable();
     if (!Number.isSafeInteger(this.nextSeq)) {
@@ -1687,6 +1717,53 @@ export let onClientClosed: <S extends SchemaShape>(
   server: ServerDocument<S>, listener: (clientId: string) => void
 ) => () => void;
 
+/** The checks as entries, validated when the server is created rather than at the first batch. */
+function checkEntries<S extends SchemaShape>(
+  definition: Readonly<S>, checks: CreateServerOptions<S>["checks"]
+): readonly (readonly [string, ServerCheck<S>])[] {
+  if (checks === undefined) return [];
+  if (typeof checks !== "object" || checks === null || Array.isArray(checks)) {
+    throw new TypeError("checks must be an object of named checks");
+  }
+  const entries = Object.entries<ServerCheck<S>>(checks);
+  for (const [name, check] of entries) {
+    if (typeof check !== "object" || check === null || typeof check.test !== "function" ||
+      !Array.isArray(check.paths) || check.paths.length === 0) {
+      throw new TypeError(`Check ${name} needs a test function and at least one path`);
+    }
+    for (const path of check.paths) {
+      if (typeof path !== "string" || !Object.hasOwn(definition, path)) throw new Error(`Unknown document path: ${String(path)}`);
+    }
+  }
+  return entries;
+}
+
+/** Runs one check; returns whether it refused the batch. */
+function refusedBy<S extends SchemaShape>(
+  name: string, check: ServerCheck<S>, context: Omit<ServerCheckContext<S>, "reject">
+): boolean {
+  let refused = false, running = true;
+  const reject = (): never => {
+    if (!running) throw new Error(`Check ${name} called reject() after the check returned`);
+    refused = true;
+    throw new Error(`Check ${name} refused the batch`);
+  };
+  let result: unknown;
+  try {
+    result = check.test(Object.freeze({ ...context, reject }));
+  } catch (error) {
+    if (!refused) throw error;
+  } finally {
+    running = false;
+  }
+  // A boolean or a promise would let every batch through: fail instead.
+  if (result !== undefined) {
+    void Promise.resolve(result).catch(() => {});
+    throw new TypeError(`Check ${name} must be synchronous and return nothing; call reject() to refuse the batch`);
+  }
+  return refused;
+}
+
 /** A synchronous authoritative document that resolves and orders client batches. */
 export class ServerDocument<S extends SchemaShape> {
   private authoritativeStates: Map<string, CollectionState>;
@@ -1709,6 +1786,7 @@ export class ServerDocument<S extends SchemaShape> {
   /** The first commit whose Map values before it are known: later than history restored without them. */
   private readonly mapBeforeFrom: number;
   private readonly resolve: ServerResolver<S> | undefined;
+  private readonly checks: readonly (readonly [name: string, check: ServerCheck<S>])[];
   private readonly schema: DocumentSchema<S>;
   private readonly definition: Readonly<S>;
   private readonly version: number | undefined;
@@ -1760,6 +1838,7 @@ export class ServerDocument<S extends SchemaShape> {
     this.mapBeforeFrom = restored?.mapBeforeFrom ?? 1;
     this.nextServerSeq = restored?.nextServerSeq ?? 1;
     this.resolve = options.resolve;
+    this.checks = checkEntries(this.definition, options.checks);
     if (options.log !== undefined) this.applyLog(schema, options.log);
   }
 
@@ -2061,6 +2140,21 @@ export class ServerDocument<S extends SchemaShape> {
     return receipt;
   }
 
+  /** Whether a check refuses `batch`, whose resolved `operations` lead to `next`. */
+  private refused(
+    batch: ClientBatch<DocumentOperation<S>>, operations: readonly Operation[], next: ReadonlyMap<string, CollectionState>
+  ): boolean {
+    const touched = new Set<string>(operations.map((operation) => operation.path));
+    const checks = this.checks.filter(([, check]) => check.paths.some((path) => touched.has(path)));
+    if (checks.length === 0) return false;
+    const context = {
+      batch,
+      before: readOnlyState(this.schema, this.authoritativeStates, this.nextServerSeq - 1),
+      after: readOnlyState(this.schema, next, this.nextServerSeq),
+    };
+    return checks.some(([name, check]) => refusedBy(name, check, context));
+  }
+
   private processNewBatch(
     batch: ClientBatch<DocumentOperation<S>>,
     reject: boolean,
@@ -2131,9 +2225,7 @@ export class ServerDocument<S extends SchemaShape> {
                     return snapshot ??= saveSnapshot<S>(states, watermark);
                   },
                   get state(): DocumentState<S> {
-                    return state ??= serverClient(schema, "resolver", states, watermark, true, () => {
-                      throw new TypeError("The resolver's state is read-only");
-                    }).state;
+                    return state ??= readOnlyState(schema, states, watermark);
                   },
                   get concurrent(): ConcurrentChanges<S> | null {
                     if (concurrent === undefined) concurrent = findConcurrent();
@@ -2152,7 +2244,8 @@ export class ServerDocument<S extends SchemaShape> {
       // A Map update applies to the value the server has. If it no longer applies, or leaves a value
       // its schema rejects, the batch is rejected: a thrown error would stop the writer instead.
       if (!applyOperations(nextAuthoritativeStates, operations) ||
-        !updatedValuesValid(this.definition, nextAuthoritativeStates, operations)) {
+        !updatedValuesValid(this.definition, nextAuthoritativeStates, operations) ||
+        (!trusted && this.refused(ownedBatch, operations, nextAuthoritativeStates))) {
         operations = Object.freeze([]);
         copies = [];
         nextAuthoritativeStates = new Map(this.authoritativeStates);

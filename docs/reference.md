@@ -52,7 +52,7 @@ Import from `"@articollab/core"`; internal modules and example helpers are not p
 | `rangeAt(index, count)`, `rangeIndex(range)` on Text | A `CursorRange` that follows `count` elements from `index`, such as the text of a comment thread, and where it is now; see [Ranges](#ranges). |
 | `doc.receive(commit)` | Applies the next authoritative commit, acknowledges own pending work and replays the rest. |
 | `doc.replayConflict`, `doc.checkpoint()` | Read the first replay failure or save authoritative state and pending work. |
-| `createServer(schema, options?)` | Optional synchronous `resolve`, restore `checkpoint` and the `log` recorded after it, `maxHistory` (default 1000), `maxClients` (optional open-session bound), and `allowCustomClientNamespaces` (default false). |
+| `createServer(schema, options?)` | Optional synchronous `resolve` and [`checks`](#checks), restore `checkpoint` and the `log` recorded after it, `maxHistory` (default 1000), `maxClients` (optional open-session bound), and `allowCustomClientNamespaces` (default false). |
 | `server.openClient()`, `server.closeClient(clientId)` | Issue a writer ID or permanently retire it; neither creates a commit. |
 | `server.listClients()` | Open sessions with the last batch the server processed from each, for finding idle writers. |
 | `server.receive(batch)`, `server.reject(batch)` | Process a batch or replay its original result; return `{ commit, replayed }`. |
@@ -76,7 +76,7 @@ The entrypoint also exports these types, grouped by role rather than implementat
 | `SchemaShape`, `CollectionSchema`, `ValueSchema`, `ListSchema`, `TextSchema`, `MapSchema`, `CounterSchema`, `CounterMapSchema`, `ValueType`, `ListType`, `MapType` | Schema descriptors and inferred element types. |
 | `MarkConfig`, `MarkExpand`, `MarkShape`, `MarkValue`, `BlockConfig`, `BlockShape`, `EmbedConfig`, `EmbedShape` | Text mark, paragraph attribute and embed configuration, and the value type of each. |
 | `Value`, `List`, `Text`, `MapCollection`, `Counter`, `CounterMap`, `DocumentState` | Typed collection views. |
-| `CreateClientOptions`, `CreateServerOptions`, `ServerResolveContext`, `ServerResolver` | Construction and batch policy contracts. |
+| `CreateClientOptions`, `CreateServerOptions`, `ServerResolveContext`, `ServerResolver`, `ServerCheck`, `ServerCheckContext` | Construction and batch policy contracts. |
 | `ServerClientSession` | One open writer session from `server.listClients()`. |
 | `ValueSetOperation`, `ListInsertOperation`, `ListDeleteOperation`, `ListSetOperation`, `ListMoveOperation`, `ListOperation`, `TextInsertOperation`, `TextDeleteOperation`, `TextMarkOperation`, `TextBlockOperation`, `TextEmbedOperation`, `TextSetOperation`, `TextOperation`, `TextIdRange`, `MapSetOperation`, `MapDeleteOperation`, `MapOperation`, `CounterAddOperation`, `CounterMapAddOperation`, `CounterMapDeleteOperation`, `CounterMapOperation`, `Operation`, `DocumentOperation` | Collection wire operations; `DocumentOperation<S>` restricts path and payload to a schema. |
 | `ClientBatchRef`, `ClientBatch`, `ServerCommit`, `ServerReceipt`, `ServerReplayEntry` | Batch identity, authoritative result, local routing metadata and retry entries. |
@@ -592,6 +592,17 @@ An operation that is well formed but cannot apply to the current state is a coll
 - After the resolver, the server rejects the batch if a `map/update` in its result does not apply or leaves a value its payload schema refuses; see [Map](#map).
 - It must be a pure synchronous decision. Returning a promise or a non-array, throwing, or producing invalid authoritative operations leaves state, sequences, retry entries and history unchanged.
 - To transform a Text insertion while reusing its start ID, keep its code-point length. Insertions of another length, or created by the server, need application-supplied globally unique ID ranges that cannot collide with client pending work; the package has no server ID generator.
+
+#### Checks
+
+- `checks` is an object of named checks, `{ paths, test }`. `createServer()` throws `TypeError` for a check without a `test` function or at least one path, and `Error` for an unknown path.
+- They run in `server.receive()` for a new batch, after the resolver and after its operations applied. A check runs only when one of those operations is at one of its `paths`. Checks run in the object's order, until one refuses.
+- `test({ batch, before, after, reject })` gets the batch as its writer sent it, and the document before the batch and as the batch would leave it, both read-only like a resolver's `state`. Building them costs O(number of paths), and they share the server's state, so what a check reads is what it costs.
+- `reject()` refuses the whole batch and ends the check by throwing. The server commits no operations, as if the resolver had returned `[]`. A check that catches what `reject()` throws still refuses. Calling it after `test` returned throws and refuses nothing.
+- `test` must return nothing. A boolean does not compile, and any returned value, a promise included, throws `TypeError` from `receive()`, because it would otherwise let every batch through.
+- A `test` that throws anything else makes `receive()` throw it and, like a throwing resolver, leaves state, sequences, retry entries and history unchanged.
+- Checks do not run for `server.write()`, `reject()`, a retry, or the operations of a restored checkpoint or log. They do run for a handler's or host's `restore()`, which makes an ordinary batch: a refused restore changes nothing, and its `commit` has no operations.
+- `openServer()` takes `checks` too.
 
 #### Concurrent changes
 

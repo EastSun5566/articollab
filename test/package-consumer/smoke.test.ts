@@ -1152,6 +1152,8 @@ assert.deepEqual(doc.checkpoint().snapshot, server.snapshot());
 describe("installed package consumer", { timeout: 180_000 }, () => {
   const packed = new Map<string, { filename: string; files: string[] }>();
   const versions: Record<string, string> = {};
+  /** Every ProseMirror package the lockfile has, including those only Tiptap depends on. */
+  const proseMirror: Record<string, string> = {};
   let directory: string;
   let consumer: string;
   let packageManager: string;
@@ -1165,8 +1167,10 @@ describe("installed package consumer", { timeout: 180_000 }, () => {
     await mkdir(cwd);
     await writeFile(join(cwd, "package.json"), JSON.stringify({ name, private: true, type: "module", packageManager, dependencies }));
     // Select the packed artifacts for transitive workspace dependencies without using the checkout or npm.
-    const overrides = [...packed].map(([pkg, { filename }]) =>
-      `  ${JSON.stringify(pkg)}: ${JSON.stringify(`file:${filename}`)}`).join("\n");
+    // ProseMirror's own packages need each other's recent versions: one new release beside our locked
+    // prosemirror-model would install a second copy of it.
+    const overrides = [...[...packed].map(([pkg, { filename }]) => [pkg, `file:${filename}`]), ...Object.entries(proseMirror)]
+      .map(([pkg, spec]) => `  ${JSON.stringify(pkg)}: ${JSON.stringify(spec)}`).join("\n");
     const releaseAgeException = name === "legacy" ? 'minimumReleaseAgeExclude:\n  - "articollab@0.11.0"\n' : "";
     await writeFile(join(cwd, "pnpm-workspace.yaml"),
       `strictPeerDependencies: true\noverrides:\n${overrides}\n${releaseAgeException}`);
@@ -1204,6 +1208,9 @@ describe("installed package consumer", { timeout: 180_000 }, () => {
       assert.ok(typeof version === "string" && typeof pkg === "string");
       versions[pkg] = version;
     }
+    const lockfile = await readFile(join(root, "pnpm-lock.yaml"), "utf8");
+    for (const [, name, version] of lockfile.matchAll(/^  (prosemirror-[a-z-]+)@([\d.]+):$/gm)) proseMirror[name!] = version!;
+    assert.equal(proseMirror["prosemirror-model"], versions["prosemirror-model"]);
     const all = Object.fromEntries([...packed].map(([name, { filename }]) => [name, `file:${filename}`]));
     consumer = await install("all-packages", { ...versions, ...all });
   });
