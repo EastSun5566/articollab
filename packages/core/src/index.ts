@@ -128,6 +128,8 @@ export {
   type ServerChangeEvent,
   type RebaseChangeEvent,
   type ServerClientSession,
+  type ServerCheck,
+  type ServerCheckContext,
   type ServerCheckpoint,
   type ServerCommit,
   type ServerReceipt,
