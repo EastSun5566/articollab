@@ -117,6 +117,7 @@ export {
   type ClientBatchRef,
   type ClientCheckpoint,
   type CreateClientOptions,
+  type CommitReason,
   type CreateServerOptions,
   type DocumentOperation,
   type DocumentSnapshot,

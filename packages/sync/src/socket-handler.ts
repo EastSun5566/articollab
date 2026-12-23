@@ -1,7 +1,7 @@
 import type { ServerCommit, JsonValue } from "@articollab/core";
 import { isJsonObject } from "@articollab/core/adapter";
 import type { SyncAction } from "./http-handler.ts";
-import { protocolRefusal } from "./protocol.ts";
+import { requestProtocol } from "./protocol.ts";
 
 export const DEFAULT_MAX_SOCKETS = 1000;
 
@@ -32,6 +32,8 @@ export type PushEvent =
 export interface Subscriber {
   /** The last server sequence pushed. */
   sent: number;
+  /** The sync protocol version it speaks. */
+  readonly protocol: number;
   readonly closed: boolean;
   /** Returns false when it cannot take more; the caller then closes it. */
   push(event: PushEvent): boolean;
@@ -67,7 +69,7 @@ export interface SyncCore {
   /** Opens a writer session for `request`, then records it with `registered`. */
   register(allow: Allow, request: Request): Promise<Reply>;
   write(kind: "submit" | "reject", input: unknown, allow: Allow): Promise<Reply>;
-  catchUp(watermark: number, allow: Allow): Promise<Reply>;
+  catchUp(watermark: number, protocol: number, allow: Allow): Promise<Reply>;
   /** The current snapshot and how far the server got with `clientId`'s batches, after a history gap. */
   resume(clientId: string, allow: Allow): Promise<Reply>;
   publish(clientId: string, state: unknown, allow: Allow, owner?: PresenceOwner): Promise<Reply>;
@@ -90,7 +92,9 @@ const isNonNegativeInteger = (value: unknown): value is number =>
 export function acceptSocket(core: SyncCore, socket: SyncSocket, request: Request): SyncConnection {
   const allowed = core.allow(request);
   /** Every request gets this answer when the socket speaks a protocol the handler does not serve. */
-  const refused = protocolRefusal(request);
+  const spoken = requestProtocol(request);
+  const refused = "refused" in spoken ? spoken.refused : undefined;
+  const protocol = "refused" in spoken ? 0 : spoken.protocol; // Unused when refused.
   /** Identifies this socket as the sender of presence states. */
   let open = true;
   const owner: PresenceOwner = { get active() { return open; } };
@@ -127,6 +131,7 @@ export function acceptSocket(core: SyncCore, socket: SyncSocket, request: Reques
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     const created: Subscriber = {
       sent: watermark,
+      protocol,
       get closed() { return !active; },
       push(event) {
         if (!active) return false;
@@ -156,7 +161,7 @@ export function acceptSocket(core: SyncCore, socket: SyncSocket, request: Reques
         if (input.type === "reject" && !core.rejections) return failure(404, "Unknown message type");
         return size === 3 && "batch" in input ? core.write(input.type, input.batch, allowed) : failure(400, "Expected { id, type, batch }");
       case "commits":
-        return size === 3 && isNonNegativeInteger(input.since) ? core.catchUp(input.since, allowed) : failure(400, "Expected { id, type, since }");
+        return size === 3 && isNonNegativeInteger(input.since) ? core.catchUp(input.since, protocol, allowed) : failure(400, "Expected { id, type, since }");
       case "resume":
         return size === 3 && typeof input.clientId === "string" ? core.resume(input.clientId, allowed) : failure(400, "Expected { id, type, clientId }");
       case "subscribe": {

@@ -23,7 +23,7 @@ import {
 } from "@articollab/core/adapter";
 import { SCHEMA_VERSION, SCHEMA_VERSION_MESSAGE, WATERMARK_AHEAD, WATERMARK_AHEAD_MESSAGE } from "./errors.ts";
 import { bodyTooLarge, DEFAULT_MAX_BODY_SIZE, readBody } from "./http-body.ts";
-import { protocolRefusal } from "./protocol.ts";
+import { commitsFor, requestProtocol } from "./protocol.ts";
 import { restoreServer } from "./restore.ts";
 import {
   acceptSocket,
@@ -297,7 +297,7 @@ export function createSyncHandler<S extends SchemaShape>(
     if (commits === null) { subscriber.push({ type: "gap" }); subscriber.close(); return; }
     const last = commits.at(-1);
     if (last === undefined) return;
-    if (subscriber.push({ type: "commits", commits, last: last.serverSeq })) subscriber.sent = last.serverSeq;
+    if (subscriber.push({ type: "commits", commits: commitsFor(subscriber.protocol, commits), last: last.serverSeq })) subscriber.sent = last.serverSeq;
     // Finish after the queued frames so the client can catch up from what it received.
     else subscriber.close();
   }
@@ -398,12 +398,15 @@ export function createSyncHandler<S extends SchemaShape>(
         if (writes.length === 1) void serialize(applyWrites);
       });
     },
-    async catchUp(watermark, allowed) {
+    async catchUp(watermark, protocol, allowed) {
       if (!(await allowed("catchUp"))) return failure(403, "Forbidden");
       return admit(() => {
         if (failed) return failure(503, STORAGE_FAILED);
         // Read inside the queue: a write that is still saving cannot have its commit served.
-        return checkWatermark(watermark) ?? { status: 200, body: server.commitsSince(watermark) };
+        const refused = checkWatermark(watermark);
+        if (refused !== undefined) return refused;
+        const commits = server.commitsSince(watermark);
+        return { status: 200, body: commits === null ? null : commitsFor(protocol, commits) };
       });
     },
     async resume(clientId, allowed) {
@@ -469,7 +472,7 @@ export function createSyncHandler<S extends SchemaShape>(
   };
 
   /** Opens an event stream as a subscriber; the response, or the reason it was refused. */
-  async function openStream(request: Request, watermark: number, allowed: Allow): Promise<Response> {
+  async function openStream(request: Request, watermark: number, protocol: number, allowed: Allow): Promise<Response> {
     let response: Response | undefined;
     const refused = await core.subscribe(watermark, allowed, () => {
       let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -495,6 +498,7 @@ export function createSyncHandler<S extends SchemaShape>(
       };
       const stream: Subscriber = {
         sent: watermark,
+        protocol,
         get closed() { return !open; },
         push: (event) => send(eventFrame(event)),
         close() {
@@ -522,8 +526,9 @@ export function createSyncHandler<S extends SchemaShape>(
 
   async function handle(request: Request): Promise<Response> {
     // First: a client of another protocol may not even know the routes or their answers.
-    const refused = protocolRefusal(request);
-    if (refused !== undefined) return toResponse(refused);
+    const spoken = requestProtocol(request);
+    if ("refused" in spoken) return toResponse(spoken.refused);
+    const { protocol } = spoken;
     if (failed) return error(503, STORAGE_FAILED);
     if (closing !== undefined) return error(503, CLOSED);
     const url = new URL(request.url);
@@ -544,7 +549,7 @@ export function createSyncHandler<S extends SchemaShape>(
       const resumed = request.headers.get("last-event-id");
       if (route === "events" && resumed !== null && WATERMARK.test(resumed)) watermark = Math.max(watermark, Number(resumed));
       if (!Number.isSafeInteger(watermark)) return error(400, "Invalid catch-up watermark");
-      return route === "commits" ? toResponse(await core.catchUp(watermark, allowed)) : openStream(request, watermark, allowed);
+      return route === "commits" ? toResponse(await core.catchUp(watermark, protocol, allowed)) : openStream(request, watermark, protocol, allowed);
     }
 
     if (request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") {

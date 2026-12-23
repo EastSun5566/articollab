@@ -17,18 +17,28 @@ Keep the original checkpoints until you no longer need to roll back. Once saved 
 
 The sync transports now name the sync protocol they speak, `SYNC_PROTOCOL`, in an `articollab-protocol` parameter of every request URL and of the socket URL. A query parameter needs no change to CORS settings, and browsers cannot set headers on a WebSocket. A handler refuses a protocol it does not serve with 409 and `code: "protocol_version"`, and the client stops in `failed` with its pending work kept. See [Status and failures](sync.md#status-and-failures).
 
-Upgrade in either order: a request without a version counts as protocol 1, the one both releases speak, so either release's clients work with either release's servers. Code that matches request URLs as whole strings must match the path instead, as the examples do, or the new parameter stops it from matching. That covers a server that routes requests or WebSocket upgrades by URL, and a `fetch` you pass to `createHttpTransport` that checks the URL:
+0.19 speaks protocol 2, which adds an optional [`reason`](server-wire.md#say-why) to commits. Upgrade in either order: a request without a version counts as protocol 1, which 0.18 speaks and 0.19 servers still serve, leaving reasons out, and 0.18 servers ignore the parameter. With your own transport instead, upgrade clients before your server gives reasons: `decodeServerCommit` in 0.18 refuses a commit that has one.
+
+Code that matches request URLs as whole strings must match the path instead, as the examples do, or the new parameter stops it from matching. That covers a server that routes requests or WebSocket upgrades by URL, and a `fetch` you pass to `createHttpTransport` that checks the URL:
 
 ```ts
 // 0.18: matched "https://example.com/sync/batches"
 url.endsWith("/batches");
-// 0.19 sends "https://example.com/sync/batches?articollab-protocol=1"
+// 0.19 sends "https://example.com/sync/batches?articollab-protocol=2"
 new URL(url).pathname.endsWith("/batches");
 ```
 
 ### Saved-data formats
 
-Snapshots, checkpoints and server log entries can now name their format in a `format` field. A release writes it only when the data needs a newer reader, and 0.19 never does, so data saved by 0.19 stays readable by 0.18. From 0.19 on, data in a newer format throws `WireDecodeError` with `code: "newer_format"`, so an app can ask the user to update instead of treating it as corrupt. See [saved-data formats](reference.md#saved-data-formats).
+Snapshots, checkpoints and server log entries can now name their format in a `format` field. A release writes it only when the data needs a newer reader. 0.19 does so, as format 2, for server checkpoints and log entries that hold a commit with a [reason](server-wire.md#say-why). If your server gives no reasons, data saved by 0.19 stays readable by 0.18. Once it does, 0.18 cannot restore the server's data: roll back from your backups. From 0.19 on, data in a newer format throws `WireDecodeError` with `code: "newer_format"`, so an app can ask the user to update instead of treating it as corrupt. See [saved-data formats](reference.md#saved-data-formats).
+
+### Resolver tests
+
+A resolver's context has a new [`explain`](server-wire.md#say-why) function. Resolvers need no change. A test that calls a resolver with a context it builds itself needs one more field to type-check:
+
+```ts
+policy({ batch, snapshot, state, concurrent: null, explain() {} });
+```
 
 ## Upgrading from 0.17 to 0.18
 

@@ -79,14 +79,14 @@ const server = createServer(Board, {
     doingLimit: {
       paths: ["order", "cards"],
       test({ before, after, reject }) {
-        if (doing(after) > Math.max(2, doing(before))) reject();
+        if (doing(after) > Math.max(2, doing(before))) reject({ limit: 2 });
       },
     },
   },
 });
 ```
 
-`reject()` refuses the whole batch, so nothing is half applied, and the writer sees `"rejected"`. A batch that moves one card out of Doing and another in is accepted, in either order.
+`reject()` refuses the whole batch, so nothing is half applied, and the writer sees `"rejected"` with [the reason](#say-why). A batch that moves one card out of Doing and another in is accepted, in either order.
 
 - **List every collection the rule reads in `paths`.** The check runs only for batches that touch one of them. Leave out a collection and its edits can break the rule; list one the rule does not read, such as a large Text, and every typed character runs it.
 - **Compare with `before`.** The document may already break the rule, for example after you lowered the limit. With `doing(after) > 2`, four cards in Doing would refuse even an edit that moves one of them out.
@@ -99,6 +99,38 @@ A writer's later batches do not go with a refused one:
 - An edit of a List or Text element the refused batch inserted cannot apply. The writer's client reports a `replayConflict`, and the sync client is `"blocked"` until the app calls [`rejectPending()`](sync.md#status-and-failures).
 
 `server.write()` skips checks, like the resolver. See the [exact contract](reference.md#checks).
+
+### Say why
+
+A refused check reaches the writer as a `reason`: the check's name as `code`, and what it passed to `reject()` as `detail`. With the board above, on a writer's client:
+
+```ts
+doc.on("transform", ({ batch, reason }) => {
+  if (reason?.code === "doingLimit") {
+    console.warn("Doing is full.", reason.detail); // Doing is full. { limit: 2 }
+    localStorage.setItem("refused", JSON.stringify(batch.operations));
+  }
+});
+```
+
+The refused edit is gone from the document, so keep `batch` if the user may want it back. The reason is part of the commit: a writer that was offline or reloaded before the answer arrived still gets both.
+
+A resolver that changes or refuses a batch can give a reason with `explain(code, detail?)`:
+
+```ts
+const server = createServer(Score, {
+  resolve({ batch, explain }) {
+    if (batch.operations.some((operation) => operation.value > 10)) explain("maximum", { points: 10 });
+    return batch.operations.map((operation) => ({ ...operation, value: Math.min(operation.value, 10) }));
+  },
+});
+```
+
+- Send a code and data, and let the page choose the words, for example in the user's language.
+- **Every writer can read a reason**, not only the one whose batch it explains. Leave out anything private.
+- Not every refusal has one: a Map `update()` that no longer applies, for example, is rejected without a reason.
+
+See the [exact contract](reference.md#reasons).
 
 ### Read the document in a resolver
 
