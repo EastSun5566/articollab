@@ -810,7 +810,10 @@ export function createUndoManager<S extends SchemaShape>(
     originalOf: (id: Readonly<ElementId>) => Readonly<ElementId>, mark: MarkWriter
   ): (() => void)[] {
     const byKey = new Map<string, { readonly start: Cursor; readonly end: Cursor }[]>();
+    const known = ({ anchor }: Cursor) => anchor === null || now.knows(anchor);
     for (const { start, end, key } of entry.marks) {
+      // On text whose insertion was refused or cancelled, the mark was cancelled too: nothing to take back.
+      if (!known(start) || !known(end)) continue;
       const ranges = byKey.get(key) ?? [];
       ranges.push({ start, end });
       byKey.set(key, ranges);
