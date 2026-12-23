@@ -31,7 +31,7 @@ On first startup, the server publishes the completed signing key at `data/.sessi
 
 **Move a card**
 
-1. Add three cards. Move two of them into Doing with the arrows.
+1. Add three cards. Move two of them into Doing with the arrows. The arrow into Doing is now off for the third.
 2. Choose Doing for the third card and click **Propose**. Approving it in the other browser puts the proposal in conflict: Doing already has two cards.
 3. Choose Done in the proposal and click **Revise**. Approve it in the other browser, and the card moves to the end of Done.
 
@@ -44,6 +44,7 @@ On first startup, the server publishes the completed signing key at `data/.sessi
 | [`src/board.ts`](src/board.ts) | Adding and moving cards, shared by the page and the server. A move changes only the card's column, with `cards.update()`, so a title edited at the same time is kept. |
 | [`server/policy.ts`](server/policy.ts) | The server's rules for every batch. Two [checks](https://eastsun5566.github.io/articollab/#/server-wire?id=check-the-result) look at the board a batch leaves: at most two cards are in Doing, and every card is on the board once. `reviewPolicy` looks at the operations. Writers may propose as themselves, revise a proposal in conflict, and withdraw their own; only approval marks a proposal applied or in conflict. Links must use `http:` or `https:`. Text typed in a paragraph that another writer drags elsewhere at the same time follows it ([Keep typing in a moved paragraph](https://eastsun5566.github.io/articollab/#/concurrency?id=keep-typing-in-a-moved-paragraph)). Text typed into text that another writer deleted at the same time goes with it ([Delete what was typed into deleted text](https://eastsun5566.github.io/articollab/#/concurrency?id=delete-what-was-typed-into-deleted-text)). |
 | [`src/refusals.ts`](src/refusals.ts) | What the page says when a check refuses the writer's edit, also when the answer arrives after a reload. |
+| [`src/Blocked.tsx`](src/Blocked.tsx) | The way out when later edits depend on a refused one: the writer discards the edits that are not saved. |
 | [`server/review.ts`](server/review.ts) | `POST /review/<document>/approve`. In the document's write queue (`host.use`), it checks the proposal against the document as it is now and, with `server.write()`, applies the change and marks the proposal applied in one commit. Otherwise it marks the proposal in conflict. |
 | [`server/server.ts`](server/server.ts) | One Node.js server: the sync host under `/sync/`, the approval route, and the app. |
 | [`src/App.tsx`](src/App.tsx), [`src/Proposals.tsx`](src/Proposals.tsx), [`src/Board.tsx`](src/Board.tsx) | The page: the Tiptap note, the proposals, and the board. |
@@ -64,7 +65,9 @@ Approval checks the document as the server has it at that moment. It is not a lo
 
 So a rule that must always hold, such as the limit on Doing, belongs in the server's checks, which see every batch, including late ones. Approval is for changes someone should look at first.
 
-When a batch would leave a third card in Doing, the server refuses the whole batch, whichever operations it used. The card returns to its original column and position, any other edits in that batch are undone too, and the board says why.
+When a batch would leave a third card in Doing, the server refuses the whole batch, whichever operations it used. The card returns to its original column and position, any other edits in that batch are undone too, and the board says why. The page turns the arrow into a full Doing off, so this happens only when someone else fills Doing at the same time, or while you are offline.
+
+A later edit can depend on a refused one. Say you move a card into Doing offline, then add another card, which goes after the first card's new place. If the move is refused, that place never existed, so the new card cannot be added and [editing is paused](https://eastsun5566.github.io/articollab/#/recovery?id=blocked-pending), also after a reload. The page then offers **Discard unsaved edits**, which cancels every edit the server has not accepted, including unrelated ones such as text typed later. So it asks first.
 
 ## Updating from an earlier version
 

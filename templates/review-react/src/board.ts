@@ -1,6 +1,6 @@
 // Board helpers shared by the page, the server and the tests: no DOM and no network.
 import type { ClientDocument, DocumentState } from "@articollab/core";
-import type { Column, Shape } from "./schema.ts";
+import { DOING_LIMIT, type Column, type Shape } from "./schema.ts";
 
 type Doc = ClientDocument<Shape>;
 /** A document's state: a writer's `doc.state`, or the state `server.write()` edits. */
@@ -9,6 +9,11 @@ type State = DocumentState<Shape>;
 /** The card IDs a column shows, in board order. */
 export function cardsIn(state: State, column: Column): string[] {
   return state.order.toArray().filter((id) => state.cards.get(id)?.column === column);
+}
+
+/** Whether one more card can move to a column, as this state has it. */
+export function hasRoom(state: State, column: Column): boolean {
+  return column !== "doing" || cardsIn(state, "doing").length < DOING_LIMIT;
 }
 
 /** Adds a card at the end of To do. */

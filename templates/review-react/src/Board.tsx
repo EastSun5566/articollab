@@ -1,14 +1,15 @@
-import { useState, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import type { ClientDocument } from "@articollab/core";
 import { useCollection } from "@articollab/react";
-import { addCard, moveCard } from "./board.ts";
+import { addCard, hasRoom, moveCard } from "./board.ts";
 import { proposeMove } from "./proposals.ts";
 import type { Refusals } from "./refusals.ts";
 import { COLUMN_NAMES, COLUMNS, isTitle, type Column, type Shape } from "./schema.ts";
 
 /**
  * Three columns of cards. The arrows move a card at once; "Propose" asks someone else to approve the
- * move first. The server refuses any move that would put a third card in Doing, and the board says why.
+ * move first. An arrow into a full Doing is off, but another writer can fill Doing at the same time.
+ * The server then refuses the move, and the board says why.
  */
 export function Board({ doc, refusals }: { doc: ClientDocument<Shape>; refusals: Refusals }) {
   const order = useCollection(doc, "order");
@@ -57,13 +58,24 @@ function Card({ doc, id, title, column, left, right }: {
     <div className="card" aria-label={title}>
       <span>{title}</span>
       <span className="row">
-        {left !== undefined && <button type="button" onClick={() => { moveCard(doc, id, left); }} aria-label={`Move ${title} to ${COLUMN_NAMES[left]}`}>←</button>}
-        {right !== undefined && <button type="button" onClick={() => { moveCard(doc, id, right); }} aria-label={`Move ${title} to ${COLUMN_NAMES[right]}`}>→</button>}
+        {left !== undefined && <Arrow doc={doc} id={id} title={title} to={left}>←</Arrow>}
+        {right !== undefined && <Arrow doc={doc} id={id} title={title} to={right}>→</Arrow>}
         <select value={to} onChange={(event) => { setTarget(event.target.value as Column); }} aria-label={`Destination for ${title}`}>
           {others.map((other) => <option key={other} value={other}>{COLUMN_NAMES[other]}</option>)}
         </select>
         <button type="button" onClick={() => { proposeMove(doc, id, to); }}>Propose</button>
       </span>
     </div>
+  );
+}
+
+/** Moves the card at once, unless this writer already sees that its new column is full. */
+function Arrow({ doc, id, title, to, children }: { doc: ClientDocument<Shape>; id: string; title: string; to: Column; children: ReactNode }) {
+  const full = !hasRoom(doc.state, to);
+  return (
+    <button type="button" disabled={full} title={full ? `${COLUMN_NAMES[to]} is full` : undefined}
+      // Checked again on the click: two can come before the page draws the first.
+      onClick={() => { if (hasRoom(doc.state, to)) moveCard(doc, id, to); }}
+      aria-label={`Move ${title} to ${COLUMN_NAMES[to]}`}>{children}</button>
   );
 }
