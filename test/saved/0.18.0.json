@@ -1,0 +1,2926 @@
+{
+  "version": "0.18.0",
+  "snapshot": {
+    "serverSeq": 12,
+    "data": {
+      "title": "Launch plan",
+      "settings": {
+        "theme": "dark",
+        "sizes": [
+          12,
+          14
+        ]
+      },
+      "cards": {
+        "idList": [
+          {
+            "bunchId": "[\"client-1\",\"cards\",1]",
+            "startCounter": 0,
+            "count": 1,
+            "isDeleted": true
+          },
+          {
+            "bunchId": "[\"client-1\",\"cards\",1]",
+            "startCounter": 1,
+            "count": 2,
+            "isDeleted": false
+          },
+          {
+            "bunchId": "[\"client-2\",\"cards\",1]",
+            "startCounter": 0,
+            "count": 1,
+            "isDeleted": false
+          }
+        ],
+        "values": [
+          {
+            "id": "c2",
+            "label": "Build"
+          },
+          {
+            "id": "c3",
+            "label": "Ship it"
+          },
+          {
+            "id": "c1",
+            "label": "Design"
+          }
+        ],
+        "moves": [
+          {
+            "id": {
+              "bunchId": "[\"client-1\",\"cards\",1]",
+              "counter": 0
+            },
+            "position": {
+              "bunchId": "[\"client-2\",\"cards\",1]",
+              "counter": 0
+            }
+          }
+        ]
+      },
+      "tags": {
+        "urgent": {
+          "label": "Urgent",
+          "color": "red"
+        }
+      },
+      "votes": 13,
+      "scores": {
+        "ann": 6,
+        "bob": -1,
+        "cat": 5
+      },
+      "body": {
+        "idList": [
+          {
+            "bunchId": "[\"client-2\",\"body\",2]",
+            "startCounter": 0,
+            "count": 7,
+            "isDeleted": false
+          },
+          {
+            "bunchId": "[\"client-2\",\"body\",1]",
+            "startCounter": 0,
+            "count": 15,
+            "isDeleted": false
+          },
+          {
+            "bunchId": "[\"client-1\",\"body\",1]",
+            "startCounter": 0,
+            "count": 9,
+            "isDeleted": false
+          },
+          {
+            "bunchId": "[\"client-1\",\"body\",2]",
+            "startCounter": 0,
+            "count": 1,
+            "isDeleted": false
+          },
+          {
+            "bunchId": "[\"client-1\",\"body\",1]",
+            "startCounter": 9,
+            "count": 16,
+            "isDeleted": false
+          },
+          {
+            "bunchId": "[\"client-1\",\"body\",1]",
+            "startCounter": 25,
+            "count": 15,
+            "isDeleted": true
+          },
+          {
+            "bunchId": "[\"client-1\",\"body\",1]",
+            "startCounter": 40,
+            "count": 1,
+            "isDeleted": false
+          }
+        ],
+        "value": "Draft: Risks\nNone yet\nOverview\n￼We ship in May 😀\n",
+        "embeds": [
+          {
+            "id": {
+              "bunchId": "[\"client-1\",\"body\",2]",
+              "counter": 0
+            },
+            "key": "image",
+            "value": {
+              "src": "cover.png",
+              "alt": "Cover"
+            }
+          }
+        ],
+        "marks": [
+          {
+            "start": {
+              "anchor": {
+                "bunchId": "[\"client-1\",\"body\",1]",
+                "counter": 9
+              },
+              "bind": "right"
+            },
+            "end": {
+              "anchor": {
+                "bunchId": "[\"client-1\",\"body\",1]",
+                "counter": 16
+              },
+              "bind": "right"
+            },
+            "key": "bold",
+            "value": true
+          },
+          {
+            "start": {
+              "anchor": {
+                "bunchId": "[\"client-1\",\"body\",1]",
+                "counter": 13
+              },
+              "bind": "right"
+            },
+            "end": {
+              "anchor": {
+                "bunchId": "[\"client-1\",\"body\",1]",
+                "counter": 16
+              },
+              "bind": "left"
+            },
+            "key": "link",
+            "value": "https://example.com"
+          }
+        ],
+        "blocks": [
+          {
+            "id": null,
+            "attributes": {
+              "heading": 2
+            }
+          },
+          {
+            "id": {
+              "bunchId": "[\"client-2\",\"body\",1]",
+              "counter": 14
+            },
+            "attributes": {
+              "heading": 1
+            }
+          }
+        ]
+      }
+    }
+  },
+  "clientCheckpoint": {
+    "clientId": "client-1",
+    "snapshot": {
+      "serverSeq": 12,
+      "data": {
+        "title": "Launch plan",
+        "settings": {
+          "theme": "dark",
+          "sizes": [
+            12,
+            14
+          ]
+        },
+        "cards": {
+          "idList": [
+            {
+              "bunchId": "[\"client-1\",\"cards\",1]",
+              "startCounter": 0,
+              "count": 1,
+              "isDeleted": true
+            },
+            {
+              "bunchId": "[\"client-1\",\"cards\",1]",
+              "startCounter": 1,
+              "count": 2,
+              "isDeleted": false
+            },
+            {
+              "bunchId": "[\"client-2\",\"cards\",1]",
+              "startCounter": 0,
+              "count": 1,
+              "isDeleted": false
+            }
+          ],
+          "values": [
+            {
+              "id": "c2",
+              "label": "Build"
+            },
+            {
+              "id": "c3",
+              "label": "Ship it"
+            },
+            {
+              "id": "c1",
+              "label": "Design"
+            }
+          ],
+          "moves": [
+            {
+              "id": {
+                "bunchId": "[\"client-1\",\"cards\",1]",
+                "counter": 0
+              },
+              "position": {
+                "bunchId": "[\"client-2\",\"cards\",1]",
+                "counter": 0
+              }
+            }
+          ]
+        },
+        "tags": {
+          "urgent": {
+            "label": "Urgent",
+            "color": "red"
+          }
+        },
+        "votes": 13,
+        "scores": {
+          "ann": 6,
+          "bob": -1,
+          "cat": 5
+        },
+        "body": {
+          "idList": [
+            {
+              "bunchId": "[\"client-2\",\"body\",2]",
+              "startCounter": 0,
+              "count": 7,
+              "isDeleted": false
+            },
+            {
+              "bunchId": "[\"client-2\",\"body\",1]",
+              "startCounter": 0,
+              "count": 15,
+              "isDeleted": false
+            },
+            {
+              "bunchId": "[\"client-1\",\"body\",1]",
+              "startCounter": 0,
+              "count": 9,
+              "isDeleted": false
+            },
+            {
+              "bunchId": "[\"client-1\",\"body\",2]",
+              "startCounter": 0,
+              "count": 1,
+              "isDeleted": false
+            },
+            {
+              "bunchId": "[\"client-1\",\"body\",1]",
+              "startCounter": 9,
+              "count": 16,
+              "isDeleted": false
+            },
+            {
+              "bunchId": "[\"client-1\",\"body\",1]",
+              "startCounter": 25,
+              "count": 15,
+              "isDeleted": true
+            },
+            {
+              "bunchId": "[\"client-1\",\"body\",1]",
+              "startCounter": 40,
+              "count": 1,
+              "isDeleted": false
+            }
+          ],
+          "value": "Draft: Risks\nNone yet\nOverview\n￼We ship in May 😀\n",
+          "embeds": [
+            {
+              "id": {
+                "bunchId": "[\"client-1\",\"body\",2]",
+                "counter": 0
+              },
+              "key": "image",
+              "value": {
+                "src": "cover.png",
+                "alt": "Cover"
+              }
+            }
+          ],
+          "marks": [
+            {
+              "start": {
+                "anchor": {
+                  "bunchId": "[\"client-1\",\"body\",1]",
+                  "counter": 9
+                },
+                "bind": "right"
+              },
+              "end": {
+                "anchor": {
+                  "bunchId": "[\"client-1\",\"body\",1]",
+                  "counter": 16
+                },
+                "bind": "right"
+              },
+              "key": "bold",
+              "value": true
+            },
+            {
+              "start": {
+                "anchor": {
+                  "bunchId": "[\"client-1\",\"body\",1]",
+                  "counter": 13
+                },
+                "bind": "right"
+              },
+              "end": {
+                "anchor": {
+                  "bunchId": "[\"client-1\",\"body\",1]",
+                  "counter": 16
+                },
+                "bind": "left"
+              },
+              "key": "link",
+              "value": "https://example.com"
+            }
+          ],
+          "blocks": [
+            {
+              "id": null,
+              "attributes": {
+                "heading": 2
+              }
+            },
+            {
+              "id": {
+                "bunchId": "[\"client-2\",\"body\",1]",
+                "counter": 14
+              },
+              "attributes": {
+                "heading": 1
+              }
+            }
+          ]
+        }
+      }
+    },
+    "lastLocalSeq": 8,
+    "pendingBatches": [
+      {
+        "clientId": "client-1",
+        "seq": 6,
+        "baseSeq": 10,
+        "operations": [
+          {
+            "type": "value/set",
+            "path": "title",
+            "value": "Launch plan v2"
+          },
+          {
+            "type": "list/insert",
+            "path": "cards",
+            "before": null,
+            "id": {
+              "bunchId": "[\"client-1\",\"cards\",2]",
+              "counter": 0
+            },
+            "value": {
+              "id": "c4",
+              "label": "Test"
+            }
+          },
+          {
+            "type": "list/move",
+            "path": "cards",
+            "id": {
+              "bunchId": "[\"client-1\",\"cards\",1]",
+              "counter": 0
+            },
+            "before": {
+              "bunchId": "[\"client-1\",\"cards\",2]",
+              "counter": 0
+            },
+            "position": {
+              "bunchId": "[\"client-1\",\"cards\",2]",
+              "counter": 1
+            }
+          }
+        ],
+        "version": 1
+      },
+      {
+        "clientId": "client-1",
+        "seq": 7,
+        "baseSeq": 10,
+        "operations": [
+          {
+            "type": "list/delete",
+            "path": "cards",
+            "id": {
+              "bunchId": "[\"client-1\",\"cards\",1]",
+              "counter": 1
+            }
+          },
+          {
+            "type": "map/set",
+            "path": "tags",
+            "key": "new",
+            "value": {
+              "label": "New"
+            }
+          },
+          {
+            "type": "map/update",
+            "path": "tags",
+            "key": "urgent",
+            "fields": {
+              "label": "Very urgent"
+            }
+          },
+          {
+            "type": "counter/add",
+            "path": "votes",
+            "delta": -1
+          },
+          {
+            "type": "counterMap/add",
+            "path": "scores",
+            "key": "ann",
+            "delta": 1
+          },
+          {
+            "type": "counterMap/delete",
+            "path": "scores",
+            "key": "bob"
+          }
+        ],
+        "version": 1
+      },
+      {
+        "clientId": "client-1",
+        "seq": 8,
+        "baseSeq": 10,
+        "operations": [
+          {
+            "type": "text/insert",
+            "path": "body",
+            "before": {
+              "bunchId": "[\"client-1\",\"body\",1]",
+              "counter": 24
+            },
+            "id": {
+              "bunchId": "[\"client-1\",\"body\",3]",
+              "counter": 0
+            },
+            "value": "Late rain"
+          },
+          {
+            "type": "text/delete",
+            "path": "body",
+            "ranges": [
+              {
+                "start": {
+                  "bunchId": "[\"client-2\",\"body\",1]",
+                  "counter": 0
+                },
+                "count": 2
+              }
+            ]
+          },
+          {
+            "type": "text/mark",
+            "path": "body",
+            "start": {
+              "anchor": {
+                "bunchId": "[\"client-2\",\"body\",1]",
+                "counter": 2
+              },
+              "bind": "right"
+            },
+            "end": {
+              "anchor": {
+                "bunchId": "[\"client-2\",\"body\",1]",
+                "counter": 6
+              },
+              "bind": "right"
+            },
+            "key": "bold",
+            "value": true
+          },
+          {
+            "type": "text/set",
+            "path": "body",
+            "id": {
+              "bunchId": "[\"client-1\",\"body\",2]",
+              "counter": 0
+            },
+            "key": "image",
+            "value": {
+              "src": "cover-2.png"
+            }
+          },
+          {
+            "type": "text/delete",
+            "path": "body",
+            "ranges": [
+              {
+                "start": {
+                  "bunchId": "[\"client-2\",\"body\",1]",
+                  "counter": 2
+                },
+                "count": 4
+              }
+            ]
+          },
+          {
+            "type": "text/insert",
+            "path": "body",
+            "before": {
+              "bunchId": "[\"client-2\",\"body\",1]",
+              "counter": 13
+            },
+            "id": {
+              "bunchId": "[\"client-1\",\"body\",4]",
+              "counter": 0
+            },
+            "value": "\nsks",
+            "copyOf": [
+              {
+                "offset": 0,
+                "start": null,
+                "count": 1
+              },
+              {
+                "offset": 1,
+                "start": {
+                  "bunchId": "[\"client-2\",\"body\",1]",
+                  "counter": 2
+                },
+                "count": 3
+              }
+            ]
+          },
+          {
+            "type": "text/block",
+            "path": "body",
+            "id": {
+              "bunchId": "[\"client-1\",\"body\",4]",
+              "counter": 0
+            },
+            "key": "heading",
+            "value": 2
+          },
+          {
+            "type": "text/block",
+            "path": "body",
+            "id": null,
+            "key": "heading",
+            "value": null
+          },
+          {
+            "type": "text/mark",
+            "path": "body",
+            "start": {
+              "anchor": {
+                "bunchId": "[\"client-1\",\"body\",4]",
+                "counter": 1
+              },
+              "bind": "right"
+            },
+            "end": {
+              "anchor": {
+                "bunchId": "[\"client-2\",\"body\",1]",
+                "counter": 14
+              },
+              "bind": "right"
+            },
+            "key": "bold",
+            "value": true
+          }
+        ],
+        "version": 1
+      }
+    ],
+    "lastBunchSeqs": {
+      "cards": 2,
+      "body": 4
+    }
+  },
+  "serverCheckpoint": {
+    "snapshot": {
+      "serverSeq": 12,
+      "data": {
+        "title": "Launch plan",
+        "settings": {
+          "theme": "dark",
+          "sizes": [
+            12,
+            14
+          ]
+        },
+        "cards": {
+          "idList": [
+            {
+              "bunchId": "[\"client-1\",\"cards\",1]",
+              "startCounter": 0,
+              "count": 1,
+              "isDeleted": true
+            },
+            {
+              "bunchId": "[\"client-1\",\"cards\",1]",
+              "startCounter": 1,
+              "count": 2,
+              "isDeleted": false
+            },
+            {
+              "bunchId": "[\"client-2\",\"cards\",1]",
+              "startCounter": 0,
+              "count": 1,
+              "isDeleted": false
+            }
+          ],
+          "values": [
+            {
+              "id": "c2",
+              "label": "Build"
+            },
+            {
+              "id": "c3",
+              "label": "Ship it"
+            },
+            {
+              "id": "c1",
+              "label": "Design"
+            }
+          ],
+          "moves": [
+            {
+              "id": {
+                "bunchId": "[\"client-1\",\"cards\",1]",
+                "counter": 0
+              },
+              "position": {
+                "bunchId": "[\"client-2\",\"cards\",1]",
+                "counter": 0
+              }
+            }
+          ]
+        },
+        "tags": {
+          "urgent": {
+            "label": "Urgent",
+            "color": "red"
+          }
+        },
+        "votes": 13,
+        "scores": {
+          "ann": 6,
+          "bob": -1,
+          "cat": 5
+        },
+        "body": {
+          "idList": [
+            {
+              "bunchId": "[\"client-2\",\"body\",2]",
+              "startCounter": 0,
+              "count": 7,
+              "isDeleted": false
+            },
+            {
+              "bunchId": "[\"client-2\",\"body\",1]",
+              "startCounter": 0,
+              "count": 15,
+              "isDeleted": false
+            },
+            {
+              "bunchId": "[\"client-1\",\"body\",1]",
+              "startCounter": 0,
+              "count": 9,
+              "isDeleted": false
+            },
+            {
+              "bunchId": "[\"client-1\",\"body\",2]",
+              "startCounter": 0,
+              "count": 1,
+              "isDeleted": false
+            },
+            {
+              "bunchId": "[\"client-1\",\"body\",1]",
+              "startCounter": 9,
+              "count": 16,
+              "isDeleted": false
+            },
+            {
+              "bunchId": "[\"client-1\",\"body\",1]",
+              "startCounter": 25,
+              "count": 15,
+              "isDeleted": true
+            },
+            {
+              "bunchId": "[\"client-1\",\"body\",1]",
+              "startCounter": 40,
+              "count": 1,
+              "isDeleted": false
+            }
+          ],
+          "value": "Draft: Risks\nNone yet\nOverview\n￼We ship in May 😀\n",
+          "embeds": [
+            {
+              "id": {
+                "bunchId": "[\"client-1\",\"body\",2]",
+                "counter": 0
+              },
+              "key": "image",
+              "value": {
+                "src": "cover.png",
+                "alt": "Cover"
+              }
+            }
+          ],
+          "marks": [
+            {
+              "start": {
+                "anchor": {
+                  "bunchId": "[\"client-1\",\"body\",1]",
+                  "counter": 9
+                },
+                "bind": "right"
+              },
+              "end": {
+                "anchor": {
+                  "bunchId": "[\"client-1\",\"body\",1]",
+                  "counter": 16
+                },
+                "bind": "right"
+              },
+              "key": "bold",
+              "value": true
+            },
+            {
+              "start": {
+                "anchor": {
+                  "bunchId": "[\"client-1\",\"body\",1]",
+                  "counter": 13
+                },
+                "bind": "right"
+              },
+              "end": {
+                "anchor": {
+                  "bunchId": "[\"client-1\",\"body\",1]",
+                  "counter": 16
+                },
+                "bind": "left"
+              },
+              "key": "link",
+              "value": "https://example.com"
+            }
+          ],
+          "blocks": [
+            {
+              "id": null,
+              "attributes": {
+                "heading": 2
+              }
+            },
+            {
+              "id": {
+                "bunchId": "[\"client-2\",\"body\",1]",
+                "counter": 14
+              },
+              "attributes": {
+                "heading": 1
+              }
+            }
+          ]
+        }
+      }
+    },
+    "lastClientNumber": 4,
+    "clients": [
+      {
+        "clientId": "client-1",
+        "replay": {
+          "batch": {
+            "clientId": "client-1",
+            "seq": 5,
+            "baseSeq": 7,
+            "operations": [
+              {
+                "type": "list/set",
+                "path": "cards",
+                "id": {
+                  "bunchId": "[\"client-1\",\"cards\",1]",
+                  "counter": 2
+                },
+                "value": {
+                  "id": "c3",
+                  "label": "Ship it"
+                }
+              }
+            ],
+            "version": 1
+          },
+          "commit": {
+            "serverSeq": 8,
+            "source": {
+              "clientId": "client-1",
+              "seq": 5
+            },
+            "operations": [
+              {
+                "type": "list/set",
+                "path": "cards",
+                "id": {
+                  "bunchId": "[\"client-1\",\"cards\",1]",
+                  "counter": 2
+                },
+                "value": {
+                  "id": "c3",
+                  "label": "Ship it"
+                }
+              }
+            ]
+          }
+        }
+      },
+      {
+        "clientId": "client-2",
+        "replay": {
+          "batch": {
+            "clientId": "client-2",
+            "seq": 5,
+            "baseSeq": 11,
+            "operations": [
+              {
+                "type": "counterMap/add",
+                "path": "scores",
+                "key": "ann",
+                "delta": 4
+              }
+            ],
+            "version": 1
+          },
+          "commit": {
+            "serverSeq": 12,
+            "source": {
+              "clientId": "client-2",
+              "seq": 5
+            },
+            "operations": [
+              {
+                "type": "counterMap/add",
+                "path": "scores",
+                "key": "ann",
+                "delta": 4
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "history": [
+      {
+        "serverSeq": 1,
+        "source": {
+          "clientId": "client-1",
+          "seq": 1
+        },
+        "operations": [
+          {
+            "type": "value/set",
+            "path": "title",
+            "value": "Launch plan"
+          },
+          {
+            "type": "value/set",
+            "path": "settings",
+            "value": {
+              "theme": "dark",
+              "sizes": [
+                12,
+                14
+              ]
+            }
+          },
+          {
+            "type": "list/insert",
+            "path": "cards",
+            "before": null,
+            "id": {
+              "bunchId": "[\"client-1\",\"cards\",1]",
+              "counter": 0
+            },
+            "value": {
+              "id": "c1",
+              "label": "Design"
+            }
+          },
+          {
+            "type": "list/insert",
+            "path": "cards",
+            "before": {
+              "bunchId": "[\"client-1\",\"cards\",1]",
+              "counter": 0
+            },
+            "id": {
+              "bunchId": "[\"client-1\",\"cards\",1]",
+              "counter": 1
+            },
+            "value": {
+              "id": "c2",
+              "label": "Build"
+            }
+          },
+          {
+            "type": "list/insert",
+            "path": "cards",
+            "before": {
+              "bunchId": "[\"client-1\",\"cards\",1]",
+              "counter": 1
+            },
+            "id": {
+              "bunchId": "[\"client-1\",\"cards\",1]",
+              "counter": 2
+            },
+            "value": {
+              "id": "c3",
+              "label": "Ship"
+            }
+          },
+          {
+            "type": "map/set",
+            "path": "tags",
+            "key": "urgent",
+            "value": {
+              "label": "Urgent"
+            }
+          },
+          {
+            "type": "map/set",
+            "path": "tags",
+            "key": "later",
+            "value": {
+              "label": "Later",
+              "color": "grey"
+            }
+          },
+          {
+            "type": "counter/add",
+            "path": "votes",
+            "delta": 3
+          },
+          {
+            "type": "counterMap/add",
+            "path": "scores",
+            "key": "ann",
+            "delta": 2
+          },
+          {
+            "type": "text/insert",
+            "path": "body",
+            "before": null,
+            "id": {
+              "bunchId": "[\"client-1\",\"body\",1]",
+              "counter": 0
+            },
+            "value": "Overview\nWe ship in May 😀\nRisks\nNone yet\n"
+          },
+          {
+            "type": "text/block",
+            "path": "body",
+            "id": null,
+            "key": "heading",
+            "value": 1
+          },
+          {
+            "type": "text/block",
+            "path": "body",
+            "id": {
+              "bunchId": "[\"client-1\",\"body\",1]",
+              "counter": 25
+            },
+            "key": "heading",
+            "value": 2
+          }
+        ]
+      },
+      {
+        "serverSeq": 2,
+        "source": {
+          "clientId": "client-1",
+          "seq": 2
+        },
+        "operations": [
+          {
+            "type": "text/mark",
+            "path": "body",
+            "start": {
+              "anchor": {
+                "bunchId": "[\"client-1\",\"body\",1]",
+                "counter": 9
+              },
+              "bind": "right"
+            },
+            "end": {
+              "anchor": {
+                "bunchId": "[\"client-1\",\"body\",1]",
+                "counter": 16
+              },
+              "bind": "right"
+            },
+            "key": "bold",
+            "value": true
+          }
+        ]
+      },
+      {
+        "serverSeq": 3,
+        "source": {
+          "clientId": "client-1",
+          "seq": 3
+        },
+        "operations": [
+          {
+            "type": "text/mark",
+            "path": "body",
+            "start": {
+              "anchor": {
+                "bunchId": "[\"client-1\",\"body\",1]",
+                "counter": 13
+              },
+              "bind": "right"
+            },
+            "end": {
+              "anchor": {
+                "bunchId": "[\"client-1\",\"body\",1]",
+                "counter": 16
+              },
+              "bind": "left"
+            },
+            "key": "link",
+            "value": "https://example.com"
+          }
+        ]
+      },
+      {
+        "serverSeq": 4,
+        "source": {
+          "clientId": "client-1",
+          "seq": 4
+        },
+        "operations": [
+          {
+            "type": "text/embed",
+            "path": "body",
+            "before": {
+              "bunchId": "[\"client-1\",\"body\",1]",
+              "counter": 8
+            },
+            "id": {
+              "bunchId": "[\"client-1\",\"body\",2]",
+              "counter": 0
+            },
+            "key": "image",
+            "value": {
+              "src": "cover.png",
+              "alt": "Cover"
+            }
+          }
+        ]
+      },
+      {
+        "serverSeq": 5,
+        "source": {
+          "clientId": "client-2",
+          "seq": 1
+        },
+        "operations": [
+          {
+            "type": "list/move",
+            "path": "cards",
+            "id": {
+              "bunchId": "[\"client-1\",\"cards\",1]",
+              "counter": 0
+            },
+            "before": {
+              "bunchId": "[\"client-1\",\"cards\",1]",
+              "counter": 2
+            },
+            "position": {
+              "bunchId": "[\"client-2\",\"cards\",1]",
+              "counter": 0
+            }
+          },
+          {
+            "type": "map/update",
+            "path": "tags",
+            "key": "urgent",
+            "fields": {
+              "color": "red"
+            }
+          },
+          {
+            "type": "counterMap/add",
+            "path": "scores",
+            "key": "bob",
+            "delta": -1
+          }
+        ]
+      },
+      {
+        "serverSeq": 6,
+        "source": {
+          "clientId": "client-2",
+          "seq": 2
+        },
+        "operations": [
+          {
+            "type": "text/delete",
+            "path": "body",
+            "ranges": [
+              {
+                "start": {
+                  "bunchId": "[\"client-1\",\"body\",1]",
+                  "counter": 25
+                },
+                "count": 15
+              }
+            ]
+          },
+          {
+            "type": "text/insert",
+            "path": "body",
+            "before": null,
+            "id": {
+              "bunchId": "[\"client-2\",\"body\",1]",
+              "counter": 0
+            },
+            "value": "Risks\nNone yet\n"
+          },
+          {
+            "type": "text/block",
+            "path": "body",
+            "id": {
+              "bunchId": "[\"client-2\",\"body\",1]",
+              "counter": 14
+            },
+            "key": "heading",
+            "value": 1
+          },
+          {
+            "type": "text/block",
+            "path": "body",
+            "id": null,
+            "key": "heading",
+            "value": 2
+          }
+        ]
+      },
+      {
+        "serverSeq": 7,
+        "source": {
+          "clientId": "client-2",
+          "seq": 3
+        },
+        "operations": [
+          {
+            "type": "map/delete",
+            "path": "tags",
+            "key": "later"
+          }
+        ]
+      },
+      {
+        "serverSeq": 8,
+        "source": {
+          "clientId": "client-1",
+          "seq": 5
+        },
+        "operations": [
+          {
+            "type": "list/set",
+            "path": "cards",
+            "id": {
+              "bunchId": "[\"client-1\",\"cards\",1]",
+              "counter": 2
+            },
+            "value": {
+              "id": "c3",
+              "label": "Ship it"
+            }
+          }
+        ]
+      },
+      {
+        "serverSeq": 9,
+        "source": {
+          "clientId": "client-3",
+          "seq": 1
+        },
+        "operations": [
+          {
+            "type": "counter/add",
+            "path": "votes",
+            "delta": 10
+          }
+        ]
+      },
+      {
+        "serverSeq": 10,
+        "source": {
+          "clientId": "client-4",
+          "seq": 1
+        },
+        "operations": [
+          {
+            "type": "counterMap/add",
+            "path": "scores",
+            "key": "cat",
+            "delta": 5
+          }
+        ]
+      },
+      {
+        "serverSeq": 11,
+        "source": {
+          "clientId": "client-2",
+          "seq": 4
+        },
+        "operations": [
+          {
+            "type": "text/insert",
+            "path": "body",
+            "before": null,
+            "id": {
+              "bunchId": "[\"client-2\",\"body\",2]",
+              "counter": 0
+            },
+            "value": "Draft: "
+          }
+        ]
+      },
+      {
+        "serverSeq": 12,
+        "source": {
+          "clientId": "client-2",
+          "seq": 5
+        },
+        "operations": [
+          {
+            "type": "counterMap/add",
+            "path": "scores",
+            "key": "ann",
+            "delta": 4
+          }
+        ]
+      }
+    ],
+    "historyBaseSeqs": [
+      [
+        1,
+        0
+      ],
+      [
+        2,
+        1
+      ],
+      [
+        3,
+        2
+      ],
+      [
+        4,
+        3
+      ],
+      [
+        5,
+        4
+      ],
+      [
+        6,
+        5
+      ],
+      [
+        7,
+        6
+      ],
+      [
+        8,
+        7
+      ],
+      [
+        9,
+        8
+      ],
+      [
+        10,
+        9
+      ],
+      [
+        11,
+        10
+      ],
+      [
+        12,
+        11
+      ]
+    ],
+    "historyCopies": [
+      [
+        6,
+        [
+          {
+            "path": "body",
+            "id": {
+              "bunchId": "[\"client-2\",\"body\",1]",
+              "counter": 0
+            },
+            "copyOf": [
+              {
+                "offset": 0,
+                "start": {
+                  "bunchId": "[\"client-1\",\"body\",1]",
+                  "counter": 26
+                },
+                "count": 14
+              },
+              {
+                "offset": 14,
+                "start": null,
+                "count": 1
+              }
+            ]
+          }
+        ]
+      ]
+    ],
+    "historyMapBefore": [
+      [
+        1,
+        [
+          {
+            "path": "tags",
+            "key": "urgent"
+          },
+          {
+            "path": "tags",
+            "key": "later"
+          }
+        ]
+      ],
+      [
+        5,
+        [
+          {
+            "path": "tags",
+            "key": "urgent",
+            "value": {
+              "label": "Urgent"
+            }
+          }
+        ]
+      ],
+      [
+        7,
+        [
+          {
+            "path": "tags",
+            "key": "later",
+            "value": {
+              "label": "Later",
+              "color": "grey"
+            }
+          }
+        ]
+      ]
+    ]
+  },
+  "serverLog": {
+    "base": {
+      "snapshot": {
+        "serverSeq": 5,
+        "data": {
+          "title": "Launch plan",
+          "settings": {
+            "theme": "dark",
+            "sizes": [
+              12,
+              14
+            ]
+          },
+          "cards": {
+            "idList": [
+              {
+                "bunchId": "[\"client-1\",\"cards\",1]",
+                "startCounter": 0,
+                "count": 1,
+                "isDeleted": true
+              },
+              {
+                "bunchId": "[\"client-1\",\"cards\",1]",
+                "startCounter": 1,
+                "count": 2,
+                "isDeleted": false
+              },
+              {
+                "bunchId": "[\"client-2\",\"cards\",1]",
+                "startCounter": 0,
+                "count": 1,
+                "isDeleted": false
+              }
+            ],
+            "values": [
+              {
+                "id": "c2",
+                "label": "Build"
+              },
+              {
+                "id": "c3",
+                "label": "Ship"
+              },
+              {
+                "id": "c1",
+                "label": "Design"
+              }
+            ],
+            "moves": [
+              {
+                "id": {
+                  "bunchId": "[\"client-1\",\"cards\",1]",
+                  "counter": 0
+                },
+                "position": {
+                  "bunchId": "[\"client-2\",\"cards\",1]",
+                  "counter": 0
+                }
+              }
+            ]
+          },
+          "tags": {
+            "later": {
+              "label": "Later",
+              "color": "grey"
+            },
+            "urgent": {
+              "label": "Urgent",
+              "color": "red"
+            }
+          },
+          "votes": 3,
+          "scores": {
+            "ann": 2,
+            "bob": -1
+          },
+          "body": {
+            "idList": [
+              {
+                "bunchId": "[\"client-1\",\"body\",1]",
+                "startCounter": 0,
+                "count": 9,
+                "isDeleted": false
+              },
+              {
+                "bunchId": "[\"client-1\",\"body\",2]",
+                "startCounter": 0,
+                "count": 1,
+                "isDeleted": false
+              },
+              {
+                "bunchId": "[\"client-1\",\"body\",1]",
+                "startCounter": 9,
+                "count": 32,
+                "isDeleted": false
+              }
+            ],
+            "value": "Overview\n￼We ship in May 😀\nRisks\nNone yet\n",
+            "embeds": [
+              {
+                "id": {
+                  "bunchId": "[\"client-1\",\"body\",2]",
+                  "counter": 0
+                },
+                "key": "image",
+                "value": {
+                  "src": "cover.png",
+                  "alt": "Cover"
+                }
+              }
+            ],
+            "marks": [
+              {
+                "start": {
+                  "anchor": {
+                    "bunchId": "[\"client-1\",\"body\",1]",
+                    "counter": 9
+                  },
+                  "bind": "right"
+                },
+                "end": {
+                  "anchor": {
+                    "bunchId": "[\"client-1\",\"body\",1]",
+                    "counter": 16
+                  },
+                  "bind": "right"
+                },
+                "key": "bold",
+                "value": true
+              },
+              {
+                "start": {
+                  "anchor": {
+                    "bunchId": "[\"client-1\",\"body\",1]",
+                    "counter": 13
+                  },
+                  "bind": "right"
+                },
+                "end": {
+                  "anchor": {
+                    "bunchId": "[\"client-1\",\"body\",1]",
+                    "counter": 16
+                  },
+                  "bind": "left"
+                },
+                "key": "link",
+                "value": "https://example.com"
+              }
+            ],
+            "blocks": [
+              {
+                "id": null,
+                "attributes": {
+                  "heading": 1
+                }
+              },
+              {
+                "id": {
+                  "bunchId": "[\"client-1\",\"body\",1]",
+                  "counter": 25
+                },
+                "attributes": {
+                  "heading": 2
+                }
+              }
+            ]
+          }
+        }
+      },
+      "lastClientNumber": 2,
+      "clients": [
+        {
+          "clientId": "client-1",
+          "replay": {
+            "batch": {
+              "clientId": "client-1",
+              "seq": 4,
+              "baseSeq": 3,
+              "operations": [
+                {
+                  "type": "text/embed",
+                  "path": "body",
+                  "before": {
+                    "bunchId": "[\"client-1\",\"body\",1]",
+                    "counter": 8
+                  },
+                  "id": {
+                    "bunchId": "[\"client-1\",\"body\",2]",
+                    "counter": 0
+                  },
+                  "key": "image",
+                  "value": {
+                    "src": "cover.png",
+                    "alt": "Cover"
+                  }
+                }
+              ],
+              "version": 1
+            },
+            "commit": {
+              "serverSeq": 4,
+              "source": {
+                "clientId": "client-1",
+                "seq": 4
+              },
+              "operations": [
+                {
+                  "type": "text/embed",
+                  "path": "body",
+                  "before": {
+                    "bunchId": "[\"client-1\",\"body\",1]",
+                    "counter": 8
+                  },
+                  "id": {
+                    "bunchId": "[\"client-1\",\"body\",2]",
+                    "counter": 0
+                  },
+                  "key": "image",
+                  "value": {
+                    "src": "cover.png",
+                    "alt": "Cover"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "clientId": "client-2",
+          "replay": {
+            "batch": {
+              "clientId": "client-2",
+              "seq": 1,
+              "baseSeq": 4,
+              "operations": [
+                {
+                  "type": "list/move",
+                  "path": "cards",
+                  "id": {
+                    "bunchId": "[\"client-1\",\"cards\",1]",
+                    "counter": 0
+                  },
+                  "before": {
+                    "bunchId": "[\"client-1\",\"cards\",1]",
+                    "counter": 2
+                  },
+                  "position": {
+                    "bunchId": "[\"client-2\",\"cards\",1]",
+                    "counter": 0
+                  }
+                },
+                {
+                  "type": "map/update",
+                  "path": "tags",
+                  "key": "urgent",
+                  "fields": {
+                    "color": "red"
+                  }
+                },
+                {
+                  "type": "counterMap/add",
+                  "path": "scores",
+                  "key": "bob",
+                  "delta": -1
+                }
+              ],
+              "version": 1
+            },
+            "commit": {
+              "serverSeq": 5,
+              "source": {
+                "clientId": "client-2",
+                "seq": 1
+              },
+              "operations": [
+                {
+                  "type": "list/move",
+                  "path": "cards",
+                  "id": {
+                    "bunchId": "[\"client-1\",\"cards\",1]",
+                    "counter": 0
+                  },
+                  "before": {
+                    "bunchId": "[\"client-1\",\"cards\",1]",
+                    "counter": 2
+                  },
+                  "position": {
+                    "bunchId": "[\"client-2\",\"cards\",1]",
+                    "counter": 0
+                  }
+                },
+                {
+                  "type": "map/update",
+                  "path": "tags",
+                  "key": "urgent",
+                  "fields": {
+                    "color": "red"
+                  }
+                },
+                {
+                  "type": "counterMap/add",
+                  "path": "scores",
+                  "key": "bob",
+                  "delta": -1
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "history": [
+        {
+          "serverSeq": 1,
+          "source": {
+            "clientId": "client-1",
+            "seq": 1
+          },
+          "operations": [
+            {
+              "type": "value/set",
+              "path": "title",
+              "value": "Launch plan"
+            },
+            {
+              "type": "value/set",
+              "path": "settings",
+              "value": {
+                "theme": "dark",
+                "sizes": [
+                  12,
+                  14
+                ]
+              }
+            },
+            {
+              "type": "list/insert",
+              "path": "cards",
+              "before": null,
+              "id": {
+                "bunchId": "[\"client-1\",\"cards\",1]",
+                "counter": 0
+              },
+              "value": {
+                "id": "c1",
+                "label": "Design"
+              }
+            },
+            {
+              "type": "list/insert",
+              "path": "cards",
+              "before": {
+                "bunchId": "[\"client-1\",\"cards\",1]",
+                "counter": 0
+              },
+              "id": {
+                "bunchId": "[\"client-1\",\"cards\",1]",
+                "counter": 1
+              },
+              "value": {
+                "id": "c2",
+                "label": "Build"
+              }
+            },
+            {
+              "type": "list/insert",
+              "path": "cards",
+              "before": {
+                "bunchId": "[\"client-1\",\"cards\",1]",
+                "counter": 1
+              },
+              "id": {
+                "bunchId": "[\"client-1\",\"cards\",1]",
+                "counter": 2
+              },
+              "value": {
+                "id": "c3",
+                "label": "Ship"
+              }
+            },
+            {
+              "type": "map/set",
+              "path": "tags",
+              "key": "urgent",
+              "value": {
+                "label": "Urgent"
+              }
+            },
+            {
+              "type": "map/set",
+              "path": "tags",
+              "key": "later",
+              "value": {
+                "label": "Later",
+                "color": "grey"
+              }
+            },
+            {
+              "type": "counter/add",
+              "path": "votes",
+              "delta": 3
+            },
+            {
+              "type": "counterMap/add",
+              "path": "scores",
+              "key": "ann",
+              "delta": 2
+            },
+            {
+              "type": "text/insert",
+              "path": "body",
+              "before": null,
+              "id": {
+                "bunchId": "[\"client-1\",\"body\",1]",
+                "counter": 0
+              },
+              "value": "Overview\nWe ship in May 😀\nRisks\nNone yet\n"
+            },
+            {
+              "type": "text/block",
+              "path": "body",
+              "id": null,
+              "key": "heading",
+              "value": 1
+            },
+            {
+              "type": "text/block",
+              "path": "body",
+              "id": {
+                "bunchId": "[\"client-1\",\"body\",1]",
+                "counter": 25
+              },
+              "key": "heading",
+              "value": 2
+            }
+          ]
+        },
+        {
+          "serverSeq": 2,
+          "source": {
+            "clientId": "client-1",
+            "seq": 2
+          },
+          "operations": [
+            {
+              "type": "text/mark",
+              "path": "body",
+              "start": {
+                "anchor": {
+                  "bunchId": "[\"client-1\",\"body\",1]",
+                  "counter": 9
+                },
+                "bind": "right"
+              },
+              "end": {
+                "anchor": {
+                  "bunchId": "[\"client-1\",\"body\",1]",
+                  "counter": 16
+                },
+                "bind": "right"
+              },
+              "key": "bold",
+              "value": true
+            }
+          ]
+        },
+        {
+          "serverSeq": 3,
+          "source": {
+            "clientId": "client-1",
+            "seq": 3
+          },
+          "operations": [
+            {
+              "type": "text/mark",
+              "path": "body",
+              "start": {
+                "anchor": {
+                  "bunchId": "[\"client-1\",\"body\",1]",
+                  "counter": 13
+                },
+                "bind": "right"
+              },
+              "end": {
+                "anchor": {
+                  "bunchId": "[\"client-1\",\"body\",1]",
+                  "counter": 16
+                },
+                "bind": "left"
+              },
+              "key": "link",
+              "value": "https://example.com"
+            }
+          ]
+        },
+        {
+          "serverSeq": 4,
+          "source": {
+            "clientId": "client-1",
+            "seq": 4
+          },
+          "operations": [
+            {
+              "type": "text/embed",
+              "path": "body",
+              "before": {
+                "bunchId": "[\"client-1\",\"body\",1]",
+                "counter": 8
+              },
+              "id": {
+                "bunchId": "[\"client-1\",\"body\",2]",
+                "counter": 0
+              },
+              "key": "image",
+              "value": {
+                "src": "cover.png",
+                "alt": "Cover"
+              }
+            }
+          ]
+        },
+        {
+          "serverSeq": 5,
+          "source": {
+            "clientId": "client-2",
+            "seq": 1
+          },
+          "operations": [
+            {
+              "type": "list/move",
+              "path": "cards",
+              "id": {
+                "bunchId": "[\"client-1\",\"cards\",1]",
+                "counter": 0
+              },
+              "before": {
+                "bunchId": "[\"client-1\",\"cards\",1]",
+                "counter": 2
+              },
+              "position": {
+                "bunchId": "[\"client-2\",\"cards\",1]",
+                "counter": 0
+              }
+            },
+            {
+              "type": "map/update",
+              "path": "tags",
+              "key": "urgent",
+              "fields": {
+                "color": "red"
+              }
+            },
+            {
+              "type": "counterMap/add",
+              "path": "scores",
+              "key": "bob",
+              "delta": -1
+            }
+          ]
+        }
+      ],
+      "historyBaseSeqs": [
+        [
+          1,
+          0
+        ],
+        [
+          2,
+          1
+        ],
+        [
+          3,
+          2
+        ],
+        [
+          4,
+          3
+        ],
+        [
+          5,
+          4
+        ]
+      ],
+      "historyMapBefore": [
+        [
+          1,
+          [
+            {
+              "path": "tags",
+              "key": "urgent"
+            },
+            {
+              "path": "tags",
+              "key": "later"
+            }
+          ]
+        ],
+        [
+          5,
+          [
+            {
+              "path": "tags",
+              "key": "urgent",
+              "value": {
+                "label": "Urgent"
+              }
+            }
+          ]
+        ]
+      ]
+    },
+    "entries": [
+      {
+        "type": "batch",
+        "batch": {
+          "clientId": "client-2",
+          "seq": 2,
+          "baseSeq": 5,
+          "operations": [
+            {
+              "type": "text/delete",
+              "path": "body",
+              "ranges": [
+                {
+                  "start": {
+                    "bunchId": "[\"client-1\",\"body\",1]",
+                    "counter": 25
+                  },
+                  "count": 15
+                }
+              ]
+            },
+            {
+              "type": "text/insert",
+              "path": "body",
+              "before": null,
+              "id": {
+                "bunchId": "[\"client-2\",\"body\",1]",
+                "counter": 0
+              },
+              "value": "Risks\nNone yet\n",
+              "copyOf": [
+                {
+                  "offset": 0,
+                  "start": {
+                    "bunchId": "[\"client-1\",\"body\",1]",
+                    "counter": 26
+                  },
+                  "count": 14
+                },
+                {
+                  "offset": 14,
+                  "start": null,
+                  "count": 1
+                }
+              ]
+            },
+            {
+              "type": "text/block",
+              "path": "body",
+              "id": {
+                "bunchId": "[\"client-2\",\"body\",1]",
+                "counter": 14
+              },
+              "key": "heading",
+              "value": 1
+            },
+            {
+              "type": "text/block",
+              "path": "body",
+              "id": null,
+              "key": "heading",
+              "value": 2
+            }
+          ],
+          "version": 1
+        },
+        "commit": {
+          "serverSeq": 6,
+          "source": {
+            "clientId": "client-2",
+            "seq": 2
+          },
+          "operations": [
+            {
+              "type": "text/delete",
+              "path": "body",
+              "ranges": [
+                {
+                  "start": {
+                    "bunchId": "[\"client-1\",\"body\",1]",
+                    "counter": 25
+                  },
+                  "count": 15
+                }
+              ]
+            },
+            {
+              "type": "text/insert",
+              "path": "body",
+              "before": null,
+              "id": {
+                "bunchId": "[\"client-2\",\"body\",1]",
+                "counter": 0
+              },
+              "value": "Risks\nNone yet\n"
+            },
+            {
+              "type": "text/block",
+              "path": "body",
+              "id": {
+                "bunchId": "[\"client-2\",\"body\",1]",
+                "counter": 14
+              },
+              "key": "heading",
+              "value": 1
+            },
+            {
+              "type": "text/block",
+              "path": "body",
+              "id": null,
+              "key": "heading",
+              "value": 2
+            }
+          ]
+        },
+        "copies": [
+          {
+            "path": "body",
+            "id": {
+              "bunchId": "[\"client-2\",\"body\",1]",
+              "counter": 0
+            },
+            "copyOf": [
+              {
+                "offset": 0,
+                "start": {
+                  "bunchId": "[\"client-1\",\"body\",1]",
+                  "counter": 26
+                },
+                "count": 14
+              },
+              {
+                "offset": 14,
+                "start": null,
+                "count": 1
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "batch",
+        "batch": {
+          "clientId": "client-2",
+          "seq": 3,
+          "baseSeq": 6,
+          "operations": [
+            {
+              "type": "map/delete",
+              "path": "tags",
+              "key": "later"
+            }
+          ],
+          "version": 1
+        },
+        "commit": {
+          "serverSeq": 7,
+          "source": {
+            "clientId": "client-2",
+            "seq": 3
+          },
+          "operations": [
+            {
+              "type": "map/delete",
+              "path": "tags",
+              "key": "later"
+            }
+          ]
+        }
+      },
+      {
+        "type": "batch",
+        "batch": {
+          "clientId": "client-1",
+          "seq": 5,
+          "baseSeq": 7,
+          "operations": [
+            {
+              "type": "list/set",
+              "path": "cards",
+              "id": {
+                "bunchId": "[\"client-1\",\"cards\",1]",
+                "counter": 2
+              },
+              "value": {
+                "id": "c3",
+                "label": "Ship it"
+              }
+            }
+          ],
+          "version": 1
+        },
+        "commit": {
+          "serverSeq": 8,
+          "source": {
+            "clientId": "client-1",
+            "seq": 5
+          },
+          "operations": [
+            {
+              "type": "list/set",
+              "path": "cards",
+              "id": {
+                "bunchId": "[\"client-1\",\"cards\",1]",
+                "counter": 2
+              },
+              "value": {
+                "id": "c3",
+                "label": "Ship it"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "write",
+        "clientId": "client-3",
+        "commit": {
+          "serverSeq": 9,
+          "source": {
+            "clientId": "client-3",
+            "seq": 1
+          },
+          "operations": [
+            {
+              "type": "counter/add",
+              "path": "votes",
+              "delta": 10
+            }
+          ]
+        }
+      },
+      {
+        "type": "open",
+        "clientId": "client-4"
+      },
+      {
+        "type": "batch",
+        "batch": {
+          "clientId": "client-4",
+          "seq": 1,
+          "baseSeq": 9,
+          "operations": [
+            {
+              "type": "counterMap/add",
+              "path": "scores",
+              "key": "cat",
+              "delta": 5
+            }
+          ],
+          "version": 1
+        },
+        "commit": {
+          "serverSeq": 10,
+          "source": {
+            "clientId": "client-4",
+            "seq": 1
+          },
+          "operations": [
+            {
+              "type": "counterMap/add",
+              "path": "scores",
+              "key": "cat",
+              "delta": 5
+            }
+          ]
+        }
+      },
+      {
+        "type": "close",
+        "clientId": "client-4"
+      },
+      {
+        "type": "batch",
+        "batch": {
+          "clientId": "client-2",
+          "seq": 4,
+          "baseSeq": 10,
+          "operations": [
+            {
+              "type": "text/insert",
+              "path": "body",
+              "before": null,
+              "id": {
+                "bunchId": "[\"client-2\",\"body\",2]",
+                "counter": 0
+              },
+              "value": "Draft: "
+            }
+          ],
+          "version": 1
+        },
+        "commit": {
+          "serverSeq": 11,
+          "source": {
+            "clientId": "client-2",
+            "seq": 4
+          },
+          "operations": [
+            {
+              "type": "text/insert",
+              "path": "body",
+              "before": null,
+              "id": {
+                "bunchId": "[\"client-2\",\"body\",2]",
+                "counter": 0
+              },
+              "value": "Draft: "
+            }
+          ]
+        }
+      },
+      {
+        "type": "batch",
+        "batch": {
+          "clientId": "client-2",
+          "seq": 5,
+          "baseSeq": 11,
+          "operations": [
+            {
+              "type": "counterMap/add",
+              "path": "scores",
+              "key": "ann",
+              "delta": 4
+            }
+          ],
+          "version": 1
+        },
+        "commit": {
+          "serverSeq": 12,
+          "source": {
+            "clientId": "client-2",
+            "seq": 5
+          },
+          "operations": [
+            {
+              "type": "counterMap/add",
+              "path": "scores",
+              "key": "ann",
+              "delta": 4
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "replay": [
+    {
+      "serverSeq": 13,
+      "source": {
+        "clientId": "client-1",
+        "seq": 6
+      },
+      "operations": [
+        {
+          "type": "value/set",
+          "path": "title",
+          "value": "Launch plan v2"
+        },
+        {
+          "type": "list/insert",
+          "path": "cards",
+          "before": null,
+          "id": {
+            "bunchId": "[\"client-1\",\"cards\",2]",
+            "counter": 0
+          },
+          "value": {
+            "id": "c4",
+            "label": "Test"
+          }
+        },
+        {
+          "type": "list/move",
+          "path": "cards",
+          "id": {
+            "bunchId": "[\"client-1\",\"cards\",1]",
+            "counter": 0
+          },
+          "before": {
+            "bunchId": "[\"client-1\",\"cards\",2]",
+            "counter": 0
+          },
+          "position": {
+            "bunchId": "[\"client-1\",\"cards\",2]",
+            "counter": 1
+          }
+        }
+      ]
+    },
+    {
+      "serverSeq": 14,
+      "source": {
+        "clientId": "client-1",
+        "seq": 7
+      },
+      "operations": [
+        {
+          "type": "list/delete",
+          "path": "cards",
+          "id": {
+            "bunchId": "[\"client-1\",\"cards\",1]",
+            "counter": 1
+          }
+        },
+        {
+          "type": "map/set",
+          "path": "tags",
+          "key": "new",
+          "value": {
+            "label": "New"
+          }
+        },
+        {
+          "type": "map/update",
+          "path": "tags",
+          "key": "urgent",
+          "fields": {
+            "label": "Very urgent"
+          }
+        },
+        {
+          "type": "counter/add",
+          "path": "votes",
+          "delta": -1
+        },
+        {
+          "type": "counterMap/add",
+          "path": "scores",
+          "key": "ann",
+          "delta": 1
+        },
+        {
+          "type": "counterMap/delete",
+          "path": "scores",
+          "key": "bob"
+        }
+      ]
+    },
+    {
+      "serverSeq": 15,
+      "source": {
+        "clientId": "client-1",
+        "seq": 8
+      },
+      "operations": [
+        {
+          "type": "text/insert",
+          "path": "body",
+          "before": {
+            "bunchId": "[\"client-1\",\"body\",1]",
+            "counter": 24
+          },
+          "id": {
+            "bunchId": "[\"client-1\",\"body\",3]",
+            "counter": 0
+          },
+          "value": "Late rain"
+        },
+        {
+          "type": "text/delete",
+          "path": "body",
+          "ranges": [
+            {
+              "start": {
+                "bunchId": "[\"client-2\",\"body\",1]",
+                "counter": 0
+              },
+              "count": 2
+            }
+          ]
+        },
+        {
+          "type": "text/mark",
+          "path": "body",
+          "start": {
+            "anchor": {
+              "bunchId": "[\"client-2\",\"body\",1]",
+              "counter": 2
+            },
+            "bind": "right"
+          },
+          "end": {
+            "anchor": {
+              "bunchId": "[\"client-2\",\"body\",1]",
+              "counter": 6
+            },
+            "bind": "right"
+          },
+          "key": "bold",
+          "value": true
+        },
+        {
+          "type": "text/set",
+          "path": "body",
+          "id": {
+            "bunchId": "[\"client-1\",\"body\",2]",
+            "counter": 0
+          },
+          "key": "image",
+          "value": {
+            "src": "cover-2.png"
+          }
+        },
+        {
+          "type": "text/delete",
+          "path": "body",
+          "ranges": [
+            {
+              "start": {
+                "bunchId": "[\"client-2\",\"body\",1]",
+                "counter": 2
+              },
+              "count": 4
+            }
+          ]
+        },
+        {
+          "type": "text/insert",
+          "path": "body",
+          "before": {
+            "bunchId": "[\"client-2\",\"body\",1]",
+            "counter": 13
+          },
+          "id": {
+            "bunchId": "[\"client-1\",\"body\",4]",
+            "counter": 0
+          },
+          "value": "\nsks"
+        },
+        {
+          "type": "text/block",
+          "path": "body",
+          "id": {
+            "bunchId": "[\"client-1\",\"body\",4]",
+            "counter": 0
+          },
+          "key": "heading",
+          "value": 2
+        },
+        {
+          "type": "text/block",
+          "path": "body",
+          "id": null,
+          "key": "heading",
+          "value": null
+        },
+        {
+          "type": "text/mark",
+          "path": "body",
+          "start": {
+            "anchor": {
+              "bunchId": "[\"client-1\",\"body\",4]",
+              "counter": 1
+            },
+            "bind": "right"
+          },
+          "end": {
+            "anchor": {
+              "bunchId": "[\"client-2\",\"body\",1]",
+              "counter": 14
+            },
+            "bind": "right"
+          },
+          "key": "bold",
+          "value": true
+        }
+      ]
+    }
+  ],
+  "views": {
+    "server": {
+      "title": "Launch plan",
+      "settings": {
+        "theme": "dark",
+        "sizes": [
+          12,
+          14
+        ]
+      },
+      "cards": [
+        {
+          "id": "c2",
+          "label": "Build"
+        },
+        {
+          "id": "c3",
+          "label": "Ship it"
+        },
+        {
+          "id": "c1",
+          "label": "Design"
+        }
+      ],
+      "tags": {
+        "urgent": {
+          "label": "Urgent",
+          "color": "red"
+        }
+      },
+      "votes": 13,
+      "scores": {
+        "ann": 6,
+        "bob": -1,
+        "cat": 5
+      },
+      "body": {
+        "delta": [
+          {
+            "insert": "Draft: Risks\nNone yet\nOverview\n"
+          },
+          {
+            "insert": {
+              "image": {
+                "src": "cover.png",
+                "alt": "Cover"
+              }
+            }
+          },
+          {
+            "insert": "We s",
+            "attributes": {
+              "bold": true
+            }
+          },
+          {
+            "insert": "hip",
+            "attributes": {
+              "bold": true,
+              "link": "https://example.com"
+            }
+          },
+          {
+            "insert": " ",
+            "attributes": {
+              "link": "https://example.com"
+            }
+          },
+          {
+            "insert": "in May 😀\n"
+          }
+        ],
+        "blocks": [
+          {
+            "index": 0,
+            "length": 12,
+            "attributes": {
+              "heading": 2
+            }
+          },
+          {
+            "index": 13,
+            "length": 8,
+            "attributes": {}
+          },
+          {
+            "index": 22,
+            "length": 8,
+            "attributes": {
+              "heading": 1
+            }
+          },
+          {
+            "index": 31,
+            "length": 17,
+            "attributes": {}
+          },
+          {
+            "index": 49,
+            "length": 0,
+            "attributes": {}
+          }
+        ]
+      }
+    },
+    "offline": {
+      "title": "Launch plan v2",
+      "settings": {
+        "theme": "dark",
+        "sizes": [
+          12,
+          14
+        ]
+      },
+      "cards": [
+        {
+          "id": "c4",
+          "label": "Test"
+        },
+        {
+          "id": "c1",
+          "label": "Design"
+        },
+        {
+          "id": "c3",
+          "label": "Ship it"
+        }
+      ],
+      "tags": {
+        "new": {
+          "label": "New"
+        },
+        "urgent": {
+          "label": "Very urgent",
+          "color": "red"
+        }
+      },
+      "votes": 12,
+      "scores": {
+        "ann": 7,
+        "cat": 5
+      },
+      "body": {
+        "delta": [
+          {
+            "insert": "Draft: None yet\n"
+          },
+          {
+            "insert": "sks",
+            "attributes": {
+              "bold": true
+            }
+          },
+          {
+            "insert": "\nOverview\n"
+          },
+          {
+            "insert": {
+              "image": {
+                "src": "cover-2.png"
+              }
+            }
+          },
+          {
+            "insert": "We s",
+            "attributes": {
+              "bold": true
+            }
+          },
+          {
+            "insert": "hip",
+            "attributes": {
+              "bold": true,
+              "link": "https://example.com"
+            }
+          },
+          {
+            "insert": " ",
+            "attributes": {
+              "link": "https://example.com"
+            }
+          },
+          {
+            "insert": "in May 😀Late rain\n"
+          }
+        ],
+        "blocks": [
+          {
+            "index": 0,
+            "length": 15,
+            "attributes": {}
+          },
+          {
+            "index": 16,
+            "length": 3,
+            "attributes": {
+              "heading": 2
+            }
+          },
+          {
+            "index": 20,
+            "length": 8,
+            "attributes": {
+              "heading": 1
+            }
+          },
+          {
+            "index": 29,
+            "length": 26,
+            "attributes": {}
+          },
+          {
+            "index": 56,
+            "length": 0,
+            "attributes": {}
+          }
+        ]
+      }
+    },
+    "replayed": {
+      "title": "Launch plan v2",
+      "settings": {
+        "theme": "dark",
+        "sizes": [
+          12,
+          14
+        ]
+      },
+      "cards": [
+        {
+          "id": "c4",
+          "label": "Test"
+        },
+        {
+          "id": "c1",
+          "label": "Design"
+        },
+        {
+          "id": "c3",
+          "label": "Ship it"
+        }
+      ],
+      "tags": {
+        "new": {
+          "label": "New"
+        },
+        "urgent": {
+          "label": "Very urgent",
+          "color": "red"
+        }
+      },
+      "votes": 12,
+      "scores": {
+        "ann": 7,
+        "cat": 5
+      },
+      "body": {
+        "delta": [
+          {
+            "insert": "Draft: None yet\n"
+          },
+          {
+            "insert": "sks",
+            "attributes": {
+              "bold": true
+            }
+          },
+          {
+            "insert": "\nOverview\n"
+          },
+          {
+            "insert": {
+              "image": {
+                "src": "cover-2.png"
+              }
+            }
+          },
+          {
+            "insert": "We s",
+            "attributes": {
+              "bold": true
+            }
+          },
+          {
+            "insert": "hip",
+            "attributes": {
+              "bold": true,
+              "link": "https://example.com"
+            }
+          },
+          {
+            "insert": " ",
+            "attributes": {
+              "link": "https://example.com"
+            }
+          },
+          {
+            "insert": "in May 😀Late rain\n"
+          }
+        ],
+        "blocks": [
+          {
+            "index": 0,
+            "length": 15,
+            "attributes": {}
+          },
+          {
+            "index": 16,
+            "length": 3,
+            "attributes": {
+              "heading": 2
+            }
+          },
+          {
+            "index": 20,
+            "length": 8,
+            "attributes": {
+              "heading": 1
+            }
+          },
+          {
+            "index": 29,
+            "length": 26,
+            "attributes": {}
+          },
+          {
+            "index": 56,
+            "length": 0,
+            "attributes": {}
+          }
+        ]
+      }
+    }
+  }
+}
