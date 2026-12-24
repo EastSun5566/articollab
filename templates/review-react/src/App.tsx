@@ -6,7 +6,6 @@ import { usePeers, useSyncStatus } from "@articollab/react";
 import { ArticollabText, isComposing, selectionCursors, setRemoteSelections } from "@articollab/tiptap";
 import type { Shape } from "./schema.ts";
 import { selectionOf, type Presence } from "./presence.ts";
-import { Blocked } from "./Blocked.tsx";
 import { Board } from "./Board.tsx";
 import { Proposals } from "./Proposals.tsx";
 import type { Refusals } from "./refusals.ts";
@@ -53,7 +52,6 @@ export function App({ sync, refusals, documentId }: { sync: Sync; refusals: Refu
         <span className="status" data-status={status}>{statusText(status)}</span>
         <span className="peers">{peers.size === 1 ? "1 other writer" : `${peers.size} other writers`}</span>
       </header>
-      <Blocked sync={sync} blocked={status === "blocked"} />
       <EditorContent editor={editor} />
       <Proposals doc={sync.doc} editor={editor} documentId={documentId} />
       <Board doc={sync.doc} refusals={refusals} />
@@ -65,9 +63,9 @@ export function App({ sync, refusals, documentId }: { sync: Sync; refusals: Refu
 function statusText(status: SyncStatus): string {
   switch (status) {
     case "idle": return "Saved";
-    case "syncing": return "Saving…";
+    // Blocked only until the edits that depend on a refused one are cancelled, see refusals.ts.
+    case "syncing": case "blocked": return "Saving…";
     case "retrying": return "Offline: your edits are kept and sent when the connection returns";
-    case "blocked": return "Editing is paused";
     default: return `Stopped (${status}): reload the page`;
   }
 }
