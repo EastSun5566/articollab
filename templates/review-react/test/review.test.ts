@@ -623,6 +623,11 @@ test("only the edits that depend on a refused move are undone with it, also afte
     assert.deepEqual((["todo", "doing", "done"] as const).map((column) => cardsIn(sync.doc.state, column)), [[three], [one, four], [two]]);
     assert.equal(await b.sync(), true);
     assert.equal(b.doc.state.body.toString(), "Typed offline");
+
+    // The next refusal has no edits that depend on it, though the last message is still shown.
+    moveCard(sync.doc, three, "doing");
+    assert.equal(await sync.sync(), true);
+    assert.equal(refusals.current(), "Your edit was undone: Doing can hold at most 2 cards.");
     refusals.dismiss();
     assert.equal(refusals.current(), undefined);
   }

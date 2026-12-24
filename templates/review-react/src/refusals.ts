@@ -35,8 +35,11 @@ export function watchRefusals(sync: SyncClient<Shape>): Refusals {
     for (const listener of listeners) listener();
   };
   sync.doc.on("transform", ({ commit, reason: given }) => {
-    if (given !== undefined && Object.hasOwn(MESSAGES, given.code)) reason = MESSAGES[given.code];
-    else if (cancelling && commit.operations.length === 0) later++;
+    if (given !== undefined) {
+      if (!Object.hasOwn(MESSAGES, given.code)) return;
+      reason = MESSAGES[given.code];
+      if (!cancelling) later = 0; // Those of an earlier refusal.
+    } else if (cancelling && commit.operations.length === 0) later++; // Cancelled here: that has no reason.
     else return;
     show();
   });
