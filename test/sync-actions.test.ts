@@ -7,7 +7,7 @@ import { describe, it, type TestContext } from "node:test";
 import { WebSocketServer, type RawData } from "ws";
 
 import {
-  createClient, createServer, decodeClientBatch, decodeClientCheckpoint, decodeServerLogEntry, defineActions,
+  createClient, createServer, createUndoManager, decodeClientBatch, decodeClientCheckpoint, decodeServerLogEntry, defineActions,
   defineDocument, list, map, WireDecodeError, type JsonValue, type PayloadSchema, type ServerLogEntry,
 } from "@articollab/core";
 import {
@@ -178,6 +178,27 @@ describe("actions over sync", () => {
         assert.deepEqual(restored.doc.state.cards.toObject(), { "#1": { name: "kept" } });
         assert.deepEqual(server.commitsSince(1)!.length, 1);
         assert.equal(Object.hasOwn(restored.doc.checkpoint(), "format"), false, "nothing pending needs the new format");
+      });
+
+      it("finishes an undo made offline, once the edit that no longer fits is cancelled", { timeout: 10_000 }, async (t) => {
+        const { server, connect } = await host(t);
+        const ann = await connect(kind), bob = await connect(kind);
+        const undo = createUndoManager(ann.doc);
+        bob.doc.act(actions.addNumbered, { title: "Bob's" });
+        assert.equal(await bob.sync(), true);
+        ann.doc.act(actions.addNumbered, { title: "Ann's" });
+        undo.undo();
+        // The undo names what the page showed as "#1", which the server made "#2".
+        assert.equal(await ann.sync(), false);
+        assert.equal(ann.status, "blocked");
+        assert.equal(await ann.rejectConflicting(), true);
+        assert.equal(await ann.sync(), true);
+        assert.deepEqual(ann.doc.state.cards.toObject(), { "#1": { name: "Bob's" } });
+        const seen = createClient(Board, { clientId: "reader", snapshot: server.snapshot(), onBatch() {} });
+        assert.deepEqual([seen.state.order.toArray(), seen.state.cards.size], [["#1"], 1]);
+        assert.deepEqual([undo.canUndo, undo.redo()], [false, true]);
+        assert.equal(await ann.sync(), true);
+        assert.deepEqual(ann.doc.state.order.toArray(), ["#1", "#2"]);
       });
 
       it("rejects a pending action without running it, on an old server too", { timeout: 10_000 }, async (t) => {

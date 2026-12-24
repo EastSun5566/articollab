@@ -1,13 +1,13 @@
 import { equalsId, type ElementId } from "articulated";
 import { historyWriter } from "./history-access.ts";
 import { canonicalJson, isJsonObject, jsonEquals } from "./json.ts";
-import { RuntimeList, type ListState } from "./list.ts";
+import { ListState, RuntimeList } from "./list.ts";
 import { RuntimeMap, type MapState } from "./map.ts";
 import { counterDeltas, RuntimeCounter, RuntimeCounterMap, type CounterMapState } from "./counter.ts";
-import { attachHistory, isTransacting, type ClientDocument, type LocalStep, type Value } from "./runtime.ts";
+import { attachHistory, isTransacting, type ClientDocument, type HistoryStep, type Value } from "./runtime.ts";
 import type { JsonValue, SchemaShape } from "./schema.ts";
 import type { CollectionState } from "./state.ts";
-import { RuntimeText, type EmbedJson, type TextCopyRange, type TextIdRange, type TextState } from "./text.ts";
+import { RuntimeText, type EmbedJson, type TextCopyRange, type TextIdRange, TextState } from "./text.ts";
 import type { Cursor } from "./cursor.ts";
 import { attributeValue, type TextAttributes } from "./marks.ts";
 
@@ -80,11 +80,46 @@ interface PathStep {
   readonly deltas: Map<string, bigint>;
 }
 
-interface Step {
-  readonly paths: Map<string, PathStep>;
-  /** When the step was recorded: replacements made since stand for the elements it names. */
+/** Local batches recorded together, or one action or undo. */
+interface Part {
+  paths: Map<string, PathStep>;
+  /** When the part was recorded: replacements made since stand for the elements it names. */
   readonly stamp: number;
+  /**
+   * For an action: `pending` until the server answers, which can run it to another result; then
+   * the part holds that result, and `amended` tells that it differs from what the page showed.
+   */
+  action?: "pending" | "same" | "amended";
+  /**
+   * For an action, and for its undo until that is finished: runs the action again. A redo does so
+   * while the server's result is not known, as what the page showed may not fit it.
+   */
+  again?: (() => void) | undefined;
 }
+
+/**
+ * What one undo reverts, the last part first and each in a batch of its own. Only a group has
+ * several: an action is a part by itself, as the server's result replaces it.
+ */
+interface Step { readonly parts: Part[] }
+
+/** One part being undone or redone. */
+interface Travel {
+  /** Whether there was anything to revert. */
+  wrote?: boolean;
+  /** The batch it made, and the part recorded for it, unless ignored or without a net effect. */
+  seq?: number;
+  part?: Part;
+}
+
+/** An undo of an action, with the part that redoes it. */
+interface UndoneAction {
+  readonly part: Part;
+  readonly redo: Part | undefined;
+}
+
+/** One the server answered, whose `undone`, what it did, is not what reverts `part`. */
+interface UnfinishedUndo extends UndoneAction { readonly undone: Part }
 
 type Collection =
   | RuntimeList<JsonValue> | RuntimeText | RuntimeMap<JsonValue> | RuntimeCounter | RuntimeCounterMap | Value<JsonValue>;
@@ -202,7 +237,16 @@ export function createUndoManager<S extends SchemaShape>(
   /** Per path, copies the undo running now deletes without bringing back what they copy. */
   const keeping = new Map<string, Set<string>>();
   const listeners = new Set<() => void>();
-  let recording: "edit" | "undo" | "redo" = "edit";
+  /** The undo or redo running now, which takes the batch it makes. */
+  let traveling: Travel | undefined;
+  /** Parts of actions the server has not answered, by batch sequence. */
+  const waiting = new Map<number, Part>();
+  /** Undos made while the server's result of their action, or of another, was not known, by batch sequence. */
+  const undoing = new Map<number, UndoneAction>();
+  /** Those answered that did not revert exactly the server's result, which is still to be done. */
+  const unfinished: UnfinishedUndo[] = [];
+  /** Whether steps went away since the last `change` event. */
+  let stepsDropped = false;
   let lastEdit = -Infinity, separate = true, destroyed = false;
   /** Open groups, and a token that ends their stale end functions once groups are forced closed. */
   let groupDepth = 0, groupToken = {};
@@ -216,6 +260,11 @@ export function createUndoManager<S extends SchemaShape>(
     groupDepth = 0;
     groupToken = {};
     separate = true;
+  };
+
+  const forget = () => {
+    undoStack.length = 0; redoStack.length = 0; unfinished.length = 0;
+    for (const map of [elements, positions, waiting, undoing]) map.clear();
   };
 
   const emit = () => { for (const listener of [...listeners]) listener(); };
@@ -242,7 +291,7 @@ export function createUndoManager<S extends SchemaShape>(
    * since, through every replacement. One made before the step does not: an element the step names
    * after it was replaced is the element itself, visible again once a server dropped its deletion.
    * Of several replacements since, the earliest that leads to text still in `now` stands for it, or
-   * else the earliest.
+   * else the element itself if it is there again, or else the earliest.
    */
   const current = (
     path: string, id: Readonly<ElementId>, stamp: number, now: { has(id: Readonly<ElementId>): boolean }
@@ -256,7 +305,7 @@ export function createUndoManager<S extends SchemaShape>(
         if (now.has(found)) return found;
         fallback ??= found;
       }
-      return fallback ?? from;
+      return now.has(from) ? from : fallback ?? from;
     };
     return follow(id);
   };
@@ -277,9 +326,9 @@ export function createUndoManager<S extends SchemaShape>(
     };
   };
 
-  function capture(step: LocalStep<S>): Step | undefined {
+  function capture(step: HistoryStep<S>): Map<string, PathStep> {
     const entries = new Map<string, PathStep>();
-    for (const operation of step.batch.operations) {
+    for (const operation of step.operations) {
       if (!paths.has(operation.path)) continue;
       let entry = entries.get(operation.path);
       if (entry === undefined) {
@@ -329,11 +378,11 @@ export function createUndoManager<S extends SchemaShape>(
         for (const key of entry.keys) entry.deltas.set(key, BigInt(after.get(key)) - BigInt(before.get(key)));
       }
     }
-    return entries.size === 0 ? undefined : { paths: entries, stamp: ++clock };
+    return entries;
   }
 
-  function merge(into: Step, step: Step): void {
-    for (const [path, entry] of step.paths) {
+  function merge(into: Part, part: Part): void {
+    for (const [path, entry] of part.paths) {
       const existing = into.paths.get(path);
       if (existing === undefined) { into.paths.set(path, entry); continue; }
       existing.after = entry.after;
@@ -354,35 +403,237 @@ export function createUndoManager<S extends SchemaShape>(
     }
   }
 
-  attachHistory(doc, (local) => {
+  function record(local: HistoryStep<S>): void {
+    const { batch: { seq, action }, again } = local;
+    if (traveling !== undefined) { traveling.seq = seq; traveling.wrote = true; }
     if (ignoring > 0) return;
-    const step = capture(local);
+    const entries = capture(local);
+    if (entries.size === 0) return;
+    const part: Part = { paths: entries, stamp: ++clock };
+    if (action !== undefined) {
+      part.action = "pending";
+      part.again = again;
+      waiting.set(seq, part);
     // A batch whose effects cancel out, such as inserting and deleting one element, is no step.
-    if (step === undefined || reverts(step).length === 0) return;
-    if (recording === "undo") push(redoStack, step);
-    else if (recording === "redo") push(undoStack, step);
-    else {
-      redoStack.length = 0;
-      const now = Date.now();
-      const top = undoStack.at(-1);
-      // Within a group every change joins its step; otherwise only changes within captureTimeout do.
-      if (top !== undefined && !separate && (groupDepth > 0 || now - lastEdit < captureTimeout)) merge(top, step);
-      else push(undoStack, step);
-      lastEdit = now;
-      separate = false;
+    } else if (reverts(part).length === 0) return;
+    if (traveling !== undefined) {
+      traveling.part = part;
+      return;
     }
+    redoStack.length = 0;
+    const now = Date.now();
+    const top = undoStack.at(-1);
+    // Within a group every change joins its step; otherwise only plain edits within captureTimeout do.
+    if (top === undefined || separate || (groupDepth === 0 && (action !== undefined || now - lastEdit >= captureTimeout))) {
+      push(undoStack, { parts: [part] });
+    } else {
+      const last = top.parts.at(-1)!;
+      if (action === undefined && last.action === undefined) merge(last, part);
+      else top.parts.push(part);
+    }
+    lastEdit = now;
+    separate = action !== undefined && groupDepth === 0;
     emit();
+  }
+
+  /** Makes `part` revert what the server committed for its batch. */
+  function amend(part: Part, committed: HistoryStep<S>, transformed: boolean): void {
+    const entries = capture(committed);
+    if (transformed) {
+      // Commits do not say what was moved: that is known only for the copies the server kept.
+      for (const [path, entry] of entries) {
+        const sent = part.paths.get(path), before = entry.before, after = entry.after;
+        if (sent === undefined || !(collections[path] instanceof RuntimeText)) continue;
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Text paths keep TextState snapshots.
+        const was = before as TextState, is = after as TextState;
+        entry.copies.push(...sent.copies.filter(({ copy, source }) =>
+          !was.has(copy) && is.has(copy) && (source === null || (was.has(source) && !is.has(source)))));
+      }
+    }
+    for (const [path, entry] of entries) for (const id of part.paths.get(path)?.kept ?? []) entry.kept.add(id);
+    part.paths = entries;
+  }
+
+  /** Whether the same operations replaced something else on the server than on the page, such as another writer's value. */
+  function replacedOther(shown: Part["paths"], committed: Part["paths"]): boolean {
+    return [...committed].some(([path, entry]) => {
+      const collection = collections[path], page = shown.get(path);
+      if (page === undefined || page.before === entry.before) return false;
+      /* oxlint-disable typescript/no-unsafe-type-assertion -- Each path keeps its collection's snapshots. */
+      if (collection instanceof RuntimeList) {
+        const was = page.before as ListState<JsonValue>, is = entry.before as ListState<JsonValue>;
+        return entry.ids.some((id) => was.has(id) && is.has(id) &&
+          (!jsonEquals(was.valueFor(id), is.valueFor(id)) || !equalsId(was.positionFor(id), is.positionFor(id))));
+      }
+      if (collection instanceof RuntimeText) {
+        const was = page.before as TextState, is = entry.before as TextState;
+        const differ = (id: Readonly<ElementId>) => was.has(id) && is.has(id) && (!jsonEquals(was.attributesOf(id), is.attributesOf(id)) ||
+          !jsonEquals(was.blockAttributesOf(id), is.blockAttributesOf(id)) || !jsonEquals(was.embedOf(id)?.value ?? null, is.embedOf(id)?.value ?? null));
+        // Which earlier marks a new one covers is not worth finding out.
+        return entry.marks.length > 0 || [...idsIn(entry.ranges), ...entry.embeds].some(differ) ||
+          entry.blocks.some(({ id }) => id === null ? !jsonEquals(was.blockAttributesOf(null), is.blockAttributesOf(null)) : differ(id));
+      }
+      if (collection instanceof RuntimeMap) {
+        const was = page.before as MapState<JsonValue>, is = entry.before as MapState<JsonValue>;
+        return [...entry.keys, ...entry.fields.keys()].some((key) => !sameEntry(was.get(key), is.get(key)));
+      }
+      return !(collection instanceof RuntimeCounter || collection instanceof RuntimeCounterMap) &&
+        !jsonEquals(page.before, entry.before);
+      /* oxlint-enable typescript/no-unsafe-type-assertion */
+    });
+  }
+
+  /** Drops steps that hold nothing any more, as after the server refused their action. */
+  function dropEmpty(): void {
+    for (const stack of [undoStack, redoStack]) {
+      for (let index = stack.length - 1; index >= 0; index--) {
+        if (stack[index]!.parts.some((part) => part.paths.size > 0)) continue;
+        stack.splice(index, 1);
+        stepsDropped = true;
+      }
+    }
+  }
+
+  function answered(committed: HistoryStep<S>, transformed: boolean): void {
+    const { seq } = committed.batch;
+    const part = waiting.get(seq), undo = undoing.get(seq);
+    if (part !== undefined) {
+      waiting.delete(seq);
+      const shown = part.paths;
+      amend(part, committed, transformed);
+      part.action = transformed || replacedOther(shown, part.paths) ? "amended" : "same";
+      dropEmpty();
+    } else if (undo !== undefined) {
+      undoing.delete(seq);
+      if (undo.redo !== undefined) amend(undo.redo, committed, transformed);
+      // It reverted what the page showed, which can differ from the server's result.
+      const undone = remaining(undo, committed);
+      if (undone !== undefined) unfinished.push({ ...undo, undone });
+      else if (undo.redo !== undefined) undo.redo.again = undefined;
+    }
+  }
+
+  /** Forgets the replacements an undo made with elements the server did not take: what they replaced stands for itself again. */
+  function forgetRefused({ batch, after }: HistoryStep<S>): void {
+    for (const operation of batch.operations) {
+      if (operation.type !== "list/insert" && operation.type !== "list/move" && operation.type !== "text/insert" && operation.type !== "text/embed") continue;
+      const { path } = operation, start = operation.type === "list/move" ? operation.position : operation.id;
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- List and Text operations are on List and Text paths.
+      const state = after.get(path) as ListState<JsonValue> | TextState;
+      if (state.knows(start)) continue;
+      // oxlint-disable-next-line typescript/no-misused-spread -- Text elements are Unicode code points.
+      const end = start.counter + (operation.type === "text/insert" ? [...operation.value].length : 1);
+      forgetReplacements(path, (id) => id.bunchId === start.bunchId && id.counter >= start.counter && id.counter < end);
+    }
+  }
+
+  /** Forgets the replacements an undo made that is about to be taken back: what they replaced comes back at its own place. */
+  function forgetInserted(undone: Part): void {
+    for (const [path, { before, after, ids, ranges }] of undone.paths) {
+      if (!(before instanceof ListState || before instanceof TextState) || !(after instanceof ListState || after instanceof TextState)) continue;
+      const inserted = new Set([...ids, ...idsIn(ranges)].filter((id) => !before.has(id) && after.has(id)).map(idKey));
+      if (inserted.size > 0) forgetReplacements(path, (id) => inserted.has(idKey(id)));
+    }
+  }
+
+  function forgetReplacements(path: string, gone: (id: Readonly<ElementId>) => boolean): void {
+    for (const [old, replacements] of elements.get(path) ?? []) {
+      elements.get(path)!.set(old, replacements.filter(({ id }) => !gone(id)));
+    }
+    for (const [old, id] of positions.get(path) ?? []) if (gone(id)) positions.get(path)!.delete(old);
+  }
+
+  /**
+   * What the server committed for the undo of an action, or undefined when that was exactly right.
+   * Judged by the server's states, as the page can show other pending edits. Takes what the undo
+   * did revert out of both: a redo since can have written an equal value, which must stay.
+   */
+  function remaining({ part, redo }: UndoneAction, undo: HistoryStep<S>): Part | undefined {
+    forgetRefused(undo);
+    const undone: Part = { paths: capture(undo), stamp: redo?.stamp ?? ++clock };
+    for (const [path, entry] of redo?.paths ?? []) undone.paths.get(path)?.copies.splice(0, Infinity, ...entry.copies);
+    for (const [path, did] of [...part.paths]) {
+      const collection = collections[path]!, reverted = undone.paths.get(path);
+      if (reverted === undefined) continue;
+      const drop = () => { part.paths.delete(path); undone.paths.delete(path); };
+      if (collection instanceof RuntimeCounter || collection instanceof RuntimeCounterMap) {
+        for (const [key, delta] of reverted.deltas) did.deltas.set(key, (did.deltas.get(key) ?? 0n) + delta);
+        undone.paths.delete(path);
+      } else if (collection instanceof RuntimeMap) {
+        /* oxlint-disable typescript/no-unsafe-type-assertion -- Map paths keep MapState snapshots. */
+        const before = did.before as MapState<JsonValue>, after = did.after as MapState<JsonValue>;
+        const from = reverted.before as MapState<JsonValue>, to = reverted.after as MapState<JsonValue>;
+        /* oxlint-enable typescript/no-unsafe-type-assertion */
+        for (const key of new Set([...did.keys, ...did.fields.keys()])) {
+          if (!sameEntry(from.get(key), after.get(key)) || !sameEntry(to.get(key), before.get(key))) continue;
+          for (const { keys, fields } of [did, reverted]) { keys.delete(key); fields.delete(key); }
+        }
+      } else if (collection instanceof RuntimeList || collection instanceof RuntimeText) {
+        // With the same action, the undo named the right elements; it can only have missed some.
+        if (part.action === "same" && reverts({ ...part, paths: new Map([[path, did]]) }, undo.after).length === 0) drop();
+        else if (collection instanceof RuntimeList) {
+          /* oxlint-disable typescript/no-unsafe-type-assertion -- List paths keep ListState snapshots. */
+          const before = did.before as ListState<JsonValue>, from = reverted.before as ListState<JsonValue>, to = reverted.after as ListState<JsonValue>;
+          /* oxlint-enable typescript/no-unsafe-type-assertion */
+          const gone = new Set(did.ids.filter((id) => !before.has(id) && from.has(id) && !to.has(id)).map(idKey));
+          for (const { ids } of [did, reverted]) ids.splice(0, Infinity, ...ids.filter((id) => !gone.has(idKey(id))));
+        }
+      } else if (jsonEquals(reverted.before, did.after) && jsonEquals(reverted.after, did.before)) drop();
+    }
+    return reverts(undone, undo.after).length > 0 || reverts(part, undo.after).length > 0 ? undone : undefined;
+  }
+
+  /**
+   * Undoes again, from the server's result, each action whose undo did not revert exactly that: takes
+   * back what the first undo did wrong, then reverts what it missed. It waits until the server has
+   * answered every action and undo, as what the page shows for one can hide the result of another.
+   */
+  function finishUndos(): void {
+    while (unfinished.length > 0 && waiting.size === 0 && undoing.size === 0 && doc.replayConflict === null) {
+      const { part, undone, redo } = unfinished.shift()!, trip: Travel = {};
+      forgetInserted(undone);
+      try {
+        revertParts([undone, part], trip);
+      } catch (error) {
+        // Its batch was made, and a listener threw.
+        if (trip.seq !== undefined) throw error;
+        // A payload schema refused a write: the action can be undone by hand.
+        push(undoStack, { parts: [part] });
+        stepsDropped = true;
+      } finally {
+        if (redo !== undefined) {
+          redo.again = undefined;
+          // One redo brings back what both undos took; none does once the writer redid it or went on.
+          const step = redoStack.find(({ parts }) => parts.includes(redo));
+          if (step !== undefined && trip.part !== undefined) step.parts.splice(step.parts.indexOf(redo) + 1, 0, trip.part);
+        }
+        dropEmpty();
+      }
+    }
+  }
+
+  attachHistory(doc, {
+    local: record, answered,
+    received(editable) {
+      if (editable) finishUndos();
+      if (!stepsDropped) return;
+      stepsDropped = false;
+      emit();
+    },
   });
 
-  /** The writes that revert `step` where nothing has changed it since, against current state. */
-  function reverts(step: Step): (() => void)[] {
+  /** The writes that revert `part` where nothing has changed it since, against current state or `states`. */
+  function reverts(step: Part, states?: ReadonlyMap<string, CollectionState>): (() => void)[] {
     const writes: (() => void)[] = [];
     for (const [path, entry] of step.paths) {
       const collection = collections[path]!;
+      const state = states?.get(path);
       if (collection instanceof RuntimeList) {
-        writes.push(...listReverts(path, collection, entry, step.stamp));
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- List paths keep ListState snapshots.
+        writes.push(...listReverts(path, collection, entry, step.stamp, state as ListState<JsonValue> | undefined));
       } else if (collection instanceof RuntimeText) {
-        writes.push(...textReverts(path, collection, entry, step.stamp));
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Text paths keep TextState snapshots.
+        writes.push(...textReverts(path, collection, entry, step.stamp, state as TextState | undefined));
       } else if (collection instanceof RuntimeCounter) {
         // Additions commute, so the inverse applies whatever other writers added since.
         const delta = entry.deltas.get("") ?? 0n;
@@ -398,15 +649,17 @@ export function createUndoManager<S extends SchemaShape>(
       } else if (collection instanceof RuntimeMap) {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Map paths keep MapState snapshots.
         const before = entry.before as MapState<JsonValue>, after = entry.after as MapState<JsonValue>;
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- As above.
+        const now = state === undefined ? collection : state as MapState<JsonValue>;
         for (const key of entry.keys) {
           const was = before.get(key), is = after.get(key);
-          if (sameEntry(was, is) || !sameEntry(collection.get(key), is)) continue;
+          if (sameEntry(was, is) || !sameEntry(now.get(key), is)) continue;
           writes.push(was === undefined ? () => { collection.delete(key); } : () => { collection.set(key, was); });
         }
         for (const [key, names] of entry.fields) {
           // A key the step also set or deleted is reverted whole, above.
           if (entry.keys.has(key)) continue;
-          const revert = fieldReverts(before.get(key), after.get(key), collection.get(key), names);
+          const revert = fieldReverts(before.get(key), after.get(key), now.get(key), names);
           if (revert === undefined) continue;
           // Reverting some fields can leave a value its schema refuses, given other writers' changes.
           if (!collection.accepts(key, revert)) continue;
@@ -414,17 +667,17 @@ export function createUndoManager<S extends SchemaShape>(
         }
       } else {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Value paths keep their JSON value as state.
-        const was = entry.before as JsonValue, is = entry.after as JsonValue;
-        if (!jsonEquals(was, is) && jsonEquals(collection.value, is)) writes.push(() => { collection.set(was); });
+        const was = entry.before as JsonValue, is = entry.after as JsonValue, now = states === undefined ? collection.value : state as JsonValue;
+        if (!jsonEquals(was, is) && jsonEquals(now, is)) writes.push(() => { collection.set(was); });
       }
     }
     return writes;
   }
 
-  function listReverts(path: string, list: RuntimeList<JsonValue>, entry: PathStep, stamp: number): (() => void)[] {
+  function listReverts(path: string, list: RuntimeList<JsonValue>, entry: PathStep, stamp: number, now = list.state): (() => void)[] {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- List paths keep ListState snapshots.
     const before = entry.before as ListState<JsonValue>, after = entry.after as ListState<JsonValue>;
-    const now = list.state, writer = list[historyWriter]();
+    const writer = list[historyWriter]();
     const writes: (() => void)[] = [], seen = new Set<string>();
     for (const id of entry.ids) {
       if (seen.has(idKey(id))) continue;
@@ -458,10 +711,10 @@ export function createUndoManager<S extends SchemaShape>(
     return writes;
   }
 
-  function textReverts(path: string, text: RuntimeText, entry: PathStep, stamp: number): (() => void)[] {
+  function textReverts(path: string, text: RuntimeText, entry: PathStep, stamp: number, now = text.state): (() => void)[] {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Text paths keep TextState snapshots.
     const before = entry.before as TextState, after = entry.after as TextState;
-    const now = text.state, writer = text[historyWriter]();
+    const writer = text[historyWriter]();
     // A step that moved text is taken back as a move: what it moved comes back as a copy of where
     // the text is now, as it reads now, with the text typed in it since.
     const copies = new Map<string, Readonly<ElementId> | null>(), copiedTo = new Map<string, Readonly<ElementId>>();
@@ -929,31 +1182,63 @@ export function createUndoManager<S extends SchemaShape>(
     return writes;
   }
 
+  /** Reverts what is left of `part`, or redoes an unanswered action, in one batch. */
+  function revertPart(part: Part, trip: Travel): void {
+    // An action's own part has `action`; one with only `again` is its undo.
+    if (part.action !== undefined || part.again === undefined) { revertParts([part], trip); return; }
+    traveling = trip;
+    try { part.again(); } finally { traveling = undefined; }
+  }
+
+  /** Reverts what is left of `parts`, in their order, in one batch. */
+  function revertParts(parts: readonly Part[], trip: Travel): void {
+    traveling = trip;
+    try {
+      doc.transact(() => {
+        for (const part of parts) for (const write of reverts(part)) { write(); trip.wrote = true; }
+      });
+    } finally {
+      traveling = undefined;
+      keeping.clear();
+    }
+  }
+
   function travel(direction: "undo" | "redo"): boolean {
     if (destroyed) throw new Error("This undo manager was destroyed");
     if (isTransacting(doc)) throw new Error(`Cannot ${direction} inside a transaction`);
     if (doc.replayConflict !== null) throw new Error("Cannot mutate while pending replay is blocked");
-    const stack = direction === "undo" ? undoStack : redoStack;
+    finishUndos();
+    const [from, to] = direction === "undo" ? [undoStack, redoStack] : [redoStack, undoStack];
     let changed = false;
     try {
-      while (stack.length > 0) {
-        const writes = reverts(stack.at(-1)!);
-        if (writes.length === 0) {
-          // Everything this step did was changed since by someone else, or never took effect.
-          stack.pop();
-          changed = true;
-          continue;
-        }
-        recording = direction;
+      for (let index = from.length - 1; index >= 0; index--) {
+        const { parts } = from[index]!, taken: Step = { parts: [] };
+        let wrote = false;
         try {
-          doc.transact(() => { for (const write of writes) write(); });
+          for (let last = parts.length - 1; last >= 0; last--) {
+            const part = parts[last]!, trip: Travel = {};
+            const covered = waiting.size + undoing.size > (part.action === "pending" ? 1 : 0);
+            const open = part.action === "pending" || (part.action !== undefined && covered);
+            revertPart(part, trip);
+            // An action that no longer fits shows nothing now, but the server's result may: it stays.
+            if (trip.wrote !== true && open) continue;
+            parts.splice(last, 1);
+            changed = true;
+            if (trip.wrote !== true) continue;
+            wrote = true;
+            if (trip.part !== undefined) taken.parts.push(trip.part);
+            if (open && trip.seq !== undefined) {
+              if (trip.part !== undefined) trip.part.again = part.again;
+              undoing.set(trip.seq, { part, redo: trip.part });
+            }
+          }
         } finally {
-          recording = "edit";
-          keeping.clear();
+          if (taken.parts.length > 0) push(to, taken);
+          // Otherwise everything this step did was changed since by someone else, or never took effect.
+          if (parts.length === 0) from.splice(index, 1);
         }
-        stack.pop();
+        if (!wrote) continue;
         endGroups();
-        changed = true;
         return true;
       }
       return false;
@@ -1004,7 +1289,8 @@ export function createUndoManager<S extends SchemaShape>(
     ignore,
     clear() {
       const had = undoStack.length > 0 || redoStack.length > 0;
-      undoStack.length = 0; redoStack.length = 0; elements.clear(); positions.clear(); endGroups();
+      forget();
+      endGroups();
       if (had) emit();
     },
     on(event: "change", listener: () => void) {
@@ -1017,7 +1303,8 @@ export function createUndoManager<S extends SchemaShape>(
       destroyed = true;
       endGroups();
       attachHistory(doc, undefined);
-      undoStack.length = 0; redoStack.length = 0; elements.clear(); positions.clear(); listeners.clear();
+      forget();
+      listeners.clear();
     },
   });
 }

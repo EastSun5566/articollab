@@ -478,6 +478,7 @@ A non-number option throws `TypeError`, and an out-of-range one `RangeError`. A 
 - Ignored batches are ordinary edits: they are sent, and later undos treat what they changed like a peer's change.
 - A batch whose effects cancel out, such as inserting and deleting one element, is not a step.
 - A new step clears the redo steps; a batch on untracked paths does not.
+- An action from `doc.act()` is a step of its own, however soon other edits follow. In a group it joins the group's step.
 
 #### Undoing
 
@@ -498,12 +499,22 @@ A non-number option throws `TypeError`, and an out-of-range one `RangeError`. A 
 | Paragraph attributes | the paragraph still exists and still has the value the step left for that key | `text/block` of the earlier value; a joined paragraph that undo splits again gets its attributes back |
 | Text marks | an element still has the value the step left for that key; text typed into the mark since follows its neighbor | `text/mark` over the step's own range with the most common earlier value, so the old mark stops expanding, then `text/mark` on exactly each run that needs another value |
 
-- All writes of one undo form one transaction, so one batch.
+- All writes of one undo form one transaction, so one batch, except in a [step with actions](#undoing-an-action).
 - Undo and redo split large Counter and CounterMap deltas into safe integer additions in the same batch. If the resulting total would be unsafe, they throw `RangeError`, roll back the transaction and keep the step.
 - A reinserted element or text gets new IDs. The manager maps old IDs to new ones for the steps recorded before, so they keep following it; cursors and application references to the old IDs do not. A step recorded after names the old ID only when the element is there again, after the server dropped its deletion, and keeps it.
 - A step with nothing left to revert, because others changed or deleted all of it or the server never applied it, is dropped, and `undo()` tries the next one. It returns whether it changed anything.
 - `redo()` works the same way on undone steps: each undo records a redo step, and each redo an undo step. A moved paragraph that an undo found there again, so that it only deleted the copy, stays as it is on redo, with the text typed in the copy where the undo put it, and the first paragraph's attributes when the move went to the top.
 - Both throw, keeping the steps, while pending replay is blocked or inside a transaction.
+
+#### Undoing an action
+
+- Once the server has answered an action, its step reverts what the server committed: a card the page showed as `#1` and the server made `#2` goes away as `#2`. An action the server refused leaves no step.
+- An action undone before the answer is sent, and so is its undo. If the undo did not revert exactly what the server committed, the manager makes another batch that takes back what the undo did wrong and reverts the rest. It does so once the server has answered every action and undo of this writer and pending replay is not blocked. One `redo()` brings back what both undos took.
+- An undo that no longer fits blocks pending replay as any plain edit does. `rejectConflicting()` cancels it, and the manager then undoes the action again.
+- `redo()` before that runs the action again. After it, redo writes back what the server had committed.
+- An action that shows nothing while it no longer fits stays on the undo stack. `undo()` skips it and takes the step before, and returns `false` if there is none, although `canUndo` is `true`.
+- In a step with several actions or an action among other edits, each is undone in a batch of its own.
+- Text a changed action moved comes back at its old place, but text typed in it since goes back with it only where the server's run moved the same paragraph.
 
 #### Memory and lifetime
 

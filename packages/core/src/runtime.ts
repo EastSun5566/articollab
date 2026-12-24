@@ -940,16 +940,32 @@ interface ClientProgress<S extends SchemaShape> {
   readonly nextPendingBatch: ClientBatch<DocumentOperation<S>> | undefined;
 }
 
-/** A local batch with every collection's state right before and after it. Internal, for undo. */
-export interface LocalStep<S extends SchemaShape> {
+/** The operations of a batch or its commit, with every collection's state right before and after them. Internal, for undo. */
+export interface HistoryStep<S extends SchemaShape> {
   readonly batch: ClientBatch<DocumentOperation<S>>;
+  /** Runs the batch's action again, as a batch of its own; undefined for plain edits and commits. */
+  readonly again?: (() => void) | undefined;
+  readonly operations: readonly DocumentOperation<S>[];
   readonly before: ReadonlyMap<string, CollectionState>;
   readonly after: ReadonlyMap<string, CollectionState>;
 }
 
-/** Internal access for the undo manager: records each local batch while attached. Initialized by ClientDocument. */
+/** What the undo manager hears from its document. */
+export interface HistoryRecorder<S extends SchemaShape> {
+  /** A local batch was made. */
+  local(step: HistoryStep<S>): void;
+  /**
+   * The server answered a local batch: what it committed, between the server's states around it.
+   * When that is what the batch says, `transformed` is false and the operations are the batch's own.
+   */
+  answered(step: HistoryStep<S>, transformed: boolean): void;
+  /** The document has received a commit and told its listeners. Not `editable` inside another change. */
+  received(editable: boolean): void;
+}
+
+/** Internal access for the undo manager, which hears about each local batch while attached. Initialized by ClientDocument. */
 export let attachHistory: <S extends SchemaShape>(
-  document: ClientDocument<S>, recorder: ((step: LocalStep<S>) => void) | undefined
+  document: ClientDocument<S>, recorder: HistoryRecorder<S> | undefined
 ) => void;
 
 /** Internal: whether a transaction is open on the document. Initialized by ClientDocument. */
@@ -1016,19 +1032,19 @@ export class ClientDocument<S extends SchemaShape> {
   private transactionDepth = 0;
   private operations: Operation[] = [];
   /** The action whose edits the next commit takes. */
-  private action: BatchAction | undefined;
+  private action: { readonly sent: BatchAction; readonly again: () => void } | undefined;
   private transactionSnapshot: Map<string, CollectionState> | undefined;
   private notificationDepth = 0;
   private editsPaused = false;
   private drainingObservers = false;
   private observerCount = 0;
-  private historyRecorder: ((step: LocalStep<S>) => void) | undefined;
+  private historyRecorder: HistoryRecorder<S> | undefined;
   /** States before the batch being built, kept only while history is attached. */
   private batchBefore: Map<string, CollectionState> | undefined;
 
   static {
     attachHistory = <Shape extends SchemaShape>(
-      document: ClientDocument<Shape>, recorder: ((step: LocalStep<Shape>) => void) | undefined
+      document: ClientDocument<Shape>, recorder: HistoryRecorder<Shape> | undefined
     ): void => {
       if (recorder !== undefined && document.historyRecorder !== undefined) {
         throw new Error("This document already has an undo manager");
@@ -1284,7 +1300,7 @@ export class ClientDocument<S extends SchemaShape> {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The action's own schema accepted these arguments.
         runAction(name, action as unknown as Action<S>, this.state, sent.args, commitReason);
         // Set last: the commit of this transaction reads and clears it.
-        this.action = sent;
+        this.action = { sent, again: () => { this.act(action, args); } };
       });
       return Object.freeze({ batch, settled });
     } catch (error) {
@@ -1386,7 +1402,13 @@ export class ClientDocument<S extends SchemaShape> {
   receive(commit: ServerCommit<DocumentOperation<S>>): void {
     this.notificationDepth++;
     try {
+      const before = this.authoritativeStates;
       const { discarded, ownBatch, changed, exactAck } = this.receiveCommit(commit);
+      if (ownBatch !== undefined && this.historyRecorder !== undefined) {
+        const same = exactAck || sameOperations(commit.operations, ownBatch.operations);
+        this.historyRecorder.answered({ batch: ownBatch, operations: same ? ownBatch.operations : commit.operations,
+          before, after: this.authoritativeStates }, !same);
+      }
       // Before listeners run, so a throwing listener cannot leave the outcome unresolved.
       const waiter = ownBatch === undefined ? undefined : this.waiters.get(ownBatch.seq);
       let transform: TransformEvent<DocumentOperation<S>> | undefined;
@@ -1422,6 +1444,7 @@ export class ClientDocument<S extends SchemaShape> {
       this.notificationDepth--;
     }
     this.flushObservers();
+    this.historyRecorder?.received(this.notificationDepth === 0 && !this.editsPaused);
   }
 
   /**
@@ -1672,7 +1695,7 @@ export class ClientDocument<S extends SchemaShape> {
       seq: this.nextSeq++,
       baseSeq: this.lastServerSeq,
       operations,
-      ...(action === undefined ? {} : { action }),
+      ...(action === undefined ? {} : { action: action.sent }),
       ...(version === undefined ? {} : { version }),
     });
 
@@ -1681,7 +1704,7 @@ export class ClientDocument<S extends SchemaShape> {
     if (waiter !== undefined) waiter.batch = batch;
     this.trackObservedOperations(operations);
     if (before !== undefined && this.historyRecorder !== undefined) {
-      this.historyRecorder(Object.freeze({ batch, before, after: this.currentStates() }));
+      this.historyRecorder.local({ batch, again: action?.again, operations, before, after: this.currentStates() });
     }
     this.notificationDepth++;
     try {
