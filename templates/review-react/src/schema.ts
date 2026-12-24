@@ -27,12 +27,12 @@ export type Proposal = (
 );
 
 /** A hand-written Standard Schema; Zod, Valibot or ArkType schemas work the same way. */
-function standardSchema<T extends JsonValue>(accepts: (input: unknown) => input is T, message: string): StandardSchemaV1<T> {
+export function standardSchema<T extends JsonValue>(accepts: (input: unknown) => input is T, message: string): StandardSchemaV1<T> {
   return { "~standard": { version: 1, vendor: "articollab-review",
     validate: (input) => accepts(input) ? { value: input } : { issues: [{ message }] } } };
 }
 
-const isId = (input: unknown): input is string => typeof input === "string" && input.length > 0 && input.length <= MAX_ID;
+export const isId = (input: unknown): input is string => typeof input === "string" && input.length > 0 && input.length <= MAX_ID;
 export const isProposalRevision = isId;
 export const isColumn = (input: unknown): input is Column => COLUMNS.some((column) => column === input);
 export const isTitle = (input: unknown): input is string =>
@@ -45,7 +45,7 @@ function isCursor(input: unknown): input is Cursor {
   try { decodeCursor(input); return true; } catch { return false; }
 }
 
-function hasExactly(input: object, keys: readonly string[]): boolean {
+export function hasExactly(input: object, keys: readonly string[]): boolean {
   const own = Object.keys(input);
   return own.length === keys.length && keys.every((key) => Object.hasOwn(input, key));
 }

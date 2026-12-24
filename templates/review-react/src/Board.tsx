@@ -74,8 +74,8 @@ function Arrow({ doc, id, title, to, children }: { doc: ClientDocument<Shape>; i
   const full = !hasRoom(doc.state, to);
   return (
     <button type="button" disabled={full} title={full ? `${COLUMN_NAMES[to]} is full` : undefined}
-      // Checked again on the click: two can come before the page draws the first.
-      onClick={() => { if (hasRoom(doc.state, to)) moveCard(doc, id, to); }}
+      // Two clicks can come before the page draws the first. The action then refuses the second.
+      onClick={() => { moveCard(doc, id, to); }}
       aria-label={`Move ${title} to ${COLUMN_NAMES[to]}`}>{children}</button>
   );
 }
