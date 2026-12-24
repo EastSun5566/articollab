@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [0.21.0](https://github.com/EastSun5566/articollab/compare/v0.20.0...v0.21.0) (2026-12-24)
+
+### Upgrading from 0.20
+
+* Clients that send no actions speak the same protocol and save the same formats, so clients and servers can upgrade in either order and roll back. Deploy a server that has the actions before pages call `doc.act()`. See the [upgrade guide](docs/upgrading.md#upgrading-from-020-to-021).
+* `SYNC_PROTOCOL` is now 3. A custom transport must name 3 only to submit a batch with an `action`, and 2 otherwise, for servers of 0.19 and 0.20 to serve it.
+* A test that calls a resolver directly needs the new `user` field to type-check.
+
+### Features
+
+* **core, sync:** Name an edit with `defineActions()` and run it with `doc.act()`: at once on the page, and again on the server, on the document as it is by then. Two writers who each add "the next ticket" offline get two tickets. An action can refuse with a reason, waits offline like any edit, and is one undo step that reverts what the server committed. See [Actions](docs/actions.md) ([#192](https://github.com/EastSun5566/articollab/pull/192)).
+* **core, sync:** Tell the server's rules who the user is. Declare a `user` with the document and return `{ user }` from `authorize`: `resolve`, checks and actions then get it, and a request without a valid user is refused. It is never sent to other writers or saved ([#193](https://github.com/EastSun5566/articollab/pull/193)).
+
+### Bug Fixes
+
+* **core:** Map observers now hear about every key that disappears when another writer's change stops a pending batch from applying. Before, a key the batch had set stayed in views built from the events ([#192](https://github.com/EastSun5566/articollab/pull/192)).
+* **core:** A resolver that puts text in another order no longer stops a writer who had formatted across it. The server drops a mark that would end before it starts, instead of throwing ([#192](https://github.com/EastSun5566/articollab/pull/192)).
+* **sync:** Unexpected errors while serving a WebSocket message now reach a host's `onError`, as those of HTTP requests do ([#193](https://github.com/EastSun5566/articollab/pull/193)).
+* When the board refuses an edit, the Review starter undoes only the edits that depend on it and says how many. Before, going on meant discarding every unsaved edit, text included ([#195](https://github.com/EastSun5566/articollab/pull/195)).
+
 ## [0.20.0](https://github.com/EastSun5566/articollab/compare/v0.19.0...v0.20.0) (2026-12-24)
 
 ### Upgrading from 0.19
