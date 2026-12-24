@@ -477,4 +477,84 @@ describe("undoing an action", () => {
     await Promise.resolve();
     assert.ok(undone > 1000 && amended > 1000, `${undone} undone, ${amended} came out differently`);
   });
+
+  /** Removes an item, its card and some text. The server's run also votes and logs when `extra` says so. */
+  const trim = (extra: () => boolean) => defineActions(Board, {
+    add: { args: any<{ title: string }>(), run(state, { title }) { state.order.push(title); state.cards.set(title, { title }); state.body.insert(0, title); } },
+    trim: {
+      args: any<string>(),
+      run(state, title) {
+        state.order.delete(state.order.toArray().indexOf(title));
+        state.cards.delete(title);
+        state.body.delete(0, 2);
+        if (!extra()) return;
+        state.votes.add(1);
+        state.order.push("log");
+        state.body.insert(state.body.length, ".");
+      },
+    },
+  });
+  for (const more of [false, true]) {
+    const result = more ? "more than" : "the same as";
+    const start = () => {
+      let onServer = false;
+      const both = trim(() => more && onServer);
+      const server = createServer(Board, { actions: both });
+      const ann = writer(server);
+      const send = () => { onServer = true; ann.send(); onServer = false; };
+      return { ann, both, send, read: () => [ann.state.order.toArray(), plainCards(ann.state), ann.state.body.toString(), ann.state.votes.value] };
+    };
+
+    it(`keeps away what a later undo or redo took, when the server did ${result} the page`, () => {
+      const { ann, both, send, read } = start();
+      ann.doc.act(both.add, { title: "card" });
+      ann.doc.act(both.trim, "card");
+      ann.undo.undo();
+      ann.undo.undo();
+      assert.deepEqual(read(), [[], {}, "", 0]);
+      send();
+      assert.deepEqual(read(), [[], {}, "", 0]);
+      assert.equal(ann.undo.canUndo, false);
+
+      const second = start();
+      second.ann.doc.act(second.both.add, { title: "card" });
+      second.ann.doc.act(second.both.trim, "card");
+      second.ann.undo.undo();
+      second.ann.undo.redo();
+      second.send();
+      assert.deepEqual(second.read(), more ? [["log"], {}, "rd.", 1] : [[], {}, "rd", 0]);
+      while (second.ann.undo.undo()) second.send();
+      assert.deepEqual(second.read(), [[], {}, "", 0]);
+    });
+
+    it(`keeps edits of what an undo brought back, when the server did ${result} the page`, () => {
+      const { ann, both, send, read } = start();
+      ann.doc.act(both.add, { title: "card" });
+      ann.doc.act(both.trim, "card");
+      ann.undo.undo();
+      ann.state.order.set(0, "renamed");
+      ann.state.body.insert(1, "-");
+      ann.state.body.delete(2, 1);
+      send();
+      assert.deepEqual(read(), [["renamed"], { card: "card" }, "c-rd", 0]);
+      while (ann.undo.undo()) send();
+      assert.deepEqual(read(), [[], {}, "", 0]);
+    });
+  }
+
+  it("leaves nothing of a key that two undone actions wrote, when the server made other values of it", () => {
+    const counting = defineActions(Board, {
+      count: { args: any<null>(), run(state) { state.cards.set("last", { title: String(state.votes.value) }); state.color.set(`c${state.votes.value}`); state.votes.add(1); } },
+    });
+    const server = createServer(Board, { actions: counting });
+    const ann = writer(server), bob = writer(server);
+    ann.doc.act(counting.count, null);
+    ann.doc.act(counting.count, null);
+    ann.undo.undo();
+    ann.undo.undo();
+    bob.state.votes.add(5);
+    bob.send();
+    ann.send();
+    assert.deepEqual([plainCards(ann.state), ann.state.color.value, ann.state.votes.value], [{}, "red", 5]);
+  });
 });

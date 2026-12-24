@@ -4,7 +4,7 @@ import { canonicalJson, isJsonObject, jsonEquals } from "./json.ts";
 import { ListState, RuntimeList } from "./list.ts";
 import { RuntimeMap, type MapState } from "./map.ts";
 import { counterDeltas, RuntimeCounter, RuntimeCounterMap, type CounterMapState } from "./counter.ts";
-import { attachHistory, isTransacting, type ClientDocument, type HistoryStep, type Value } from "./runtime.ts";
+import { attachHistory, isTransacting, type ClientDocument, type HistoryStep, type Operation, type Value } from "./runtime.ts";
 import type { JsonValue, SchemaShape } from "./schema.ts";
 import type { CollectionState } from "./state.ts";
 import { RuntimeText, type EmbedJson, type TextCopyRange, type TextIdRange, TextState } from "./text.ts";
@@ -78,6 +78,8 @@ interface PathStep {
   readonly kept: Set<string>;
   /** Counter paths: the net amount each key changed, summed over the step's batches ("" for a Counter). */
   readonly deltas: Map<string, bigint>;
+  /** For an answered action: whether the server's run did here what the page showed. */
+  same?: boolean;
 }
 
 /** Local batches recorded together, or one action or undo. */
@@ -85,11 +87,8 @@ interface Part {
   paths: Map<string, PathStep>;
   /** When the part was recorded: replacements made since stand for the elements it names. */
   readonly stamp: number;
-  /**
-   * For an action: `pending` until the server answers, which can run it to another result; then
-   * the part holds that result, and `amended` tells that it differs from what the page showed.
-   */
-  action?: "pending" | "same" | "amended";
+  /** For an action: `pending` until the server answers, which can run it to another result; then the part holds that result. */
+  action?: "pending" | "answered";
   /**
    * For an action, and for its undo until that is finished: runs the action again. A redo does so
    * while the server's result is not known, as what the page showed may not fit it.
@@ -454,33 +453,46 @@ export function createUndoManager<S extends SchemaShape>(
     part.paths = entries;
   }
 
-  /** Whether the same operations replaced something else on the server than on the page, such as another writer's value. */
-  function replacedOther(shown: Part["paths"], committed: Part["paths"]): boolean {
-    return [...committed].some(([path, entry]) => {
-      const collection = collections[path], page = shown.get(path);
-      if (page === undefined || page.before === entry.before) return false;
-      /* oxlint-disable typescript/no-unsafe-type-assertion -- Each path keeps its collection's snapshots. */
-      if (collection instanceof RuntimeList) {
-        const was = page.before as ListState<JsonValue>, is = entry.before as ListState<JsonValue>;
-        return entry.ids.some((id) => was.has(id) && is.has(id) &&
-          (!jsonEquals(was.valueFor(id), is.valueFor(id)) || !equalsId(was.positionFor(id), is.positionFor(id))));
-      }
-      if (collection instanceof RuntimeText) {
-        const was = page.before as TextState, is = entry.before as TextState;
-        const differ = (id: Readonly<ElementId>) => was.has(id) && is.has(id) && (!jsonEquals(was.attributesOf(id), is.attributesOf(id)) ||
-          !jsonEquals(was.blockAttributesOf(id), is.blockAttributesOf(id)) || !jsonEquals(was.embedOf(id)?.value ?? null, is.embedOf(id)?.value ?? null));
-        // Which earlier marks a new one covers is not worth finding out.
-        return entry.marks.length > 0 || [...idsIn(entry.ranges), ...entry.embeds].some(differ) ||
-          entry.blocks.some(({ id }) => id === null ? !jsonEquals(was.blockAttributesOf(null), is.blockAttributesOf(null)) : differ(id));
-      }
-      if (collection instanceof RuntimeMap) {
-        const was = page.before as MapState<JsonValue>, is = entry.before as MapState<JsonValue>;
-        return [...entry.keys, ...entry.fields.keys()].some((key) => !sameEntry(was.get(key), is.get(key)));
-      }
-      return !(collection instanceof RuntimeCounter || collection instanceof RuntimeCounterMap) &&
-        !jsonEquals(page.before, entry.before);
-      /* oxlint-enable typescript/no-unsafe-type-assertion */
-    });
+  /** Whether the server's run did the same to a path as the page's: the same operations, which replaced the same. */
+  function sameEffect(path: string, page: PathStep | undefined, entry: PathStep, { batch, operations }: HistoryStep<S>): boolean {
+    if (page === undefined) return false;
+    if (operations !== batch.operations) {
+      // Commits do not say what was moved.
+      const on = (all: readonly Operation[]) => all.filter((operation) => operation.path === path)
+        .map((operation) => ({ ...operation, copyOf: null }));
+      if (!jsonEquals(on(operations), on(batch.operations))) return false;
+    }
+    if (page.before === entry.before) return true;
+    const collection = collections[path];
+    /* oxlint-disable typescript/no-unsafe-type-assertion -- Each path keeps its collection's snapshots. */
+    if (collection instanceof RuntimeList) {
+      const was = page.before as ListState<JsonValue>, is = entry.before as ListState<JsonValue>;
+      return !entry.ids.some((id) => was.has(id) && is.has(id) &&
+        (!jsonEquals(was.valueFor(id), is.valueFor(id)) || !equalsId(was.positionFor(id), is.positionFor(id))));
+    }
+    if (collection instanceof RuntimeText) {
+      const was = page.before as TextState, is = entry.before as TextState, after = entry.after as TextState;
+      const differ = (id: Readonly<ElementId>) => was.has(id) && is.has(id) && (!jsonEquals(was.attributesOf(id), is.attributesOf(id)) ||
+        !jsonEquals(was.blockAttributesOf(id), is.blockAttributesOf(id)) || !jsonEquals(was.embedOf(id)?.value ?? null, is.embedOf(id)?.value ?? null));
+      /** Whether a new mark covers text the page did not have, or that had other marks there. */
+      const covers = ({ start, end }: PathStep["marks"][number]) => {
+        const last = end.anchor === null ? after.knownLength - 1 : after.knownIndexOf(end.anchor);
+        for (let index = start.anchor === null ? 0 : after.knownIndexOf(start.anchor); index <= last; index++) {
+          const id = after.knownIdAt(index);
+          if (is.has(id) && (!was.has(id) || differ(id))) return true;
+        }
+        return false;
+      };
+      return ![...idsIn(entry.ranges), ...entry.embeds].some(differ) &&
+        !entry.blocks.some(({ id }) => id === null ? !jsonEquals(was.blockAttributesOf(null), is.blockAttributesOf(null)) : differ(id)) &&
+        !entry.marks.some(covers);
+    }
+    if (collection instanceof RuntimeMap) {
+      const was = page.before as MapState<JsonValue>, is = entry.before as MapState<JsonValue>;
+      return ![...entry.keys, ...entry.fields.keys()].some((key) => !sameEntry(was.get(key), is.get(key)));
+    }
+    return collection instanceof RuntimeCounter || collection instanceof RuntimeCounterMap || jsonEquals(page.before, entry.before);
+    /* oxlint-enable typescript/no-unsafe-type-assertion */
   }
 
   /** Drops steps that hold nothing any more, as after the server refused their action. */
@@ -501,7 +513,8 @@ export function createUndoManager<S extends SchemaShape>(
       waiting.delete(seq);
       const shown = part.paths;
       amend(part, committed, transformed);
-      part.action = transformed || replacedOther(shown, part.paths) ? "amended" : "same";
+      part.action = "answered";
+      for (const [path, entry] of part.paths) entry.same = sameEffect(path, shown.get(path), entry, committed);
       dropEmpty();
     } else if (undo !== undefined) {
       undoing.delete(seq);
@@ -527,12 +540,29 @@ export function createUndoManager<S extends SchemaShape>(
     }
   }
 
-  /** Forgets the replacements an undo made that is about to be taken back: what they replaced comes back at its own place. */
-  function forgetInserted(undone: Part): void {
+  /**
+   * Forgets the replacements an undo made that is about to be taken back: what they replaced comes
+   * back at its own place. One deleted since, as by a later undo or redo, is not taken back: it
+   * still stands for what it replaced, which stays deleted too.
+   */
+  function forgetInserted(undone: Part, part: Part): void {
     for (const [path, { before, after, ids, ranges }] of undone.paths) {
-      if (!(before instanceof ListState || before instanceof TextState) || !(after instanceof ListState || after instanceof TextState)) continue;
-      const inserted = new Set([...ids, ...idsIn(ranges)].filter((id) => !before.has(id) && after.has(id)).map(idKey));
-      if (inserted.size > 0) forgetReplacements(path, (id) => inserted.has(idKey(id)));
+      const collection = collections[path];
+      if (!(collection instanceof RuntimeList || collection instanceof RuntimeText)) continue;
+      /* oxlint-disable typescript/no-unsafe-type-assertion -- List and Text paths keep their own snapshots. */
+      const from = before as ListState<JsonValue> | TextState, to = after as ListState<JsonValue> | TextState;
+      /* oxlint-enable typescript/no-unsafe-type-assertion */
+      const now = collection.state, back = new Set<string>(), gone = new Set<string>();
+      for (const id of [...ids, ...idsIn(ranges)]) {
+        if (!from.has(id) && to.has(id)) (now.has(current(path, id, undone.stamp, now)) ? back : gone).add(idKey(id));
+      }
+      const did = part.paths.get(path);
+      if (did !== undefined && gone.size > 0) {
+        for (const id of [...did.ids, ...idsIn(did.ranges)]) {
+          if (gone.has(idKey(current(path, id, part.stamp, to)))) did.kept.add(idKey(id));
+        }
+      }
+      if (back.size > 0) forgetReplacements(path, (id) => back.has(idKey(id)));
     }
   }
 
@@ -541,6 +571,21 @@ export function createUndoManager<S extends SchemaShape>(
       elements.get(path)!.set(old, replacements.filter(({ id }) => !gone(id)));
     }
     for (const [old, id] of positions.get(path) ?? []) if (gone(id)) positions.get(path)!.delete(old);
+  }
+
+  /**
+   * Whether an earlier undo that is still to be finished wrote this Map entry, or Value: an undo that
+   * replaced it then went on from there, and nothing of another writer's is to be given back.
+   */
+  function wroteByUndo(path: string, key: string, entry: JsonValue | undefined): boolean {
+    return unfinished.some(({ undone }) => {
+      const wrote = undone.paths.get(path);
+      if (wrote === undefined) return false;
+      /* oxlint-disable typescript/no-unsafe-type-assertion -- Map paths keep MapState snapshots, Value paths their JSON value. */
+      if (!(collections[path] instanceof RuntimeMap)) return jsonEquals(wrote.after, entry);
+      return (wrote.keys.has(key) || wrote.fields.has(key)) && sameEntry((wrote.after as MapState<JsonValue>).get(key), entry);
+      /* oxlint-enable typescript/no-unsafe-type-assertion */
+    });
   }
 
   /**
@@ -565,22 +610,56 @@ export function createUndoManager<S extends SchemaShape>(
         const from = reverted.before as MapState<JsonValue>, to = reverted.after as MapState<JsonValue>;
         /* oxlint-enable typescript/no-unsafe-type-assertion */
         for (const key of new Set([...did.keys, ...did.fields.keys()])) {
-          if (!sameEntry(from.get(key), after.get(key)) || !sameEntry(to.get(key), before.get(key))) continue;
+          if (!sameEntry(to.get(key), before.get(key)) ||
+            !(sameEntry(from.get(key), after.get(key)) || wroteByUndo(path, key, from.get(key)))) continue;
           for (const { keys, fields } of [did, reverted]) { keys.delete(key); fields.delete(key); }
         }
       } else if (collection instanceof RuntimeList || collection instanceof RuntimeText) {
-        // With the same action, the undo named the right elements; it can only have missed some.
-        if (part.action === "same" && reverts({ ...part, paths: new Map([[path, did]]) }, undo.after).length === 0) drop();
-        else if (collection instanceof RuntimeList) {
-          /* oxlint-disable typescript/no-unsafe-type-assertion -- List paths keep ListState snapshots. */
-          const before = did.before as ListState<JsonValue>, from = reverted.before as ListState<JsonValue>, to = reverted.after as ListState<JsonValue>;
-          /* oxlint-enable typescript/no-unsafe-type-assertion */
-          const gone = new Set(did.ids.filter((id) => !before.has(id) && from.has(id) && !to.has(id)).map(idKey));
-          for (const { ids } of [did, reverted]) ids.splice(0, Infinity, ...ids.filter((id) => !gone.has(idKey(id))));
-        }
-      } else if (jsonEquals(reverted.before, did.after) && jsonEquals(reverted.after, did.before)) drop();
+        // With the same effect, the undo named the right elements; it can only have missed some.
+        if (did.same && reverts({ ...part, paths: new Map([[path, did]]) }, undo.after).length === 0) drop();
+        else dropReverted(path, did, reverted, part.stamp, undo);
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Value paths keep their JSON value as state.
+      } else if (jsonEquals(reverted.after, did.before) && (jsonEquals(reverted.before, did.after) || wroteByUndo(path, "", reverted.before as JsonValue))) drop();
     }
     return reverts(undone, undo.after).length > 0 || reverts(part, undo.after).length > 0 ? undone : undefined;
+  }
+
+  /**
+   * Takes the elements `undone` put back as they were, or took away again, out of it and of `did`,
+   * so that they are not undone twice: that would lose what the writer has changed in them since.
+   */
+  function dropReverted(path: string, did: PathStep, undone: PathStep, stamp: number, { operations }: HistoryStep<S>): void {
+    // Where moved text belongs is not told by its elements alone.
+    if (did.copies.length > 0 || undone.copies.length > 0) return;
+    /* oxlint-disable typescript/no-unsafe-type-assertion -- List and Text paths keep their own snapshots. */
+    const before = did.before as ListState<JsonValue> | TextState, after = did.after as ListState<JsonValue> | TextState;
+    const from = undone.before as ListState<JsonValue> | TextState, to = undone.after as ListState<JsonValue> | TextState;
+    /* oxlint-enable typescript/no-unsafe-type-assertion */
+    const anchors = new Map(operations.flatMap((operation) =>
+      operation.type === "list/insert" && operation.path === path ? [[idKey(operation.id), operation.before] as const] : []));
+    const restored = (id: Readonly<ElementId>, back: Readonly<ElementId>): boolean => {
+      if (!jsonEquals(before.valueFor(id), to.valueFor(back))) return false;
+      if (before instanceof ListState) {
+        const anchor = anchors.get(idKey(back));
+        return anchor !== undefined && anchor !== null && equalsId(anchor, before.positionFor(id));
+      }
+      if (!(to instanceof TextState)) return false;
+      const was = before.embedOf(id), is = to.embedOf(back);
+      return jsonEquals(before.attributesOf(id), to.attributesOf(back)) && jsonEquals(before.blockAttributesOf(id), to.blockAttributesOf(back)) &&
+        was?.key === is?.key && jsonEquals(was?.value, is?.value);
+    };
+    const done = new Set<string>();
+    for (const id of [...did.ids, ...idsIn(did.ranges)]) {
+      const was = before.has(id), is = after.has(id);
+      if (!was && from.has(id) && !to.has(id)) done.add(idKey(id));
+      if (!was || is) continue;
+      const back = current(path, id, stamp, to);
+      if (!from.has(back) && to.has(back) && restored(id, back)) done.add(idKey(id)).add(idKey(back));
+    }
+    for (const { ids, ranges } of [did, undone]) {
+      ids.splice(0, Infinity, ...ids.filter((id) => !done.has(idKey(id))));
+      ranges.splice(0, Infinity, ...[...idsIn(ranges)].filter((id) => !done.has(idKey(id))).map((start) => ({ start, count: 1 })));
+    }
   }
 
   /**
@@ -591,7 +670,7 @@ export function createUndoManager<S extends SchemaShape>(
   function finishUndos(): void {
     while (unfinished.length > 0 && waiting.size === 0 && undoing.size === 0 && doc.replayConflict === null) {
       const { part, undone, redo } = unfinished.shift()!, trip: Travel = {};
-      forgetInserted(undone);
+      forgetInserted(undone, part);
       try {
         revertParts([undone, part], trip);
       } catch (error) {
@@ -688,7 +767,7 @@ export function createUndoManager<S extends SchemaShape>(
       } else if (was && !is) {
         // Reinsert at its old place: right after its last position, which is a known tombstone.
         const anchor = before.positionFor(id), value = before.valueFor(id);
-        if (!now.has(target) && now.knows(anchor)) {
+        if (!now.has(target) && now.knows(anchor) && !entry.kept.has(idKey(id))) {
           writes.push(() => {
             const inserted = writer.insertAfter(anchor, value);
             // The new element stands for the old one and, for move checks, for its old position.
@@ -1063,10 +1142,10 @@ export function createUndoManager<S extends SchemaShape>(
     originalOf: (id: Readonly<ElementId>) => Readonly<ElementId>, mark: MarkWriter
   ): (() => void)[] {
     const byKey = new Map<string, { readonly start: Cursor; readonly end: Cursor }[]>();
-    const known = ({ anchor }: Cursor) => anchor === null || now.knows(anchor);
     for (const { start, end, key } of entry.marks) {
-      // On text whose insertion was refused or cancelled, the mark was cancelled too: nothing to take back.
-      if (!known(start) || !known(end)) continue;
+      // On text whose insertion was refused or cancelled, the mark was cancelled too, as is one whose ends
+      // the server put in another order: nothing to take back.
+      if (!now.canMark(start, end)) continue;
       const ranges = byKey.get(key) ?? [];
       ranges.push({ start, end });
       byKey.set(key, ranges);

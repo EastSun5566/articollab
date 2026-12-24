@@ -944,6 +944,12 @@ export class TextState {
     return ids;
   }
 
+  /** Whether a mark can go from `start` to `end`: both are known here, in this order. */
+  canMark(start: Cursor, end: Cursor): boolean {
+    const known = ({ anchor }: Cursor) => anchor === null || this.knows(anchor);
+    return known(start) && known(end) && gapRank(this.idList, start) < gapRank(this.idList, end);
+  }
+
   /** Whether `other` has the same elements, values and embeds, so only marks can differ. */
   private sameContent(other: TextState): boolean {
     return this.idList === other.idList && this.valueStore === other.valueStore && this.embedsById === other.embedsById;
