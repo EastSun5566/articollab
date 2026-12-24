@@ -2,7 +2,7 @@ import type { ClientBatch, JsonValue } from "@articollab/core";
 import { isJsonObject } from "@articollab/core/adapter";
 import type { SyncSubscription, SyncTransport } from "./client.ts";
 import { syncRequestError, SyncResponseError } from "./errors.ts";
-import { PROTOCOL_PARAMETER, SYNC_PROTOCOL } from "./protocol.ts";
+import { BASE_PROTOCOL, PROTOCOL_PARAMETER, SYNC_PROTOCOL } from "./protocol.ts";
 import { readServerSentEvents } from "./sse.ts";
 
 export interface HttpTransportOptions {
@@ -51,29 +51,29 @@ export function createHttpTransport(options: HttpTransportOptions): SyncTranspor
   // Read once: a native fetch must not be called as a method of the options object.
   const fetch = options.fetch ?? globalThis.fetch;
   /**
-   * A route's URL, naming this release's sync protocol. A query parameter rather than a header:
+   * A route's URL, naming the sync protocol the request speaks. A query parameter rather than a header:
    * browsers send a header of their own only after a CORS preflight the server may not allow.
    */
-  const address = (path: string) => {
+  const address = (path: string, protocol = BASE_PROTOCOL) => {
     const url = new URL(path, base);
-    url.searchParams.append(PROTOCOL_PARAMETER, String(SYNC_PROTOCOL));
+    url.searchParams.append(PROTOCOL_PARAMETER, String(protocol));
     return url;
   };
 
-  async function request(path: string, status: number, init: RequestInit = {}): Promise<string> {
+  async function request(path: string, status: number, init: RequestInit = {}, protocol?: number): Promise<string> {
     const headers = new Headers(await options.headers?.());
     new Headers(init.headers).forEach((value, name) => { headers.set(name, value); });
-    const response = await fetch(address(path), { ...init, headers });
+    const response = await fetch(address(path, protocol), { ...init, headers });
     const message = await response.text(); // Consume every body, including errors.
     if (response.status !== status) throw readRequestError(response.status, message);
     return message;
   }
-  const post = (path: string, status: number, body: unknown) =>
-    request(path, status, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const post = (path: string, status: number, body: unknown, protocol?: number) =>
+    request(path, status, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, protocol);
 
   return {
     async register() { return readRegistration(parse(await post("clients", 201, {}), "registration")); },
-    async submit(batch: ClientBatch) { await post("batches", 204, batch); },
+    async submit(batch: ClientBatch) { await post("batches", 204, batch, batch.action === undefined ? undefined : SYNC_PROTOCOL); },
     async reject(batch: ClientBatch) { await post("rejections", 204, batch); },
     async publishPresence(clientId: string, state: JsonValue | null) { await post("presence", 204, { clientId, state }); },
     async commitsSince(watermark: number) {

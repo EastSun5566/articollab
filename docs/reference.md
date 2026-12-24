@@ -801,7 +801,7 @@ A `batch` or `write` entry whose commit has copies also has `copies`, as in [`hi
 #### Saved-data formats
 
 - Snapshots, client and server checkpoints and server log entries may name their format in a top-level `format` field, a positive integer. Data without one is format 1, which every release reads.
-- A release writes `format` only when the data needs a newer reader than 0.18. This release does so, as `format: 2`, for a server checkpoint or log entry that holds a commit with a [reason](#reasons). All other data it saves is format 1, without the field, as 0.18 and earlier saved it.
+- A release writes `format` only when the data needs a newer reader than 0.18. This release does so, as `format: 2`, for a server checkpoint or log entry that holds a commit with a [reason](#reasons), and as `format: 3`, for a client checkpoint with a pending batch that names an `action`. The server saves no action, so its data never needs format 3. All other data it saves is format 1, without the field, as 0.18 and earlier saved it.
 - `decodeSnapshot`, `decodeClientCheckpoint`, `decodeServerCheckpoint` and `decodeServerLogEntry` check `format` before anything else. One newer than `SAVED_DATA_FORMAT` throws `WireDecodeError` with `code: "newer_format"`, `path: "/format"` and that `format`. So do `createClient`, `createServer` and `connectSync`, which decode what they restore.
 - A `format` that is not a positive integer throws `WireDecodeError` without a `code`. A snapshot inside a checkpoint has no `format` of its own.
 - Releases 0.18 and earlier do not know `format`: given newer data, they throw `WireDecodeError` with the message `field is not allowed` at `/format`.
@@ -831,8 +831,8 @@ Import from `"@articollab/sync"`. It uses Core's document and adapter interfaces
 | `client.sync()`, `client.rejectPending()` | Run a pass now, or confirm cancellation of the pending batches that exist when called. Both resolve `true` on success. |
 | `client.rejectConflicting()` | Cancel, of the pending batches that exist when called, those that cannot apply, and submit the others. Resolves like `sync()`. |
 | `client.restartFromSnapshot()`, `client.on("status" \| "push", listener)`, `client.close()` | Recover from a gap without pending work, observe status or push-channel changes, stop polling, retries and push and close the store and transport. |
-| `createHttpTransport({ url, fetch?, headers? })` | A `SyncTransport` for the handler's routes under `url`. Every request URL carries `articollab-protocol=<SYNC_PROTOCOL>`. |
-| `SYNC_PROTOCOL` | The newest sync protocol version, which this release's transports speak. Its handlers also serve older ones. A custom transport sends it as the `articollab-protocol` URL parameter or the `Articollab-Protocol` header; with neither, a handler takes the request to speak protocol 1. |
+| `createHttpTransport({ url, fetch?, headers? })` | A `SyncTransport` for the handler's routes under `url`. Every request URL names its sync protocol: `articollab-protocol=3` for a batch with an `action`, `articollab-protocol=2` otherwise. |
+| `SYNC_PROTOCOL` | The newest sync protocol version this release's handlers serve, 3. They also serve older ones. A custom transport names the version it speaks in the `articollab-protocol` URL parameter or the `Articollab-Protocol` header: 3 to submit a batch with an `action`, and 2 for the rest, which servers of 0.19 and 0.20 serve too. With neither, a handler takes the request to speak protocol 1. |
 | `createWebSocketTransport({ url, WebSocket? })` | A `SyncTransport` over one socket to `url`, served by `handler.accept`. |
 | `createSyncHandler(schema, server, { authorize?, registered?, saveCheckpoint?, persist?, allowRejections?, maxBodySize?, heartbeatInterval?, maxEventStreams?, maxSockets?, presence? })` | A `SyncHandler`: a Fetch API handler for `clients`, `batches`, `commits`, `events` and, when enabled, `rejections` and `presence`. |
 | `handler.accept(socket, request)` | Serves one WebSocket with the same server, queue and presence as the routes; returns a `SyncConnection`. |
@@ -1061,7 +1061,7 @@ If `open` throws a `CheckpointLockedError` with a `holder`, the host treats that
 - Catch-up and event streams read commits only between queued writes and their saves, so no commit is served or pushed before it is saved.
 - Catch-up and subscription requests with malformed watermarks return 400. A valid watermark ahead of the server returns 409 with `{ error, code: "watermark_ahead" }` over HTTP and WebSocket. The client enters `"failed"` and keeps pending work. See [how to diagnose this](sync.md#status-and-failures).
 - A batch made under another [schema version](#schema-versions) returns 409 with `{ error, code: "schema_version" }` over HTTP and WebSocket. The client enters `"failed"` and keeps pending work; see [Deploying a new schema](recovery.md#deploying-a-new-schema).
-- A request names its sync protocol version, a positive integer, in the `articollab-protocol` URL parameter, as the transports send it, or in the `Articollab-Protocol` header. Without either, it speaks protocol 1, as clients of 0.18 and earlier do. The handler answers a version it does not serve with 409 and `{ error, code: "protocol_version", protocol: { oldest, newest } }`, before routing, and answers every message on such a socket the same way. Several different versions, or one that is not a positive integer, return 400. This release's transports speak protocol 2, `SYNC_PROTOCOL`, and its handlers serve 1 and 2. Protocol 2 adds `reason` to commits; a client of protocol 1 gets the same commits without it.
+- A request names its sync protocol version, a positive integer, in the `articollab-protocol` URL parameter, as the transports send it, or in the `Articollab-Protocol` header. Without either, it speaks protocol 1, as clients of 0.18 and earlier do. The handler answers a version it does not serve with 409 and `{ error, code: "protocol_version", protocol: { oldest, newest } }`, before routing, and answers every message on such a socket the same way. Several different versions, or one that is not a positive integer, return 400. This release's handlers serve 1 to 3, `SYNC_PROTOCOL`. Protocol 2 adds `reason` to commits; a client of protocol 1 gets the same commits without it. Protocol 3 adds `action` to batches. The transports speak it only to submit a batch that has one, and protocol 2 otherwise, so a client without actions works with a server of 0.19 or 0.20. Such a server refuses an action with `protocol_version`.
 - `authorize` receives the request and `{ action, clientId? }`; `false` answers 403. The actions are `register`, `submit`, `reject`, `catchUp`, `presence` and `resume`. For `resume`, `clientId` names the session to resume.
 - `POST resume` with `{ clientId }` answers, in the write queue, `{ snapshot, lastSeq }`: the current snapshot and the last batch sequence the server processed from that session. An unknown or closed session answers 409.
 - `registered(request, { clientId })` runs for each new session after it is saved and before the registration is answered, outside the write queue. If it throws or rejects, the session is closed, the close is saved and the request is answered with 500 `{ error: "Client session could not be recorded" }`. See [Authenticate writers](sync.md#authenticate-writers).
@@ -1108,6 +1108,7 @@ Messages are JSON objects. Each request has a non-negative integer `id`. Its rep
 | --- | --- | --- |
 | `{ id, type: "register" }` | `POST clients` | 201, `{ clientId, snapshot }` |
 | `{ id, type: "submit", batch }` | `POST batches` | 204 |
+| `{ id, type: "act", batch }` | `POST batches`, for a batch with an `action` | 204 |
 | `{ id, type: "reject", batch }` | `POST rejections` | 204; 404 unless `allowRejections` |
 | `{ id, type: "commits", since }` | `GET commits` | 200, the commits or `null` |
 | `{ id, type: "presence", clientId, state }` | `POST presence` | 204; 404 unless `presence` |
@@ -1133,7 +1134,7 @@ Messages are JSON objects. Each request has a non-negative integer `id`. Its rep
 
 #### Client
 
-- `createWebSocketTransport({ url, WebSocket? })` opens a socket on first use, with the global `WebSocket` unless you pass one. It adds `articollab-protocol=<SYNC_PROTOCOL>` to the URL's query and keeps the rest of the URL as written.
+- `createWebSocketTransport({ url, WebSocket? })` opens a socket on first use, with the global `WebSocket` unless you pass one. It adds `articollab-protocol=2` to the URL's query and keeps the rest of the URL as written. A batch with an `action` goes as an `act` message on the same socket. A server from before protocol 3 answers that with 404, which the transport reports as `SyncRequestError` with status 409 and `code: "protocol_version"`.
 - `url` is a `string`, a `URL` or a function returning either, read before each connection. A fixed URL that is not valid throws `TypeError`.
 - When the socket closes, waiting requests reject as retryable and the subscription ends. The next request opens a new socket.
 - A status other than the expected one throws `SyncRequestError`. An invalid message from the server fails the client.

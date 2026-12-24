@@ -52,20 +52,20 @@ function newerFormat(format: number) {
 }
 
 describe("saved data format", () => {
-  it("reads format 2, which adds the reasons of commits, and format 1, which 0.18 and earlier wrote without naming it", () => {
-    assert.equal(SAVED_DATA_FORMAT, 2);
+  it("reads format 3, which adds the actions of pending batches, format 2, which adds the reasons of commits, and format 1, which 0.18 and earlier wrote without naming it", () => {
+    assert.equal(SAVED_DATA_FORMAT, 3);
   });
 
   for (const [name, data, decode] of kinds) {
     describe(name, () => {
       it("refuses a newer format by code, before fields this release does not know", () => {
         // A newer release may add fields and change values; the format is still reported first.
-        assert.throws(() => decode({ ...data, format: 3, addedLater: true }), newerFormat(3));
+        assert.throws(() => decode({ ...data, format: 4, addedLater: true }), newerFormat(4));
         assert.throws(() => decode({ format: 7 }), newerFormat(7));
       });
 
       it("reads a format it knows as if none were named", () => {
-        for (const format of [1, 2]) assert.deepEqual(decode({ ...data, format }), decode(data));
+        for (const format of [1, 2, 3]) assert.deepEqual(decode({ ...data, format }), decode(data));
       });
 
       it("refuses a format that is not a positive integer, without the code", () => {
@@ -90,16 +90,16 @@ describe("saved data format", () => {
   });
 
   it("refuses newer data where a client or server restores it", () => {
-    const client = { ...saved.clientCheckpoint, format: 3 };
+    const client = { ...saved.clientCheckpoint, format: 4 };
     assert.throws(
       () => api.createClient(Saved, { clientId: String(saved.clientCheckpoint.clientId), checkpoint: unchecked(client), onBatch() {} }),
-      newerFormat(3),
+      newerFormat(4),
     );
-    assert.throws(() => api.createServer(Saved, { checkpoint: unchecked({ ...saved.serverCheckpoint, format: 3 }) }), newerFormat(3));
+    assert.throws(() => api.createServer(Saved, { checkpoint: unchecked({ ...saved.serverCheckpoint, format: 4 }) }), newerFormat(4));
     assert.throws(() => api.createServer(Saved, {
       checkpoint: unchecked(saved.serverLog.base),
-      log: unchecked([...saved.serverLog.entries.slice(0, 2), { ...saved.serverLog.entries[2], format: 3 }]),
-    }), newerFormat(3));
+      log: unchecked([...saved.serverLog.entries.slice(0, 2), { ...saved.serverLog.entries[2], format: 4 }]),
+    }), newerFormat(4));
   });
 
   it("refuses a newer checkpoint in connectSync before contacting the server", async () => {
@@ -109,11 +109,11 @@ describe("saved data format", () => {
       calls.push(String(name));
       if (name !== "close") throw new Error("the server is not contacted");
     } }) as SyncTransport; // oxlint-disable-line typescript/no-unsafe-type-assertion -- Every method is recorded.
-    const newer = { ...saved.clientCheckpoint, format: 3 };
+    const newer = { ...saved.clientCheckpoint, format: 4 };
     let cleared = false;
     const store = { load: () => Promise.resolve(newer), save: () => Promise.resolve(), clear: () => { cleared = true; return Promise.resolve(); }, close() {} };
-    await assert.rejects(connectSync(Saved, { transport, store }), newerFormat(3));
-    await assert.rejects(connectSync(Saved, { transport, checkpoint: unchecked(newer) }), newerFormat(3));
+    await assert.rejects(connectSync(Saved, { transport, store }), newerFormat(4));
+    await assert.rejects(connectSync(Saved, { transport, checkpoint: unchecked(newer) }), newerFormat(4));
     assert.deepEqual(calls.filter((name) => name !== "close"), []);
     assert.equal(cleared, false);
   });

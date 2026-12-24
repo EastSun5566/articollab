@@ -483,7 +483,7 @@ If `sync.error` is a `SyncRequestError` with `code: "watermark_ahead"`, the clie
 
 If `sync.error` is a `SyncRequestError` with `code: "schema_version"`, this writer's code is on another [schema version](reference.md#schema-versions) than the server's. Ask the user to reload; see [Deploying a new schema](recovery.md#deploying-a-new-schema).
 
-If `sync.error` is a `SyncRequestError` with `code: "protocol_version"`, the client and the server come from Articollab releases whose sync protocols do not overlap. Retrying cannot help. Pending work and the checkpoint are kept, so ask the user to reload once the app is updated, or update the server. A new client gets the same error from `connectSync()` itself.
+If `sync.error` is a `SyncRequestError` with `code: "protocol_version"`, the client and the server come from Articollab releases whose sync protocols do not overlap, or the client sent an action to a server from before 0.21. Retrying cannot help. Pending work and the checkpoint are kept, so ask the user to reload once the app is updated, or update the server. A new client gets the same error from `connectSync()` itself.
 
 A checkpoint saved by a newer release, in `store` or `checkpoint`, makes `connectSync()` reject with `WireDecodeError` and `code: "newer_format"` before it contacts the server. Keep the checkpoint and ask the user to reload once the app is updated. See [Saved-data formats](reference.md#saved-data-formats).
 

@@ -73,8 +73,8 @@ async function socketReply(port: number, query: string, message: Record<string, 
 }
 
 describe("sync protocol versions", () => {
-  it("names this release's protocol on every request of both transports", { timeout: 10_000 }, async (t) => {
-    assert.equal(SYNC_PROTOCOL, 2);
+  it("names protocol 2 on every request of both transports without actions", { timeout: 10_000 }, async (t) => {
+    assert.equal(SYNC_PROTOCOL, 3);
     const { seen, transports } = await host(t);
     for (const kind of ["http", "socket"]) {
       const sync = await connectSync(Board, { transport: transports[kind]!(), pollInterval: 0 });
@@ -111,7 +111,7 @@ describe("sync protocol versions", () => {
   for (const kind of ["http", "socket"]) {
     it(`refuses a new client of a protocol the server does not serve, over ${kind}`, { timeout: 10_000 }, async (t) => {
       const { speak, transports } = await host(t);
-      speak.version = "3";
+      speak.version = "4";
       await assert.rejects(connectSync(Board, { transport: transports[kind]!(), pollInterval: 0, push: false }), (error) => {
         assert.ok(error instanceof SyncRequestError);
         assert.deepEqual([error.status, error.code, error.retryable], [409, "protocol_version", false]);
@@ -129,7 +129,7 @@ describe("sync protocol versions", () => {
       sync.doc.state.items.push("sent");
       assert.equal(await sync.sync(), true);
       // The server is replaced by one that no longer serves this client's protocol.
-      speak.version = "3";
+      speak.version = "4";
       restart();
       sync.doc.state.items.push("kept");
       // Over a socket, the request that finds it closed is retried, on a new socket.
@@ -148,13 +148,13 @@ describe("sync protocol versions", () => {
   it("answers before routing, and names the versions it serves", async (t) => {
     const { handle, port } = await host(t);
     const refusal = { error: "The client speaks a sync protocol version the server does not serve", code: "protocol_version",
-      protocol: { oldest: 1, newest: 2 } };
+      protocol: { oldest: 1, newest: 3 } };
     for (const path of ["clients", "commits?since=0", "no-such-route"]) {
-      const response = await handle(new Request(`http://sync.test/api/${path}`, { headers: { "Articollab-Protocol": "3" } }));
+      const response = await handle(new Request(`http://sync.test/api/${path}`, { headers: { "Articollab-Protocol": "4" } }));
       assert.equal(response.status, 409, path);
       assert.deepEqual(await response.json(), refusal);
     }
-    assert.deepEqual(await socketReply(port, "?articollab-protocol=3", { id: 7, type: "register" }), { id: 7, status: 409, body: refusal });
+    assert.deepEqual(await socketReply(port, "?articollab-protocol=4", { id: 7, type: "register" }), { id: 7, status: 409, body: refusal });
   });
 
   it("serves requests that name no protocol, as clients of 0.18 and earlier send them", async (t) => {

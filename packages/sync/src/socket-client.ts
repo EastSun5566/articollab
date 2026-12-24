@@ -1,8 +1,8 @@
 import type { ClientBatch, JsonValue } from "@articollab/core";
 import type { SyncSubscription, SyncTransport } from "./client.ts";
-import { syncRequestError, SyncResponseError } from "./errors.ts";
+import { PROTOCOL_VERSION, syncRequestError, SyncRequestError, SyncResponseError } from "./errors.ts";
 import { readRegistration, readResume } from "./http-client.ts";
-import { PROTOCOL_PARAMETER, SYNC_PROTOCOL } from "./protocol.ts";
+import { BASE_PROTOCOL, PROTOCOL_PARAMETER } from "./protocol.ts";
 import { isJsonObject } from "@articollab/core/adapter";
 
 /** The part of the standard `WebSocket` the transport uses. */
@@ -24,14 +24,14 @@ export interface WebSocketTransportOptions {
 }
 
 /**
- * `address` naming this release's sync protocol, as a WebSocket cannot carry a header for it. The
+ * `address` naming the sync protocol the socket speaks, as a WebSocket cannot carry a header for it. The
  * rest is kept as written: re-encoding the query could change a signed token in it.
  */
 function withProtocol(address: string): string {
   const hash = address.indexOf("#");
   const path = hash === -1 ? address : address.slice(0, hash);
   const separator = !path.includes("?") ? "?" : path.endsWith("?") || path.endsWith("&") ? "" : "&";
-  return `${path}${separator}${PROTOCOL_PARAMETER}=${SYNC_PROTOCOL}${hash === -1 ? "" : address.slice(hash)}`;
+  return `${path}${separator}${PROTOCOL_PARAMETER}=${BASE_PROTOCOL}${hash === -1 ? "" : address.slice(hash)}`;
 }
 
 /** The socket closed before a request was answered: the outcome is unknown, so the client retries. */
@@ -156,7 +156,15 @@ export function createWebSocketTransport(options: WebSocketTransportOptions): Sy
 
   return {
     async register() { return readRegistration(expect(await request({ type: "register" }), 201).body); },
-    async submit(batch: ClientBatch) { expect(await request({ type: "submit", batch }), 204); },
+    async submit(batch: ClientBatch) {
+      if (batch.action === undefined) { expect(await request({ type: "submit", batch }), 204); return; }
+      // Protocol 3's own message, as the socket named its protocol when it opened, maybe before the
+      // first action: reopening it would clear this writer's presence for everyone.
+      const answer = await request({ type: "act", batch });
+      // A server of an older protocol does not know the message.
+      if (answer.status === 404) throw new SyncRequestError(409, PROTOCOL_VERSION);
+      expect(answer, 204);
+    },
     async reject(batch: ClientBatch) { expect(await request({ type: "reject", batch }), 204); },
     async commitsSince(watermark: number) { return expect(await request({ type: "commits", since: watermark }), 200).body; },
     async resume(clientId: string) { return readResume(expect(await request({ type: "resume", clientId }), 200).body); },

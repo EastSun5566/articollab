@@ -3,13 +3,17 @@ import { PROTOCOL_VERSION, PROTOCOL_VERSION_MESSAGE } from "./errors.ts";
 import type { Reply } from "./socket-handler.ts";
 
 /**
- * The sync protocol version this release speaks. Both transports send it in every request URL, as
- * the `articollab-protocol` query parameter: browsers cannot set headers on a WebSocket, and a
- * header on a cross-origin fetch needs a CORS preflight. Handlers also read an
- * `Articollab-Protocol` header. A request without either speaks 1, as 0.18 and earlier did.
- * Protocol 2 adds `reason` to commits.
+ * The newest sync protocol version, which handlers of this release serve. Both transports name the
+ * one they speak in every request URL, as the `articollab-protocol` query parameter: browsers cannot
+ * set headers on a WebSocket, and a header on a cross-origin fetch needs a CORS preflight. Handlers
+ * also read an `Articollab-Protocol` header. A request without either speaks 1, as 0.18 and earlier
+ * did. Protocol 2 adds `reason` to commits. Protocol 3 adds `action` to batches; only submitting one
+ * speaks it, so that a client without actions works with servers of 0.19 and 0.20.
  */
-export const SYNC_PROTOCOL = 2;
+export const SYNC_PROTOCOL = 3;
+
+/** The protocol version of every request but the submission of an action. */
+export const BASE_PROTOCOL = 2;
 
 /** The oldest protocol version handlers of this release still serve. */
 const OLDEST_PROTOCOL = 1;

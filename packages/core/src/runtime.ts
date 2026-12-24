@@ -65,7 +65,7 @@ import type {
   ValueSchema,
 } from "./schema.ts";
 import { SchemaVersionError } from "./schema.ts";
-import { decodeClientCheckpoint, decodeServerCheckpoint, decodeServerLogEntry, formatField } from "./wire.ts";
+import { decodeClientCheckpoint, decodeServerCheckpoint, decodeServerLogEntry, formatField, pendingFormatField } from "./wire.ts";
 import { clientNumber } from "./client-id.ts";
 import { assertClientBatchNamespace } from "./namespace.ts";
 import {
@@ -383,6 +383,8 @@ export type ServerLogEntry<S extends SchemaShape = SchemaShape> =
   };
 
 export interface ClientCheckpoint<S extends SchemaShape = SchemaShape> {
+  /** The saved-data format, when a pending batch names an action, which needs a newer reader than 0.20. */
+  readonly format?: number;
   readonly clientId: string;
   readonly snapshot: DocumentSnapshot<S>;
   /** Last emitted local batch sequence, including still-pending batches. */
@@ -1212,6 +1214,7 @@ export class ClientDocument<S extends SchemaShape> {
       lastLocalSeq: this.nextSeq - 1,
       pendingBatches: Object.freeze([...this.pendingBatches]),
       lastBunchSeqs,
+      ...pendingFormatField(this.pendingBatches),
     });
   }
 
