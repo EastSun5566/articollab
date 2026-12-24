@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [0.20.0](https://github.com/EastSun5566/articollab/compare/v0.19.0...v0.20.0) (2026-12-24)
+
+### Upgrading from 0.19
+
+* Request, commit and saved-data formats are unchanged, so clients and servers can upgrade in either order and roll back. An object you write yourself for the `SyncClient` type, such as a test double, needs the new `rejectConflicting()`. See the [upgrade guide](docs/upgrading.md#upgrading-from-019-to-020).
+
+### Features
+
+* **sync:** Cancel only the edits a refusal affects: `rejectConflicting()` cancels the pending batches that can no longer apply and submits the others. `rejectPending()` still cancels all of them ([#190](https://github.com/EastSun5566/articollab/pull/190)).
+
+### Bug Fixes
+
+* **core:** `undo()` no longer throws `Unknown text mark anchor` after text was refused and a mark on it cancelled ([#190](https://github.com/EastSun5566/articollab/pull/190)).
+* The Review starter checks the board each batch leaves, so no operation can put a third card in Doing or list a card twice, and the page says why an edit was undone ([#188](https://github.com/EastSun5566/articollab/pull/188)).
+* A writer of the Review starter whose later edits depend on a refused one can go on editing. Before, the page stayed blocked, also after a reload ([#189](https://github.com/EastSun5566/articollab/pull/189)).
+
 ## [0.19.0](https://github.com/EastSun5566/articollab/compare/v0.18.0...v0.19.0) (2026-12-23)
 
 ### Upgrading from 0.18

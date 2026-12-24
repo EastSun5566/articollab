@@ -11,6 +11,12 @@ New operation types are different: a runtime that does not know an operation rej
 
 Keep the original checkpoints until you no longer need to roll back. Once saved data contains a new operation, rolling back means restoring those backups, not just installing the old package.
 
+## Upgrading from 0.19 to 0.20
+
+Request, commit and saved-data formats are unchanged. Upgrade clients and servers in either order, and roll back without a backup.
+
+A `blocked` sync client has a new way to go on: [`rejectConflicting()`](sync.md#status-and-failures) cancels only the edits that can no longer apply. It uses the same requests as `rejectPending()`, so it also works with a 0.19 server that has `allowRejections`. If your code or tests build their own object of type `SyncClient`, such as a test double, add the method.
+
 ## Upgrading from 0.18 to 0.19
 
 ### Sync protocol versions
