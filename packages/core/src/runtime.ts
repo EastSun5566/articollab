@@ -662,9 +662,12 @@ function transformEvent<TOperation extends Operation>(
   return Object.freeze({ batch, commit, dropped: Object.freeze(dropped), added: Object.freeze(added), ...reasonField(commit.reason) });
 }
 
-/** JSON equality would lose payload identity and signed-zero changes. */
+/**
+ * Whether two batches do the same, with payloads compared by `sameValue`. JSON equality would lose
+ * payload identity and signed-zero changes, so what depends on neither passes `jsonEquals`.
+ */
 function sameOperations(
-  left: readonly Operation[], right: readonly Operation[], allowValueChanges = false
+  left: readonly Operation[], right: readonly Operation[], sameValue: (left: unknown, right: unknown) => boolean = Object.is
 ): boolean {
   if (left.length !== right.length) return false;
   return left.every((operation, index) => {
@@ -672,15 +675,15 @@ function sameOperations(
     if (operation.path !== other.path) return false;
     switch (operation.type) {
       case "value/set":
-        return other.type === "value/set" && (allowValueChanges || Object.is(operation.value, other.value));
+        return other.type === "value/set" && sameValue(operation.value, other.value);
       case "list/insert":
         return other.type === "list/insert" && sameAnchor(operation.before, other.before) &&
-          equalsId(operation.id, other.id) && (allowValueChanges || Object.is(operation.value, other.value));
+          equalsId(operation.id, other.id) && sameValue(operation.value, other.value);
       case "list/delete":
         return other.type === "list/delete" && equalsId(operation.id, other.id);
       case "list/set":
         return other.type === "list/set" && equalsId(operation.id, other.id) &&
-          (allowValueChanges || Object.is(operation.value, other.value));
+          sameValue(operation.value, other.value);
       case "list/move":
         return other.type === "list/move" && equalsId(operation.id, other.id) &&
           sameAnchor(operation.before, other.before) && equalsId(operation.position, other.position);
@@ -710,17 +713,17 @@ function sameOperations(
           jsonEquals(operation.value, other.value);
       case "map/set":
         return other.type === "map/set" && operation.key === other.key &&
-          (allowValueChanges || Object.is(operation.value, other.value));
+          sameValue(operation.value, other.value);
       case "map/delete":
         return other.type === "map/delete" && operation.key === other.key;
       case "map/update":
         // The server applies an update to its own value, so the fields, not the result, must match.
         return other.type === "map/update" && operation.key === other.key && jsonEquals(operation, other);
       case "counter/add":
-        return other.type === "counter/add" && (allowValueChanges || operation.delta === other.delta);
+        return other.type === "counter/add" && sameValue(operation.delta, other.delta);
       case "counterMap/add":
         return other.type === "counterMap/add" && operation.key === other.key &&
-          (allowValueChanges || operation.delta === other.delta);
+          sameValue(operation.delta, other.delta);
       case "counterMap/delete":
         return other.type === "counterMap/delete" && operation.key === other.key;
       default:
@@ -1419,7 +1422,8 @@ export class ClientDocument<S extends SchemaShape> {
       const before = this.authoritativeStates;
       const { discarded, ownBatch, changed, exactAck } = this.receiveCommit(commit);
       if (ownBatch !== undefined && this.historyRecorder !== undefined) {
-        const same = exactAck || sameOperations(commit.operations, ownBatch.operations);
+        // Decoded objects are never the ones the batch has.
+        const same = exactAck || sameOperations(commit.operations, ownBatch.operations, jsonEquals);
         this.historyRecorder.answered({ batch: ownBatch, operations: same ? ownBatch.operations : commit.operations,
           before, after: this.authoritativeStates }, !same);
       }
@@ -1608,7 +1612,7 @@ export class ClientDocument<S extends SchemaShape> {
     // shortcut: matching own structure preserves IDs and Text; Value/List payloads may differ.
     // Both replays must be conflict-free; otherwise compare the entire visible prefix.
     const compareOwnPayloads = isOwnCommit && previous === null && conflict === null && sameHidden &&
-      sameOperations(commit.operations, this.pendingBatches[0]!.operations, true);
+      sameOperations(commit.operations, this.pendingBatches[0]!.operations, () => true);
     // shortcut: complete fixed-ID replay preserves untouched IDs/values. General moves compare in full.
     const compareRemoteTargets = !isOwnCommit && previous === null && conflict === null && sameHidden;
     // Each moved List has an entry. Only one move on that path with no pending work can use its ID.

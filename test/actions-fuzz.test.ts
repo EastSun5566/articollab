@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  CollectionConflictError, createClient, createServer, defineActions, defineDocument, list, map, text,
+  CollectionConflictError, createClient, createServer, createUndoManager, defineActions, defineDocument, list, map, text,
   type Action, type ClientBatch, type ClientDocument, type DocumentOperation, type DocumentState, type JsonValue, type PayloadSchema,
 } from "@articollab/core";
 
@@ -151,5 +151,35 @@ describe("action fuzz", () => {
       for (const { doc } of writers) { assert.equal(doc.replayConflict, null); assert.deepEqual(view(doc.state), final, `seed ${seed}`); }
     }
     assert.ok(hidden + refused > 0, "some pending work stopped fitting");
+  });
+
+  for (const more of [false, true]) it(`undoes everything one writer did offline, when the server did ${more ? "more than" : "the same as"} the page`, () => {
+    let undos = 0;
+    for (let seed = 1; seed <= 300; seed++) {
+      const next = random(seed);
+      const server = createServer(Page, { actions: more ? { script: { ...script, run(state: State, args: { seed: number; steps: number }, { refuse }) {
+        script.run(state, args, { user: undefined, refuse });
+        // So the undo made on the page cannot have reverted all of it.
+        if (args.seed % 2 === 0) state.cards.set(`server ${args.seed}`, { n: 1 });
+      } } } : actions });
+      const outbox: Batch[] = [];
+      const doc = createClient(Page, { clientId: server.openClient(), onBatch(batch) { outbox.push(batch); } });
+      const undo = createUndoManager(doc, { captureTimeout: 0 }), empty = view(doc.state);
+      const send = (most = Infinity) => { for (; most > 0 && outbox.length > 0; most--) doc.receive(server.receive(outbox.shift()!).commit); };
+      for (let step = 0; step < 14; step++) {
+        const kind = next(10);
+        // An edit made on top of what an unfinished undo wrote goes back to that: here each is finished first.
+        if (more && (kind < 5 || kind === 8)) send();
+        if (kind < 5) doc.act(script, { seed: next(100_000), steps: 1 + next(3) });
+        else if (kind < 8) { if (undo.undo()) undos++; } else if (kind === 8) undo.redo();
+        else send(1 + next(3));
+      }
+      send();
+      for (let left = 100; left > 0 && undo.undo(); left--) send();
+      // Undoing a move of a paragraph whose attributes the same step changed can leave them on the first one, as for plain edits.
+      const { blocks: _blocks, ...content } = view(doc.state), { blocks: _none, ...nothing } = empty;
+      assert.deepEqual(content, nothing, `seed ${seed}`);
+    }
+    assert.ok(undos > 300, String(undos));
   });
 });

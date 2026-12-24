@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  createClient, createServer, defineActions, defineDocument, list, map, PayloadValidationError, text,
+  createClient, createServer, createUndoManager, defineActions, defineDocument, list, map, PayloadValidationError, text,
   type ClientBatch, type ClientDocument, type CreateServerOptions, type DocumentOperation, type JsonValue,
   type PayloadSchema, type ServerDocument, type ServerLogEntry,
 } from "@articollab/core";
@@ -215,6 +215,7 @@ describe("actions", () => {
     const server = createServer(Letter, { actions: { sign } });
     const outbox: ClientBatch<DocumentOperation<typeof Letter.definition>>[] = [];
     const doc = createClient(Letter, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { outbox.push(batch); } });
+    const undo = createUndoManager(doc);
     server.write((state) => { state.body.insert(0, "!"); });
     doc.act(sign, null);
     doc.transact(() => { doc.state.body.format(0, 6, "bold", true); doc.state.body.insert(4, ","); });
@@ -222,6 +223,12 @@ describe("actions", () => {
     for (const commit of server.commitsSince(0)!) doc.receive(commit);
     assert.deepEqual(doc.state.body.toDelta(), [{ insert: "AnnDear,!" }]);
     assert.deepEqual(doc.checkpoint().snapshot, server.snapshot());
+
+    // Undo leaves the dropped mark alone too, also where another writer has set the same since.
+    server.write((state) => { state.body.format(0, 9, "bold", true); });
+    doc.receive(server.commitsSince(doc.checkpoint().snapshot.serverSeq)![0]!);
+    while (undo.undo());
+    assert.deepEqual(doc.state.body.toDelta(), [{ insert: "!", attributes: { bold: true } }]);
   });
 
   it("keeps what both runs start and end with when there is too much new content to compare", () => {

@@ -554,6 +554,7 @@ A non-number option throws `TypeError`, and an out-of-range one `RangeError`. A 
 
 - Once the server has answered an action, its step reverts what the server committed: a card the page showed as `#1` and the server made `#2` goes away as `#2`. An action the server refused leaves no step.
 - An action undone before the answer is sent, and so is its undo. If the undo did not revert exactly what the server committed, the manager makes another batch that takes back what the undo did wrong and reverts the rest. It does so once the server has answered every action and undo of this writer and pending replay is not blocked. One `redo()` brings back what both undos took.
+- Until then, a redo or a new edit can replace a Map entry or Value that such an undo wrote. Undoing that later goes back to what the undo wrote, not to what was there before the action.
 - An undo that no longer fits blocks pending replay as any plain edit does. `rejectConflicting()` cancels it, and the manager then undoes the action again.
 - `redo()` before that runs the action again. After it, redo writes back what the server had committed.
 - An action that shows nothing while it no longer fits stays on the undo stack. `undo()` skips it and takes the step before, and returns `false` if there is none, although `canUndo` is `true`.
