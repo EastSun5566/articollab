@@ -25,10 +25,10 @@ Import from `"@articollab/core"`; internal modules and example helpers are not p
 
 | API | Purpose |
 | --- | --- |
-| `defineDocument(definition, options?)`, `value(initialValue)`, `list<T>()`, `text(options?)`, `map<T>()`, `counter(initialValue = 0)`, `counterMap()` | Fixed typed schema; property keys are wire paths. `options.version` gives it a [version](#schema-versions). List, Text, Map and `counterMap()` start empty. `text({ marks, blocks, embeds })` lists the marks, paragraph attributes and embedded objects a Text accepts. |
+| `defineDocument(definition, options?)`, `value(initialValue)`, `list<T>()`, `text(options?)`, `map<T>()`, `counter(initialValue = 0)`, `counterMap()` | Fixed typed schema; property keys are wire paths. `options.version` gives it a [version](#schema-versions), and `options.user` says [what a user is](#the-user). List, Text, Map and `counterMap()` start empty. `text({ marks, blocks, embeds })` lists the marks, paragraph attributes and embedded objects a Text accepts. |
 | `SchemaVersionError` | Thrown by `server.receive()` for a batch made under another [schema version](#schema-versions). |
 | `value(initialValue, schema)`, `list(schema)`, `map(schema)`, `PayloadValidationError` | Validate every written payload with a Standard Schema, locally and on the server; the payload type comes from the schema. |
-| `createClient(schema, options)` | Requires nonempty `clientId` and `onBatch`; optional `snapshot` or `checkpoint`, never both. |
+| `createClient(schema, options)` | Requires nonempty `clientId` and `onBatch`; optional `snapshot` or `checkpoint`, never both, and `user`, for the page's run of [actions](#the-user). |
 | `doc.clientId` | The writer ID the client was created with, the `clientId` of its batches. Readable inside a transaction. |
 | `doc.state` | Readonly collection bindings; mutate through Value/List/Text/Map/Counter methods. |
 | `doc.transact(callback)` | Groups synchronous mutations and returns the callback result. |
@@ -57,7 +57,7 @@ Import from `"@articollab/core"`; internal modules and example helpers are not p
 | `createServer(schema, options?)` | Optional synchronous `resolve` and [`checks`](#checks), [`actions`](#actions) and `onActionError`, restore `checkpoint` and the `log` recorded after it, `maxHistory` (default 1000), `maxClients` (optional open-session bound), and `allowCustomClientNamespaces` (default false). |
 | `server.openClient()`, `server.closeClient(clientId)` | Issue a writer ID or permanently retire it; neither creates a commit. |
 | `server.listClients()` | Open sessions with the last batch the server processed from each, for finding idle writers. |
-| `server.receive(batch)`, `server.reject(batch)` | Process a batch or replay its original result; return `{ commit, replayed }`. |
+| `server.receive(batch, { user? })`, `server.reject(batch)` | Process a batch or replay its original result; return `{ commit, replayed }`. |
 | `server.write(edit)` | Make a trusted change on the server, in one batch the resolver does not see; returns `{ value, commit }`. See [Server writes](#server-writes). |
 | `server.snapshot()`, `server.checkpoint()`, `server.commitsSince(watermark)` | Late join, server restore, and complete ordered catch-up or `null`. |
 | `server.on("entry", listener)` | Subscribes to each session opened or closed and each new batch processed, as [log entries](#server-log); returns an unsubscribe function. |
@@ -146,6 +146,16 @@ The entrypoint also exports these types, grouped by role rather than implementat
 - A retry of the batch the server processed last still returns its original result. `server.reject()` does not check the version, so trusted code can cancel such a batch.
 - Readers are not checked: an older client can still receive commits, and is stopped at its first edit.
 - Upgrade the server first: the older server refuses batches with a version as invalid. See [Deploying a new schema](recovery.md#deploying-a-new-schema).
+
+#### The user
+
+`defineDocument(definition, { user })` declares who writes, as a Standard Schema that validates synchronously. Anything else throws `TypeError`. As for payloads, it only checks: rules get the value you passed, not a copy and not the schema's output.
+
+- `server.receive(batch, { user })` gives a new batch's user to `resolve`, the checks and the server's run of an action. One that the schema refuses throws `PayloadValidationError`, whose path is `["user"]`, before the version check, with state, sequences, sessions and history unchanged. So does a missing one, unless the schema accepts `undefined`.
+- A retry returns its original result without looking at the user. `server.reject()` and `server.write()` take none.
+- `createClient(schema, { user })` and `connectSync(schema, { user })` give it to the page's run of an action. A wrong one throws at once. Without one, `doc.act()` throws `PayloadValidationError` unless the schema accepts `undefined`; plain edits do not need it.
+- Without a declared user, rules get `undefined`, and passing one throws `TypeError`.
+- Batches, commits, checkpoints, the log and requests never hold it, and declaring it changes no format or protocol.
 
 #### Payload schemas
 
@@ -464,7 +474,7 @@ See [Stable positions with cursors](collections.md#stable-positions-with-cursors
 #### Defining
 
 - Each definition is `{ args, run }`. `args` is a Standard Schema that validates synchronously. As for payloads, it only checks: `run` gets the arguments passed, never a transformed output.
-- `run(state, args, { refuse })` edits `state`, synchronously, and returns nothing. A returned value, a promise included, throws `TypeError` and undoes the edits.
+- `run(state, args, { user, refuse })` edits `state`, synchronously, and returns nothing. A returned value, a promise included, throws `TypeError` and undoes the edits.
 - `refuse(code, detail?)` needs a non-empty `code`, and a `detail` that is any JSON value. It throws to end the run, and the action is refused even if `run` catches that. Calling it after `run` returned throws and refuses nothing.
 - An empty name, a missing `run` or an `args` that is not a Standard Schema throws `TypeError`.
 
@@ -631,7 +641,7 @@ An operation that is well formed but cannot apply to the current state is a coll
 
 #### Resolvers
 
-- An optional `resolve({ batch, snapshot, state, concurrent, explain })` sees every new client batch except the [actions](#actions) the server runs. It gets owned frozen batch containers and the authoritative document before the batch, as a snapshot and as `state`, and the [commits its writer had not seen](#concurrent-changes) as `concurrent`.
+- An optional `resolve({ batch, user, snapshot, state, concurrent, explain })` sees every new client batch except the [actions](#actions) the server runs. It gets [who sent the batch](#the-user), owned frozen batch containers and the authoritative document before the batch, as a snapshot and as `state`, and the [commits its writer had not seen](#concurrent-changes) as `concurrent`.
 - `state` reads like a client's `doc.state` and shares the server's immutable state, so building it costs O(number of paths), not O(document). Its collections throw `TypeError` on any edit. `snapshot` is built on first read.
 - Return the original operations to accept, any valid operation array to transform, or `[]` to reject the effect.
 - A `map/update` names only some fields. To check the value it leaves, `applyMapUpdate(value, operation)` computes it as the server does, or returns `undefined` if the update does not apply to `value`. A policy that checks `map/set` and lets every other operation through also lets `map/update` through unchecked.
@@ -643,7 +653,7 @@ An operation that is well formed but cannot apply to the current state is a coll
 
 - `checks` is an object of named checks, `{ paths, test }`. `createServer()` throws `TypeError` for a check without a name, a `test` function or at least one path, and `Error` for an unknown path.
 - They run in `server.receive()` for a new batch, after the resolver, or the server's run of an [action](#actions), and after its operations applied. A check runs only when one of those operations is at one of its `paths`. Checks run in the object's order, until one refuses.
-- `test({ batch, before, after, reject })` gets the batch as its writer sent it, and the document before the batch and as the batch would leave it, both read-only like a resolver's `state`. Building them costs O(number of paths), and they share the server's state, so what a check reads is what it costs.
+- `test({ batch, user, before, after, reject })` gets the batch as its writer sent it, [who sent it](#the-user), and the document before the batch and as the batch would leave it, both read-only like a resolver's `state`. Building them costs O(number of paths), and they share the server's state, so what a check reads is what it costs.
 - `reject(detail?)` refuses the whole batch and ends the check by throwing. The server commits no operations, as if the resolver had returned `[]`, with a [reason](#reasons). A check that catches what `reject()` throws still refuses. Calling it after `test` returned throws and refuses nothing.
 - `test` must return nothing. A boolean does not compile, and any returned value, a promise included, throws `TypeError` from `receive()`, because it would otherwise let every batch through.
 - A `test` that throws anything else makes `receive()` throw it and, like a throwing resolver, leaves state, sequences, retry entries and history unchanged.
@@ -871,7 +881,7 @@ Import from `"@articollab/sync"`. It uses Core's document and adapter interfaces
 
 | API | Purpose |
 | --- | --- |
-| `connectSync(schema, { transport, checkpoint?, save?, store?, pollInterval?, retry?, push?, pushTimeout?, presence?, resume? })` | Creates or restores a `ClientDocument` that owns its `onBatch` and returns a `SyncClient`. Without `checkpoint`, or a checkpoint in `store`, it registers a session. |
+| `connectSync(schema, { transport, user?, checkpoint?, save?, store?, pollInterval?, retry?, push?, pushTimeout?, presence?, resume? })` | Creates or restores a `ClientDocument` that owns its `onBatch` and returns a `SyncClient`. Without `checkpoint`, or a checkpoint in `store`, it registers a session. |
 | `openIndexedDbStore({ database, key, slots?, indexedDB?, locks? })`, `openFileStore(path, { locks?, fs? })` | Open a `CheckpointStore` after taking an exclusive lock; a lock held elsewhere throws `CheckpointLockedError`. The IndexedDB store is an `IndexedDbCheckpointStore` with the `slot` and `key` it took. |
 | `client.doc`, `client.status`, `client.error`, `client.push` | The document, the current `SyncStatus`, the failure while `status` is `"failed"`, and the push channel's `SyncPushState`. |
 | `client.sync()`, `client.rejectPending()` | Run a pass now, or confirm cancellation of the pending batches that exist when called. Both resolve `true` on success. |
@@ -883,10 +893,10 @@ Import from `"@articollab/sync"`. It uses Core's document and adapter interfaces
 | `createSyncHandler(schema, server, { authorize?, registered?, saveCheckpoint?, persist?, allowRejections?, maxBodySize?, heartbeatInterval?, maxEventStreams?, maxSockets?, presence? })` | A `SyncHandler`: a Fetch API handler for `clients`, `batches`, `commits`, `events` and, when enabled, `rejections` and `presence`. |
 | `handler.accept(socket, request)` | Serves one WebSocket with the same server, queue and presence as the routes; returns a `SyncConnection`. |
 | `handler.notify()` | Pushes commits applied without the handler to open event streams and subscribed sockets. |
-| `handler.restore(snapshot)` | Restores the document to a snapshot as a new commit, saved and pushed; see [Versions and restore](sync.md#versions-and-restore). |
+| `handler.restore(snapshot, { user? })` | Restores the document to a snapshot as a new commit, saved and pushed; see [Versions and restore](sync.md#versions-and-restore). |
 | `handler.close()` | Ends event streams and sockets, answers later requests with 503 and resolves once accepted writes are saved. |
 | `createSyncHost(schema, { open, authorizeDocument?, authorize?, registered?, documentId?, idleTimeout?, maxDocuments?, onError?, forward?, … })` | A `SyncHost`: one handler for every document of a schema, each opened on first use and unloaded when idle; see [Sync host](#sync-host). It takes the handler's options except `saveCheckpoint` and `persist`. |
-| `host.accept(socket, request)`, `host.use(id, work)`, `host.restore(id, snapshot)`, `host.holderOf(request)`, `host.documents`, `host.close()` | Serve a WebSocket for the document its URL names, run a server-side change, restore a document to a snapshot, find the host that holds a request's document, list the open documents, unload them all. |
+| `host.accept(socket, request)`, `host.use(id, work)`, `host.restore(id, snapshot, { user? })`, `host.holderOf(request)`, `host.documents`, `host.close()` | Serve a WebSocket for the document its URL names, run a server-side change, restore a document to a snapshot, find the host that holds a request's document, list the open documents, unload them all. |
 | `SyncRequestError` | A sync request answered with an unexpected status, with `status` and `retryable`. Its `code` is `"watermark_ahead"` when the server reports that the requested watermark is newer than its current sequence, `"schema_version"` when it refused a batch made under another [schema version](#schema-versions), `"protocol_version"` when it does not serve the client's sync protocol, and `undefined` otherwise. The sync client retries HTTP 408, 429 and 5xx, as well as network failures during a pass. |
 | `openServer(schema, store, options?)`, `persistServer(server, store, options?)` | Restore a server from a `ServerStore` and keep the store up to date, or keep it up to date for a server you created; see [Server persistence](#server-persistence). |
 | `openFileServerStore(directory, { locks? })`, `openPostgresServerStore({ client \| pool, document, table?, leaseTtl?, address? })` | Open a `ServerStore` in a directory, or in Postgres, after taking its lock or lease; one held elsewhere throws `CheckpointLockedError`. |
@@ -894,7 +904,7 @@ Import from `"@articollab/sync"`. It uses Core's document and adapter interfaces
 | `forwardRequest(request, holder, maxBodySize?)`, `forwardUpgrade(incoming, socket, head, holder, { timeout? })` | Forward a request, or from `"@articollab/sync/node"` a WebSocket upgrade, to the host that holds its document; see [Several hosts](#several-hosts). |
 | `toFetchRequest(incoming, { signal? })` | A `Request` for a `node:http` request, with every header. The URL's host comes from the `Host` header, which the client chooses, or is `localhost` when that header would change the path. The body streams in for methods other than GET and HEAD. Give a WebSocket upgrade request to `accept` this way. |
 
-Types: `SyncClient`, `PresenceSyncClient`, `SyncStatus`, `SyncPushState`, `SyncTransport`, `SyncSubscription`, `ConnectSyncOptions`, `SyncRetryOptions`, `SyncPresence`, `SyncPresenceOptions`, `SyncHandlerPresenceOptions`, `HttpTransportOptions`, `WebSocketTransportOptions`, `WebSocketLike`, `SyncHandler`, `SyncHandlerOptions`, `SyncAction`, `SyncErrorCode`, `SyncSocket`, `SyncConnection`, `SyncHost`, `SyncHostOptions`, `HostedDocument`, `CheckpointStore`, `IndexedDbCheckpointStore`, `IndexedDbStoreOptions`, `IdbFactoryLike`, `LockManagerLike`, `ServerStore`, `ServerPersistence`, `PersistedServer`, `PersistServerOptions`, `OpenServerOptions`; from `"@articollab/sync/node"` also `FileStoreOptions`, `FileStoreFileSystem`, `FileServerStoreOptions`, `FetchRequestOptions` and `ForwardUpgradeOptions`; from `"@articollab/sync/postgres"`, `PostgresClient` and `PostgresServerStoreOptions`.
+Types: `SyncClient`, `PresenceSyncClient`, `SyncStatus`, `SyncPushState`, `SyncTransport`, `SyncSubscription`, `ConnectSyncOptions`, `SyncRetryOptions`, `SyncPresence`, `SyncPresenceOptions`, `SyncHandlerPresenceOptions`, `HttpTransportOptions`, `WebSocketTransportOptions`, `WebSocketLike`, `SyncHandler`, `SyncHandlerOptions`, `SyncAction`, `SyncAuthorization`, `SyncErrorCode`, `SyncSocket`, `SyncConnection`, `SyncHost`, `SyncHostOptions`, `HostedDocument`, `CheckpointStore`, `IndexedDbCheckpointStore`, `IndexedDbStoreOptions`, `IdbFactoryLike`, `LockManagerLike`, `ServerStore`, `ServerPersistence`, `PersistedServer`, `PersistServerOptions`, `OpenServerOptions`; from `"@articollab/sync/node"` also `FileStoreOptions`, `FileStoreFileSystem`, `FileServerStoreOptions`, `FetchRequestOptions` and `ForwardUpgradeOptions`; from `"@articollab/sync/postgres"`, `PostgresClient` and `PostgresServerStoreOptions`.
 
 ### Client persistence
 
@@ -1014,14 +1024,14 @@ With `pool`, any connections:
 - A document is busy while a request reaches its handler, an event stream or socket is open on it, or `use()` runs. After `idleTimeout` milliseconds idle (default 60000, `0` for at once) it is unloaded: `handler.close()`, then the document's `close()`. A failed close goes to `onError`.
 - At most `maxDocuments` documents (default 1000) are opening, open or closing at once. At the limit, opening another waits for a closing one to finish, or unloads the least recently used idle one and waits for that. When every one is opening or busy, the host answers 503 `{ error: "Too many open documents" }` with `Retry-After: 1`.
 - When a save fails, the host reports an error with the original storage failure in its `cause` and unloads the document at once.
-- `onError(error, id)` also receives the original error when the handler cannot open a writer, record its registration, or apply a batch, or when an unexpected error interrupts an HTTP request or a group of writes. HTTP responses and socket replies use fixed error messages.
+- `onError(error, id)` also receives the original error when the handler cannot open a writer, record its registration, or apply a batch, or when an unexpected error interrupts an HTTP request, a socket message or a group of writes. HTTP responses and socket replies use fixed error messages.
 - Timers do not keep a Node.js process alive.
 
 #### Sockets, changes and closing
 
 - `accept(socket, request)` returns a connection at once. The host allows up to `maxSockets` socket admissions waiting for authorization or a document, up to 64 messages per socket and 4 MiB of received bytes across the waiting sockets. A disconnect drops queued messages; its admission counts until authorization or opening finishes. The host closes just the socket that exceeds a waiting limit with 1013. Messages are also subject to `maxBodySize`. An unknown or refused document closes the socket with 1008, a failed open with 1011, and a full host with 1013.
 - `use(id, work)` holds the document open and runs `work(server)` in its write queue, then saves and pushes in the same turn, so an unload waits for both. It rejects for an unknown document, a full host, a closing host or a failed save.
-- `restore(id, snapshot)` runs `handler.restore(snapshot)`'s change through `use(id, …)`, and rejects as `use` does.
+- `restore(id, snapshot, { user? })` runs `handler.restore()`'s change through `use(id, …)`, and rejects as `use` does.
 - `documents` lists the IDs of open documents, as a frozen array.
 - `close()` unloads every document; later requests answer 503 and sockets close with 1001. Repeated calls share the same result.
 
@@ -1108,11 +1118,11 @@ If `open` throws a `CheckpointLockedError` with a `holder`, the host treats that
 - Catch-up and subscription requests with malformed watermarks return 400. A valid watermark ahead of the server returns 409 with `{ error, code: "watermark_ahead" }` over HTTP and WebSocket. The client enters `"failed"` and keeps pending work. See [how to diagnose this](sync.md#status-and-failures).
 - A batch made under another [schema version](#schema-versions) returns 409 with `{ error, code: "schema_version" }` over HTTP and WebSocket. The client enters `"failed"` and keeps pending work; see [Deploying a new schema](recovery.md#deploying-a-new-schema).
 - A request names its sync protocol version, a positive integer, in the `articollab-protocol` URL parameter, as the transports send it, or in the `Articollab-Protocol` header. Without either, it speaks protocol 1, as clients of 0.18 and earlier do. The handler answers a version it does not serve with 409 and `{ error, code: "protocol_version", protocol: { oldest, newest } }`, before routing, and answers every message on such a socket the same way. Several different versions, or one that is not a positive integer, return 400. This release's handlers serve 1 to 3, `SYNC_PROTOCOL`. Protocol 2 adds `reason` to commits; a client of protocol 1 gets the same commits without it. Protocol 3 adds `action` to batches. The transports speak it only to submit a batch that has one, and protocol 2 otherwise, so a client without actions works with a server of 0.19 or 0.20. Such a server refuses an action with `protocol_version`.
-- `authorize` receives the request and `{ action, clientId? }`; `false` answers 403. The actions are `register`, `submit`, `reject`, `catchUp`, `presence` and `resume`. For `resume`, `clientId` names the session to resume.
+- `authorize` receives the request and `{ action, clientId? }`; `false` answers 403. `true` allows it, and so does `{ user }`, which also says who sent the request. Return that for a document that [declares a user](#the-user): `createSyncHandler()` throws `TypeError` without `authorize`, and a request whose user the schema refuses, or an answer of `true` where the schema does not accept `undefined`, is answered with 500, whatever its action. The actions are `register`, `submit`, `reject`, `catchUp`, `presence` and `resume`. For `resume`, `clientId` names the session to resume.
 - `POST resume` with `{ clientId }` answers, in the write queue, `{ snapshot, lastSeq }`: the current snapshot and the last batch sequence the server processed from that session. An unknown or closed session answers 409.
 - `registered(request, { clientId })` runs for each new session after it is saved and before the registration is answered, outside the write queue. If it throws or rejects, the session is closed, the close is saved and the request is answered with 500 `{ error: "Client session could not be recorded" }`. See [Authenticate writers](sync.md#authenticate-writers).
 - `notify()` pushes commits made outside the handler; call it after saving them.
-- `restore(snapshot)` runs in the write queue. It opens a writer session on the server, makes the edits [`restoreSnapshot`](#restore-a-snapshot) finds against `server.snapshot()`, has the server receive them as one batch through `resolve`, and closes the session; under `maxClients`, it needs a free session. It saves with `persist` or `saveCheckpoint`, pushes the commit and resolves to `{ commit }`. Where nothing differs it saves nothing and resolves to `undefined`. A snapshot of another schema rejects with `WireDecodeError` before the server changes. It rejects after `close()`, and a failed save rejects it and fails the handler as for a writer's batch.
+- `restore(snapshot, { user? })` runs in the write queue. It opens a writer session on the server, makes the edits [`restoreSnapshot`](#restore-a-snapshot) finds against `server.snapshot()`, has the server receive them as one batch from `user` through `resolve`, and closes the session; under `maxClients`, it needs a free session. It saves with `persist` or `saveCheckpoint`, pushes the commit and resolves to `{ commit }`. Where nothing differs it saves nothing and resolves to `undefined`. A snapshot of another schema rejects with `WireDecodeError` before the server changes. It rejects after `close()`, and a failed save rejects it and fails the handler as for a writer's batch.
 - `close()` ends event streams, closes sockets with 1001, drops presence states and answers later requests and socket messages with 503 or a 1001 close, including a request still waiting for `authorize` when it ran. It resolves once the writes and saves already queued have finished, and does not close `persist`; `notify()` does nothing afterwards. Repeated calls share the same result.
 - Responses use `Cache-Control: no-store`, and error messages are fixed.
 

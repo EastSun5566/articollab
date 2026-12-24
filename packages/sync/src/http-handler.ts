@@ -20,6 +20,7 @@ import {
   onClientClosed,
   readServerSequence,
   checkPayload,
+  checkUser,
 } from "@articollab/core/adapter";
 import { SCHEMA_VERSION, SCHEMA_VERSION_MESSAGE, WATERMARK_AHEAD, WATERMARK_AHEAD_MESSAGE } from "./errors.ts";
 import { bodyTooLarge, DEFAULT_MAX_BODY_SIZE, readBody } from "./http-body.ts";
@@ -41,6 +42,12 @@ import {
 
 export type SyncAction = "register" | "submit" | "reject" | "catchUp" | "presence" | "resume";
 
+/**
+ * What `authorize` answers: `false` refuses the request, and `{ user }` allows it and says who sent
+ * it, for the server's `resolve`, checks and actions. `true` is enough for a document that declares no `user`.
+ */
+export type SyncAuthorization<U = undefined> = false | { readonly user: U } | (undefined extends U ? true : never);
+
 export interface SyncHandlerPresenceOptions {
   /** Validates each writer's state; invalid ones are answered with 400. */
   readonly schema?: PayloadSchema;
@@ -48,7 +55,7 @@ export interface SyncHandlerPresenceOptions {
   readonly ttl?: number;
 }
 
-export interface SyncHandlerOptions<S extends SchemaShape> {
+export interface SyncHandlerOptions<S extends SchemaShape, U = undefined> {
   /**
    * Persists the server after it opens a session or processes a new batch, before responding.
    * If it fails, the handler answers 503 until it is recreated from the last saved checkpoint.
@@ -59,11 +66,14 @@ export interface SyncHandlerOptions<S extends SchemaShape> {
    * and in `notify()`: pass the result of `openServer()` or `persistServer()`. Not with `saveCheckpoint`.
    */
   readonly persist?: { flush(): Promise<void> };
-  /** Decides whether the request may perform `action`, for `clientId` when the request names one. */
+  /**
+   * Decides whether the request may perform `action`, for `clientId` when the request names one, and
+   * says who sent it. It finishes before a batch enters the write queue.
+   */
   readonly authorize?: (
     request: Request,
     context: { readonly action: SyncAction; readonly clientId?: string }
-  ) => boolean | Promise<boolean>;
+  ) => SyncAuthorization<U> | Promise<SyncAuthorization<U>>;
   /**
    * Called with each new writer session's ID, after it is saved and before the request that opened
    * it is answered: record which caller owns it, so `authorize` can check later requests that name
@@ -107,9 +117,10 @@ export interface SyncHandler {
    * Restores the document to `snapshot`, a value `server.snapshot()` returned, as a new commit: the
    * server's `resolve` checks it, and it is saved and pushed like any writer's batch. It runs in the
    * write queue. Resolves to the commit, or `undefined` when the document already reads as
-   * `snapshot`. Rejects with `WireDecodeError` for a snapshot of another schema.
+   * `snapshot`. Rejects with `WireDecodeError` for a snapshot of another schema. Pass `user` when the
+   * document declares one: who restores it, for the server's rules.
    */
-  restore(snapshot: unknown): Promise<{ readonly commit: ServerCommit } | undefined>;
+  restore(snapshot: unknown, options?: { readonly user?: unknown }): Promise<{ readonly commit: ServerCommit } | undefined>;
   /**
    * Stops serving: ends event streams, closes sockets with 1001, drops presence states, and answers
    * later requests with 503. Resolves once the writes and saves already accepted have finished. It
@@ -182,15 +193,31 @@ const toResponse = ({ status, body }: Reply): Response =>
   body === undefined ? new Response(null, { status, headers: { "Cache-Control": "no-store" } }) : json(status, body);
 
 /**
+ * Who sent the request, from what `authorize` answered; undefined when it refused. Throws unless the
+ * document declares such a user, for reads too: `{ user: undefined }` must not let a stranger in.
+ */
+function sender(schema: DocumentSchema<SchemaShape>, answer: SyncAuthorization<unknown>): { readonly user: unknown } | undefined {
+  if (!answer) return undefined;
+  const user = answer === true ? undefined : answer.user;
+  checkUser(schema, user);
+  return { user };
+}
+
+/**
  * A Fetch API handler for the routes `createHttpTransport` uses, which also serves sockets for
  * `createWebSocketTransport` through `accept`. It matches the last path segment, so mount it under
  * any prefix. It does not authenticate: use `authorize` to bind requests to writers.
  */
-export function createSyncHandler<S extends SchemaShape>(
-  schema: DocumentSchema<S>,
+export function createSyncHandler<S extends SchemaShape, U = unknown>(
+  schema: DocumentSchema<S, U>,
   server: ServerDocument<S>,
-  options: SyncHandlerOptions<S> = {}
+  options: SyncHandlerOptions<S, U> = {}
 ): SyncHandler {
+  if (options.authorize === undefined) {
+    // Then no batch has a user: say so now rather than at the first one.
+    try { checkUser(schema, undefined); }
+    catch (cause) { throw new TypeError("The document declares a user: return { user } from authorize", { cause }); }
+  }
   if (options.persist !== undefined && options.saveCheckpoint !== undefined) {
     throw new TypeError("Pass persist or saveCheckpoint, not both");
   }
@@ -236,7 +263,7 @@ export function createSyncHandler<S extends SchemaShape>(
     return closing === undefined ? serialize(work) : Promise.resolve(failure(503, CLOSED));
   }
   /** Writes waiting for their group to run. */
-  let writes: { readonly kind: "submit" | "reject"; readonly batch: ClientBatch<DocumentOperation<S>>; readonly resolve: (reply: Reply) => void }[] = [];
+  let writes: { readonly kind: "submit" | "reject"; readonly batch: ClientBatch<DocumentOperation<S>>; readonly user: unknown; readonly resolve: (reply: Reply) => void }[] = [];
   /**
    * Applies every write that arrived before this group started, then saves once and pushes: writes
    * that arrive while a save runs share the next one. Runs in the queue, so reads see only saved commits.
@@ -248,10 +275,10 @@ export function createSyncHandler<S extends SchemaShape>(
     try {
       /** Writes whose commits the save must store. */
       const unsaved: number[] = [];
-      for (const { kind, batch } of group) {
+      for (const { kind, batch, user } of group) {
         if (failed) { replies.push(failure(503, STORAGE_FAILED)); continue; }
         try {
-          const { replayed } = kind === "reject" ? server.reject(batch) : server.receive(batch);
+          const { replayed } = kind === "reject" ? server.reject(batch) : server.receive(batch, { user });
           if (!replayed) unsaved.push(replies.length);
           // Acceptance is not an acknowledgement: the writer confirms it through catch-up.
           replies.push({ status: 204 });
@@ -350,13 +377,14 @@ export function createSyncHandler<S extends SchemaShape>(
       if (failed) return { code: 1011, reason: "Checkpoint storage failed" };
       return closing === undefined ? undefined : { code: 1001, reason: "Server closing" };
     },
+    report(cause) { hooks.error?.(cause); },
     allow(request) {
       const { authorize } = options;
-      return async (action, clientId) => authorize === undefined ||
-        await authorize(request, clientId === undefined ? { action } : { action, clientId });
+      return async (action, clientId) => authorize === undefined ? { user: undefined } :
+        sender(schema, await authorize(request, clientId === undefined ? { action } : { action, clientId }));
     },
     async register(allowed, request) {
-      if (!(await allowed("register"))) return failure(403, "Forbidden");
+      if (await allowed("register") === undefined) return failure(403, "Forbidden");
       let opened: string | undefined;
       const reply = await admit(async () => {
         if (failed) return failure(503, STORAGE_FAILED);
@@ -390,16 +418,18 @@ export function createSyncHandler<S extends SchemaShape>(
     async write(kind, input, allowed) {
       let batch: ClientBatch<DocumentOperation<S>>;
       try { batch = decodeClientBatch(schema, input); } catch { return failure(400, "Invalid batch"); }
-      if (!(await allowed(kind, batch.clientId))) return failure(403, "Forbidden");
+      const writer = await allowed(kind, batch.clientId);
+      if (writer === undefined) return failure(403, "Forbidden");
+      const { user } = writer;
       if (closing !== undefined) return failure(503, CLOSED);
       return new Promise<Reply>((resolve) => {
-        writes.push({ kind, batch, resolve });
+        writes.push({ kind, batch, user, resolve });
         // The first write of a group queues it; the rest join until it starts.
         if (writes.length === 1) void serialize(applyWrites);
       });
     },
     async catchUp(watermark, protocol, allowed) {
-      if (!(await allowed("catchUp"))) return failure(403, "Forbidden");
+      if (await allowed("catchUp") === undefined) return failure(403, "Forbidden");
       return admit(() => {
         if (failed) return failure(503, STORAGE_FAILED);
         // Read inside the queue: a write that is still saving cannot have its commit served.
@@ -410,7 +440,7 @@ export function createSyncHandler<S extends SchemaShape>(
       });
     },
     async resume(clientId, allowed) {
-      if (!(await allowed("resume", clientId))) return failure(403, "Forbidden");
+      if (await allowed("resume", clientId) === undefined) return failure(403, "Forbidden");
       return admit(() => {
         if (failed) return failure(503, STORAGE_FAILED);
         // Read inside the queue, as catch-up is: only saved state, and the session's progress with it.
@@ -423,11 +453,10 @@ export function createSyncHandler<S extends SchemaShape>(
       if (state !== null) {
         try {
           validateJsonValue(state, ["state"]);
-          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- validateJsonValue has just accepted it as JSON.
-          checkPayload(options.presence?.schema, state as JsonValue, ["state"]);
+          checkPayload(options.presence?.schema, state, ["state"]);
         } catch { return failure(400, "Invalid presence state"); }
       }
-      if (!(await allowed("presence", clientId))) return failure(403, "Forbidden");
+      if (await allowed("presence", clientId) === undefined) return failure(403, "Forbidden");
       if (failed) return failure(503, STORAGE_FAILED);
       if (closing !== undefined) return failure(503, CLOSED);
       if (owner?.active === false) return { status: 204 };
@@ -437,7 +466,7 @@ export function createSyncHandler<S extends SchemaShape>(
       return { status: 204 };
     },
     async subscribe(watermark, allowed, create) {
-      if (!(await allowed("catchUp"))) return failure(403, "Forbidden");
+      if (await allowed("catchUp") === undefined) return failure(403, "Forbidden");
       return serialize(() => {
         if (failed) return failure(503, STORAGE_FAILED);
         if (closing !== undefined) return failure(503, CLOSED);
@@ -612,10 +641,10 @@ export function createSyncHandler<S extends SchemaShape>(
       if (!failed) { broadcast(); return; }
       for (const subscriber of [...subscribers]) subscriber.close();
     }),
-    restore: (snapshot: unknown) => serialize(async () => {
+    restore: (snapshot: unknown, restoring: { readonly user?: unknown } = {}) => serialize(async () => {
       if (closing !== undefined) throw new Error(CLOSED);
       if (failed) throw new Error(STORAGE_FAILED);
-      const result = restoreServer(schema, server, snapshot);
+      const result = restoreServer(schema, server, snapshot, restoring.user);
       if (result === undefined) return undefined;
       // Saved with persist or saveCheckpoint, as a writer's batch is, before anyone sees it.
       if (!(await saved())) throw new Error("Checkpoint could not be saved");

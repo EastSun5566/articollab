@@ -24,6 +24,10 @@ Before pages call `doc.act()`, deploy a server that has the actions:
 
 `SYNC_PROTOCOL` is now 3. A custom transport that names it in every request is refused by servers of 0.19 and 0.20. Name 3 only when you submit a batch with an `action`, and 2 otherwise. A test or proxy that checks the version in request URLs still sees 2 for everything else.
 
+A document can now [declare its user](server-wire.md#check-who-the-user-is). Nothing changes until yours does: `authorize` may still return a boolean. If you declare one, change `authorize`, and `restore()` calls, in the same deploy. Pages, saved data and the protocol are not affected.
+
+Code that calls an action's `run` or a resolver directly, such as a unit test, must pass `user` too: `run(state, args, { user: undefined, refuse })`.
+
 ## Upgrading from 0.19 to 0.20
 
 Request, commit and saved-data formats are unchanged. Upgrade clients and servers in either order, and roll back without a backup.

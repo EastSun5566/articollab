@@ -64,7 +64,7 @@ import type {
   TextSchema,
   ValueSchema,
 } from "./schema.ts";
-import { SchemaVersionError } from "./schema.ts";
+import { checkUser, SchemaVersionError } from "./schema.ts";
 import { decodeClientCheckpoint, decodeServerCheckpoint, decodeServerLogEntry, formatField, pendingFormatField } from "./wire.ts";
 import { clientNumber } from "./client-id.ts";
 import { assertClientBatchNamespace } from "./namespace.ts";
@@ -396,14 +396,21 @@ export interface ClientCheckpoint<S extends SchemaShape = SchemaShape> {
   }>;
 }
 
-export interface CreateClientOptions<S extends SchemaShape> {
+export interface CreateClientOptions<S extends SchemaShape, U = unknown> {
   readonly clientId: string;
   readonly onBatch: (batch: ClientBatch<DocumentOperation<S>>) => void;
   readonly snapshot?: DocumentSnapshot<S>;
   readonly checkpoint?: ClientCheckpoint<S>;
+  /**
+   * Who writes, for the page's own run of an action: `act()` needs it when the document declares a
+   * `user`. It is never sent. The server uses the user it authenticated.
+   */
+  readonly user?: U;
 }
 
-export interface ServerResolveContext<S extends SchemaShape> {
+export interface ServerResolveContext<S extends SchemaShape, U = unknown> {
+  /** Who sent the batch, as given to `receive()` and checked by the document's `user` schema. Undefined when it declares none. */
+  readonly user: U;
   readonly batch: ClientBatch<DocumentOperation<S>>;
   readonly snapshot: DocumentSnapshot<S>;
   /**
@@ -424,11 +431,13 @@ export interface ServerResolveContext<S extends SchemaShape> {
   readonly explain: (code: string, detail?: JsonValue) => void;
 }
 
-export type ServerResolver<S extends SchemaShape> = (
-  context: ServerResolveContext<S>
+export type ServerResolver<S extends SchemaShape, U = unknown> = (
+  context: ServerResolveContext<S, U>
 ) => readonly DocumentOperation<S>[];
 
-export interface ServerCheckContext<S extends SchemaShape> {
+export interface ServerCheckContext<S extends SchemaShape, U = unknown> {
+  /** Who sent the batch, as given to `receive()` and checked by the document's `user` schema. Undefined when it declares none. */
+  readonly user: U;
   /** The batch as its writer sent it, before `resolve`. */
   readonly batch: ClientBatch<DocumentOperation<S>>;
   /** The document before the batch. Its collections throw if edited. */
@@ -443,29 +452,29 @@ export interface ServerCheckContext<S extends SchemaShape> {
 }
 
 /** A rule on the state a batch leaves. */
-export interface ServerCheck<S extends SchemaShape> {
+export interface ServerCheck<S extends SchemaShape, U = unknown> {
   /** The collections the rule reads: it runs only for batches whose resolved operations touch one. */
   readonly paths: readonly (keyof S & string)[];
   /** Calls `reject()` to refuse the batch; returns nothing to let it through. Synchronous. */
-  test(context: ServerCheckContext<S>): undefined;
+  test(context: ServerCheckContext<S, U>): undefined;
 }
 
-export interface CreateServerOptions<S extends SchemaShape> {
+export interface CreateServerOptions<S extends SchemaShape, U = unknown> {
   /**
    * The actions writers may name, from `defineActions()`. The server runs one again on its own state,
    * and that run replaces the operations the writer sent. A batch whose action is not here, or whose
    * arguments the action's schema refuses, counts as a plain edit: its operations go to `resolve`.
    */
-  readonly actions?: Readonly<Record<string, Action<S>>>;
+  readonly actions?: Readonly<Record<string, Action<S, PayloadSchema, U>>>;
   /**
    * Called when an action threw on the server without calling `refuse()`. Its batch is refused with
    * the code `"action_failed"`: the state is not one the action expects, so a retry cannot help.
    */
   readonly onActionError?: (error: unknown, batch: ClientBatch<DocumentOperation<S>>) => void;
   /** Sees every client batch, except those of actions the server runs. */
-  readonly resolve?: ServerResolver<S>;
+  readonly resolve?: ServerResolver<S, U>;
   /** Rules on the state each client batch leaves, by name, run in order after `resolve`. */
-  readonly checks?: Readonly<Record<string, ServerCheck<S>>>;
+  readonly checks?: Readonly<Record<string, ServerCheck<S, U>>>;
   readonly checkpoint?: ServerCheckpoint<S>;
   /**
    * Changes recorded after `checkpoint`, or after a new server without one, in the order the
@@ -1014,6 +1023,7 @@ export class ClientDocument<S extends SchemaShape> {
   /** Whether this client only reads the server's state, for a resolver or a check. */
   private readonly readOnly: boolean;
   private readonly onBatch: CreateClientOptions<S>["onBatch"];
+  private readonly user: unknown;
   private readonly listeners = new Set<ChangeListener<S>>();
   private readonly discardListeners = new Set<DiscardListener<S>>();
   private readonly transformListeners = new Set<TransformListener<S>>();
@@ -1088,6 +1098,8 @@ export class ClientDocument<S extends SchemaShape> {
 
     this.clientId = options.clientId;
     this.onBatch = options.onBatch;
+    this.user = options.user;
+    if (this.user !== undefined) checkUser(schema, this.user);
     clientSchemas.set(this, schema);
     const snapshot = checkpoint?.snapshot ?? options.snapshot;
     // The server's own clients start from its states, which are immutable, instead of a saved snapshot.
@@ -1295,10 +1307,12 @@ export class ClientDocument<S extends SchemaShape> {
     if (this.transactionDepth !== 0) throw new Error("Cannot run an action inside a transaction");
     const { name } = action;
     const sent: BatchAction = Object.freeze({ name, args: actionArgs(name, action.args, args) });
+    // Without a user that the document declares, the action cannot run as its author wrote it.
+    if (this.user === undefined) checkUser(clientSchemas.get(this)!, undefined);
     try {
       const { batch, settled } = this.track(() => {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The action's own schema accepted these arguments.
-        runAction(name, action as unknown as Action<S>, this.state, sent.args, commitReason);
+        runAction(name, action as unknown as Action<S>, this.state, sent.args, this.user, commitReason);
         // Set last: the commit of this transaction reads and clears it.
         this.action = { sent, again: () => { this.act(action, args); } };
       });
@@ -2139,7 +2153,7 @@ export class ServerDocument<S extends SchemaShape> {
         return result;
       });
       this.receiving = false;
-      if (batch !== undefined) ({ receipt: { commit }, copies } = this.processNewBatch(batch, false, true));
+      if (batch !== undefined) ({ receipt: { commit }, copies } = this.processNewBatch(batch, false, true, undefined));
       return Object.freeze({ value, commit });
     } finally {
       this.receiving = false;
@@ -2297,25 +2311,30 @@ export class ServerDocument<S extends SchemaShape> {
     }
   }
 
-  /** Resolves the next batch or replays this client's last identical batch. */
+  /**
+   * Resolves the next batch or replays this client's last identical batch. `user` is who sent it, as
+   * you authenticated them: required when the document declares a `user`, for the rules to read.
+   */
   receive(
-    batch: ClientBatch<DocumentOperation<S>>
+    batch: ClientBatch<DocumentOperation<S>>,
+    options: { readonly user?: unknown } = {}
   ): ServerReceipt<DocumentOperation<S>> {
-    return this.processBatch(batch, false);
+    return this.processBatch(batch, false, options.user);
   }
 
   /** Rejects a new batch, or replays its original result if already processed. */
   reject(
     batch: ClientBatch<DocumentOperation<S>>
   ): ServerReceipt<DocumentOperation<S>> {
-    return this.processBatch(batch, true);
+    return this.processBatch(batch, true, undefined);
   }
 
   private processBatch(
     batch: ClientBatch<DocumentOperation<S>>,
-    reject: boolean
+    reject: boolean,
+    user: unknown
   ): ServerReceipt<DocumentOperation<S>> {
-    const { receipt, copies } = this.processNewBatch(batch, reject, false);
+    const { receipt, copies } = this.processNewBatch(batch, reject, false, user);
     if (!receipt.replayed) {
       const replay = this.clients.get(receipt.commit.source.clientId)!;
       this.record(Object.freeze({
@@ -2327,13 +2346,14 @@ export class ServerDocument<S extends SchemaShape> {
 
   /** The reason of the first check that refuses `batch`, whose resolved `operations` lead to `next`. */
   private refused(
-    batch: ClientBatch<DocumentOperation<S>>, operations: readonly Operation[], next: ReadonlyMap<string, CollectionState>
+    batch: ClientBatch<DocumentOperation<S>>, operations: readonly Operation[], next: ReadonlyMap<string, CollectionState>, user: unknown
   ): CommitReason | undefined {
     const touched = new Set<string>(operations.map((operation) => operation.path));
     const checks = this.checks.filter(([, check]) => check.paths.some((path) => touched.has(path)));
     if (checks.length === 0) return undefined;
     const context = {
       batch,
+      user,
       before: readOnlyState(this.schema, this.authoritativeStates, this.nextServerSeq - 1),
       after: readOnlyState(this.schema, next, this.nextServerSeq),
     };
@@ -2360,14 +2380,14 @@ export class ServerDocument<S extends SchemaShape> {
 
   /** Runs an action on the current state: its operations, under the writer's IDs where they match, or why it was refused. */
   private rerun(
-    batch: ClientBatch<DocumentOperation<S>>, { action, sent }: { readonly action: Action<S>; readonly sent: BatchAction }
+    batch: ClientBatch<DocumentOperation<S>>, { action, sent }: { readonly action: Action<S>; readonly sent: BatchAction }, user: unknown
   ): { readonly operations: readonly DocumentOperation<S>[]; readonly reason?: CommitReason } {
     let made: readonly DocumentOperation<S>[] = [];
     // The IDs it makes name the commit, so no writer can make them.
     const writer = serverClient(this.schema, `action:${this.nextServerSeq}`, this.authoritativeStates, this.nextServerSeq - 1, false,
       (change) => { made = change.operations; });
     try {
-      runTransaction(writer, () => { runAction(sent.name, action, writer.state, sent.args, commitReason); });
+      runTransaction(writer, () => { runAction(sent.name, action, writer.state, sent.args, user, commitReason); });
     } catch (error) {
       if (error instanceof ActionRefusal) return { operations: [], reason: error.reason };
       try { this.onActionError?.(error, batch); } catch { /* Reporting must not stop the writer. */ }
@@ -2380,7 +2400,8 @@ export class ServerDocument<S extends SchemaShape> {
   private processNewBatch(
     batch: ClientBatch<DocumentOperation<S>>,
     reject: boolean,
-    trusted: boolean
+    trusted: boolean,
+    user: unknown
   ): { readonly receipt: ServerReceipt<DocumentOperation<S>>; readonly copies: readonly TextCopy[] } {
     if (this.receiving) {
       throw new Error(`Cannot call server.${reject ? "reject" : "receive"}() reentrantly`);
@@ -2408,6 +2429,7 @@ export class ServerDocument<S extends SchemaShape> {
         throw new Error("Server sequence exhausted");
       }
 
+      if (!reject && !trusted) checkUser(this.schema, user);
       // A cancelled batch is never applied, so it may come from any version.
       if (!reject && batch.version !== this.version) throw new SchemaVersionError(this.version, batch.version);
       const { baseSeq } = batch;
@@ -2439,7 +2461,7 @@ export class ServerDocument<S extends SchemaShape> {
       let reason: CommitReason | undefined;
       const findConcurrent = () => this.concurrentWith(ownedBatch, watermark, states);
       const schema = this.schema;
-      const rerun = known === undefined ? undefined : this.rerun(seenBatch, known);
+      const rerun = known === undefined ? undefined : this.rerun(seenBatch, known, user);
       const resolvedOperations =
         reject
           ? []
@@ -2450,6 +2472,7 @@ export class ServerDocument<S extends SchemaShape> {
             : this.resolve(
                 Object.freeze({
                   batch: seenBatch,
+                  user,
                   // Both capture pre-batch state even if the context is read after later commits.
                   get snapshot(): DocumentSnapshot<S> {
                     return snapshot ??= saveSnapshot<S>(states, watermark);
@@ -2494,7 +2517,7 @@ export class ServerDocument<S extends SchemaShape> {
         if (batch.action === undefined || !(error instanceof CollectionConflictError)) throw error;
         applies = false;
       }
-      const refusal = applies && !trusted ? this.refused(seenBatch, operations, nextAuthoritativeStates) : undefined;
+      const refusal = applies && !trusted ? this.refused(seenBatch, operations, nextAuthoritativeStates, user) : undefined;
       if (!applies || refusal !== undefined) {
         operations = Object.freeze([]);
         copies = [];
@@ -2525,16 +2548,17 @@ export class ServerDocument<S extends SchemaShape> {
   }
 }
 
-export function createClient<S extends SchemaShape>(
-  schema: DocumentSchema<S>,
-  options: CreateClientOptions<S>
+export function createClient<S extends SchemaShape, U = unknown>(
+  schema: DocumentSchema<S, U>,
+  options: CreateClientOptions<S, U>
 ): ClientDocument<S> {
   return new ClientDocument(schema, options);
 }
 
-export function createServer<S extends SchemaShape>(
-  schema: DocumentSchema<S>,
-  options: CreateServerOptions<S> = {}
+export function createServer<S extends SchemaShape, U = unknown>(
+  schema: DocumentSchema<S, U>,
+  options: CreateServerOptions<S, U> = {}
 ): ServerDocument<S> {
-  return new ServerDocument(schema, options);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The schema checks every user before the rules read it.
+  return new ServerDocument(schema, options as CreateServerOptions<S>);
 }

@@ -242,7 +242,7 @@ const restored = await handleSync.restore(JSON.parse(version.snapshot));
 // restored?.commit.serverSeq is the new commit; undefined means nothing differed.
 ```
 
-With a host, call `host.restore(id, snapshot)` for a document.
+With a host, call `host.restore(id, snapshot)` for a document. If the document [declares a user](#tell-the-rules-who-the-user-is), add who restores it: `restore(snapshot, { user })`.
 
 - **A new commit.** The restore does not rewrite history. It is one commit that changes only what differs, and every writer receives it as any other change. To undo a restore, save a version first and restore that one.
 - **Checked by `resolve`.** The server's policy checks the restore like any writer's batch, so a policy that drops or rewrites operations applies to it too.
@@ -277,6 +277,29 @@ export const handleSync = createSyncHandler(Board, server, {
 - It runs outside the write queue: a slow database delays only that registration.
 - A host's `registered` also receives the `document`, as its `authorize` does.
 - Over WebSocket, `authorize` sees the upgrade request for every message on the socket. Browsers cannot set headers on a WebSocket, so rely on a cookie, and pass the upgrade request with [`toFetchRequest`](#use-websocket) to keep it.
+
+### Tell the rules who the user is
+
+If your `resolve`, checks or actions depend on the person, [declare a `user`](server-wire.md#check-who-the-user-is) with the document and return it from `authorize` instead of `true`:
+
+```ts
+const Board = defineDocument({ items: list<string>() }, { user: z.object({ id: z.string() }) });
+
+export const handleSync = createSyncHandler(Board, server, {
+  registered: (request, { clientId }) => writers.save(clientId, userOf(request)),
+  authorize: (request, { clientId }) => {
+    const user = userOf(request);
+    if (user === undefined || (clientId !== undefined && writers.owner(clientId) !== user.id)) return false;
+    return { user: { id: user.id } };
+  },
+});
+```
+
+- `authorize` can be async, for example to read a role from your database. It finishes before the batch waits for its turn, so a slow lookup delays only that writer.
+- Returning `true`, or leaving `authorize` out, does not say who the user is: the first does not compile, and the second throws from `createSyncHandler()`.
+- If `authorize` still returns no valid user, such as `{ user: undefined }`, the handler answers 500 to that request, reads included, and changes nothing. The client keeps its edits and tries again. A host reports the error to `onError`.
+- Keep checking that the writer session belongs to the user, as above. After someone else signs in on the same page, connect again as a new writer.
+- On the page, pass `user` to `connectSync()` if it runs [actions](actions.md#know-the-user) that read it.
 
 The [React todo example](https://github.com/EastSun5566/articollab/blob/main/examples/README.md#react-todo-list) signs in writers this way, with a read-only user and private lists.
 

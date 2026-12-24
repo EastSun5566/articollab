@@ -76,8 +76,8 @@ export interface PersistedServer<S extends SchemaShape> extends ServerPersistenc
   readonly server: ServerDocument<S>;
 }
 
-export interface OpenServerOptions<S extends SchemaShape>
-  extends Omit<CreateServerOptions<S>, "checkpoint" | "log">, PersistServerOptions {}
+export interface OpenServerOptions<S extends SchemaShape, U = unknown>
+  extends Omit<CreateServerOptions<S, U>, "checkpoint" | "log">, PersistServerOptions {}
 
 /**
  * Records `server`'s changes and writes them to `store` on each `flush()`. Every `compactEvery`
@@ -158,8 +158,8 @@ function persist<S extends SchemaShape>(
  * store up to date. An empty store gets the new server's checkpoint first. If restoring fails, the
  * caller still owns the store.
  */
-export async function openServer<S extends SchemaShape>(
-  schema: DocumentSchema<S>, store: ServerStore, options: OpenServerOptions<S> = {}
+export async function openServer<S extends SchemaShape, U = unknown>(
+  schema: DocumentSchema<S, U>, store: ServerStore, options: OpenServerOptions<S, U> = {}
 ): Promise<PersistedServer<S>> {
   const { compactEvery, compactBytes, ...serverOptions } = options;
   // Check the options before anything is written.

@@ -39,8 +39,7 @@ export interface PresenceController<P extends JsonValue> {
 /** Throws unless `state` is JSON that `schema` accepts. */
 function checkState(schema: PayloadSchema | undefined, state: unknown): asserts state is JsonValue {
   validateJsonValue(state, ["presence"]);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- validateJsonValue has just accepted it as JSON.
-  checkPayload(schema, state as JsonValue, ["presence"]);
+  checkPayload(schema, state, ["presence"]);
 }
 
 export function createPresence<P extends JsonValue>(
