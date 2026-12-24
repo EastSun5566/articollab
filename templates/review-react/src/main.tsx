@@ -41,7 +41,7 @@ try {
           presence: { schema: presenceSchema },
         });
         close = () => sync.close();
-        const refusals = watchRefusals(sync.doc);
+        const refusals = watchRefusals(sync);
         if (leaving) sync.close();
         else root.render(<StrictMode><App sync={sync} refusals={refusals} documentId={documentId} /></StrictMode>);
       } catch (error) {
