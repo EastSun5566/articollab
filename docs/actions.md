@@ -114,7 +114,39 @@ An error thrown on the page comes out of `act()`, and nothing is sent. On the se
 | [`checks`](server-wire.md#check-the-result) | A rule that must hold. A modified page can send any plain edit instead of your action, and checks see both. |
 | [`resolve`](server-wire.md#accept-transform-or-reject) | Merging and filtering plain edits. It does not see an action the server ran. |
 
-Checks run on what the server's run leaves, so an action can break a rule and be refused by the check. Give both the same code if the page shows the same message. The server does not tell an action who the user is: an ID in the arguments is only a claim, so check permissions where you [authenticate writers](sync.md#authenticate-writers).
+Checks run on what the server's run leaves, so an action can break a rule and be refused by the check. Give both the same code if the page shows the same message.
+
+### Know the user
+
+An ID in the arguments is only a claim. Declare what a user is with the document, and `run` gets the `user` next to `refuse`:
+
+```ts
+const Board = defineDocument(
+  { cards: map<{ title: string; by: string }>() },
+  { user: z.object({ id: z.string() }) },
+);
+
+const actions = defineActions(Board, {
+  addCard: {
+    args: z.object({ id: z.string(), title: z.string() }),
+    run(state, { id, title }, { user }) {
+      state.cards.set(id, { title, by: user.id });
+    },
+  },
+  removeCard: {
+    args: z.object({ id: z.string() }),
+    run(state, { id }, { user, refuse }) {
+      const card = state.cards.get(id);
+      if (card !== undefined && card.by !== user.id) refuse("notYours");
+      state.cards.delete(id);
+    },
+  },
+});
+```
+
+- **On the server**, it is whom you authenticated: what [`authorize` returns](sync.md#tell-the-rules-who-the-user-is), or `server.receive(batch, { user })`.
+- **On the page**, it is what you pass to `connectSync(Board, { transport, user })` or `createClient()`, so that the page can refuse at once and show the right name. A page that lies about it changes nothing: the server runs the action again with its own user.
+- **Add a check for a rule that must hold.** A modified page can still delete the card with a plain edit; a [check with the user](server-wire.md#check-who-the-user-is) refuses that too.
 
 ## Undo
 

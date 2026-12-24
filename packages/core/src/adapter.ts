@@ -3,4 +3,5 @@ export { hasOpenClient, onClientClosed, pauseClientEdits, readClientProgress, re
 export { isJsonObject, jsonEquals, validateJsonValue } from "./json.ts";
 export { integerOption } from "./options.ts";
 export { checkPayload } from "./payload.ts";
+export { checkUser } from "./schema.ts";
 export { restoreFrom } from "./restore.ts";

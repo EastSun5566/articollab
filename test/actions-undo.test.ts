@@ -218,7 +218,7 @@ describe("undoing an action", () => {
   it("undoes all of an action whose key another pending action shows as its own", () => {
     const server = setup(), ann = writer(server);
     for (const undoneFirst of [true, false]) {
-      server.write((state) => { actions.nameNumbered.run(state, { title: "taken" }, { refuse() { throw new Error("not used"); } }); });
+      server.write((state) => { actions.nameNumbered.run(state, { title: "taken" }, { user: undefined, refuse() { throw new Error("not used"); } }); });
       const before = plainCards(createClient(Board, { clientId: "reader", snapshot: server.snapshot(), onBatch() {} }).state);
       const order = ann.state.order.length;
       ann.doc.act(actions.addNumbered, { title: "one" });
@@ -354,7 +354,7 @@ describe("undoing an action", () => {
     bob.send();
     for (const end of ["clear", "destroy"] as const) {
       // Both runs name the next free number, which someone else takes first.
-      server.write((state) => { actions.nameNumbered.run(state, { title: "taken" }, { refuse() { throw new Error("not used"); } }); });
+      server.write((state) => { actions.nameNumbered.run(state, { title: "taken" }, { user: undefined, refuse() { throw new Error("not used"); } }); });
       bob.doc.act(actions.nameNumbered, { title: end });
       bob.undo.undo();
       bob.undo[end]();
@@ -403,7 +403,7 @@ describe("undoing an action", () => {
     let changed = 0;
     for (let seed = 1; seed <= 600; seed++) {
       const server = createServer(Page, { actions: { script } });
-      server.write((state) => { script.run(state, { seed: seed + 5000, steps: 14 }, { refuse }); });
+      server.write((state) => { script.run(state, { seed: seed + 5000, steps: 14 }, { user: undefined, refuse }); });
       const outbox: ClientBatch<DocumentOperation<typeof Page.definition>>[] = [];
       const doc = createClient(Page, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { outbox.push(batch); } });
       const undo = createUndoManager(doc);
@@ -416,7 +416,7 @@ describe("undoing an action", () => {
         }
       };
       // Someone else's edits come between the page's run and the server's.
-      server.write((state) => { script.run(state, { seed: seed + 9000, steps: 1 + seed % 4 }, { refuse }); });
+      server.write((state) => { script.run(state, { seed: seed + 9000, steps: 1 + seed % 4 }, { user: undefined, refuse }); });
       const expected = view(createClient(Page, { clientId: "reader", snapshot: server.snapshot(), onBatch() {} }).state);
       const { settled } = doc.act(script, { seed, steps: 1 + seed % 6 });
       void settled.then((outcome) => { if (outcome?.status === "transformed") changed++; });

@@ -49,7 +49,7 @@ export class PayloadValidationError extends TypeError {
 
 /** Throws unless `schema` accepts `value`; the value itself is kept, never the schema's output. */
 export function checkPayload(
-  schema: PayloadSchema | undefined, value: JsonValue, path: readonly JsonPathSegment[]
+  schema: StandardSchemaV1 | undefined, value: unknown, path: readonly JsonPathSegment[]
 ): void {
   if (schema === undefined) return;
   const result: unknown = schema["~standard"].validate(value);

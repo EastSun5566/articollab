@@ -46,7 +46,8 @@ export interface Reply {
   readonly body?: unknown;
 }
 
-export type Allow = (action: SyncAction, clientId?: string) => Promise<boolean>;
+/** Resolves to who sent the request, or to undefined when it is refused. */
+export type Allow = (action: SyncAction, clientId?: string) => Promise<{ readonly user: unknown } | undefined>;
 
 /** The socket that published a presence state, and whether it can still publish. */
 export interface PresenceOwner {
@@ -66,6 +67,8 @@ export interface SyncCore {
   readonly unavailable: { readonly code: number; readonly reason: string } | undefined;
   /** Binds `authorize` to a request. */
   allow(request: Request): Allow;
+  /** Tells the host about an unexpected error while serving a message. */
+  report(cause: unknown): void;
   /** Opens a writer session for `request`, then records it with `registered`. */
   register(allow: Allow, request: Request): Promise<Reply>;
   write(kind: "submit" | "reject", input: unknown, allow: Allow): Promise<Reply>;
@@ -225,7 +228,7 @@ export function acceptSocket(core: SyncCore, socket: SyncSocket, request: Reques
       if (refused !== undefined) { send({ id, ...refused }); return; }
       void handle(input, id).then(
         (reply) => { if (reply !== undefined) send({ id, ...reply }); },
-        () => { send({ id, ...failure(500, "Internal server error") }); }
+        (cause: unknown) => { core.report(cause); send({ id, ...failure(500, "Internal server error") }); }
       );
     },
     close: end,

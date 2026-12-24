@@ -3,7 +3,7 @@ import type { MapSnapshotData } from "./map.ts";
 import type { TextSnapshotData } from "./text.ts";
 import type { CounterMapSnapshotData } from "./counter.ts";
 import { validateJsonValue } from "./json.ts";
-import { checkPayload, type PayloadOf, type PayloadSchema } from "./payload.ts";
+import { checkPayload, type PayloadOf, type PayloadSchema, type StandardSchemaV1 } from "./payload.ts";
 
 export type JsonPrimitive = null | boolean | number | string;
 
@@ -96,27 +96,42 @@ export type CollectionSchema = ValueSchema | ListSchema | TextSchema<MarkShape, 
 
 export type SchemaShape = Record<string, CollectionSchema>;
 
-export class DocumentSchema<S extends SchemaShape> {
+export class DocumentSchema<S extends SchemaShape, U = unknown> {
   readonly definition: Readonly<S>;
   /** The version `defineDocument()` was given: writers' batches must carry it. Undefined when none. */
   readonly version: number | undefined;
+  /** Validates who writes, for the server's rules and for actions. Undefined when the document declares no user. */
+  readonly user: StandardSchemaV1<U, unknown> | undefined;
 
-  constructor(definition: S, version?: number) {
+  constructor(definition: S, version?: number, user?: StandardSchemaV1<U, unknown>) {
     if (version !== undefined && (!Number.isSafeInteger(version) || version < 1)) {
       throw new TypeError(`A schema version must be a positive safe integer: ${String(version)}`);
     }
     this.definition = Object.freeze({ ...definition });
     this.version = version;
+    this.user = user;
   }
 }
 
 /** Options for `defineDocument()`. */
-export interface DocumentOptions {
+export interface DocumentOptions<U = undefined> {
   /**
    * The schema's version, a positive integer. Raise it when a change makes older writers' edits
    * unsafe: the server refuses batches made under another version.
    */
   readonly version?: number;
+  /**
+   * What a user is, as a Standard Schema. The server's `resolve`, its checks and the actions then get
+   * the `user` who sent a batch, and a batch without one the schema accepts is not processed. Like a
+   * payload schema, it only checks. The user is never sent or saved.
+   */
+  readonly user?: StandardSchemaV1<U, unknown>;
+}
+
+/** Throws unless `user` is what the document declares: nothing, when it declares no user. */
+export function checkUser(schema: DocumentSchema<SchemaShape>, user: unknown): void {
+  if (schema.user !== undefined) checkPayload(schema.user, user, ["user"]);
+  else if (user !== undefined) throw new TypeError("The document declares no user: pass a schema for it as `user` to defineDocument()");
 }
 
 /** A batch made under another schema version than the server's. */
@@ -269,17 +284,21 @@ export function text(
 }
 
 /** Defines the fixed schema shared by every copy of a document. */
-export function defineDocument<const S extends SchemaShape>(
+export function defineDocument<const S extends SchemaShape, U = undefined>(
   definition: S,
-  options: DocumentOptions = {}
-): DocumentSchema<S> {
+  options: DocumentOptions<U> = {}
+): DocumentSchema<S, U> {
   for (const key of Object.keys(definition)) {
     if (key.length === 0) {
       throw new Error("Document schema keys must not be empty");
     }
   }
 
-  return new DocumentSchema(definition, options.version);
+  const { version, user } = options;
+  if (user !== undefined && ((typeof user !== "object" && typeof user !== "function") || user === null || !("~standard" in user))) {
+    throw new TypeError("user must be a Standard Schema");
+  }
+  return new DocumentSchema(definition, version, user);
 }
 
 export type ValueType<D> = D extends ValueSchema<infer T> ? T : never;

@@ -69,7 +69,7 @@ describe("action fuzz", () => {
     for (let seed = 1; seed <= 400; seed++) {
       const server = createServer(Page, { actions }), twin = createServer(Page);
       const both = (edit: (state: State) => void) => { server.write(edit); twin.write(edit); };
-      const run = (state: State, from: number, steps: number) => { script.run(state, { seed: from, steps }, { refuse() { throw new Error("not used"); } }); };
+      const run = (state: State, from: number, steps: number) => { script.run(state, { seed: from, steps }, { user: undefined, refuse() { throw new Error("not used"); } }); };
       both((state) => { run(state, seed + 5000, 8); });
       const outbox: Batch[] = [];
       const doc = createClient(Page, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { outbox.push(batch); } });

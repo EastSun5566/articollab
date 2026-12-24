@@ -10,7 +10,12 @@ export interface BatchAction {
   readonly args: JsonValue;
 }
 
-export interface ActionContext {
+export interface ActionContext<U = unknown> {
+  /**
+   * Who runs the action, as the document declares it: on the server, whom it authenticated; on the
+   * page, what the page says.
+   */
+  readonly user: U;
   /**
    * Refuses the action and undoes its edits. The writer receives `code` and `detail` as the reason;
    * when the server's run refuses, every writer can read it.
@@ -19,18 +24,18 @@ export interface ActionContext {
 }
 
 /** What an action does: `defineActions()` gives it a name. */
-export interface ActionDefinition<S extends SchemaShape, A extends PayloadSchema> {
+export interface ActionDefinition<S extends SchemaShape, A extends PayloadSchema, U = unknown> {
   /** Validates the arguments, on the page and on the server. */
   readonly args: A;
   /**
    * Edits the document. It runs on the page and again on the server, whose state can differ, so read
    * what you need from `state`, and pass random values and the time as arguments. Synchronous.
    */
-  run(state: DocumentState<S>, args: PayloadOf<A>, context: ActionContext): undefined;
+  run(state: DocumentState<S>, args: PayloadOf<A>, context: ActionContext<U>): undefined;
 }
 
 /** An action for `doc.act()`. Make it with `defineActions()`. */
-export interface Action<S extends SchemaShape, A extends PayloadSchema = PayloadSchema> extends ActionDefinition<S, A> {
+export interface Action<S extends SchemaShape, A extends PayloadSchema = PayloadSchema, U = unknown> extends ActionDefinition<S, A, U> {
   readonly name: string;
 }
 
@@ -38,9 +43,9 @@ export interface Action<S extends SchemaShape, A extends PayloadSchema = Payload
  * Names the actions of a document. Share the result between the page, which passes one to
  * `doc.act()`, and the server, which gets them all: `createServer(schema, { actions })`.
  */
-export function defineActions<S extends SchemaShape, const A extends Readonly<Record<string, PayloadSchema>>>(
-  schema: DocumentSchema<S>, definitions: { readonly [K in keyof A]: ActionDefinition<S, A[K]> }
-): { readonly [K in keyof A]: Action<S, A[K]> } {
+export function defineActions<S extends SchemaShape, U, const A extends Readonly<Record<string, PayloadSchema>>>(
+  schema: DocumentSchema<S, U>, definitions: { readonly [K in keyof A]: ActionDefinition<S, A[K], U> }
+): { readonly [K in keyof A]: Action<S, A[K], U> } {
   if (!(schema instanceof DocumentSchema)) throw new TypeError("defineActions() needs the document's schema");
   if (typeof definitions !== "object" || definitions === null) throw new TypeError("Actions must be an object of named actions");
   const actions = Object.entries<ActionDefinition<S, PayloadSchema>>(definitions).map(([name, definition]) => {
@@ -51,7 +56,7 @@ export function defineActions<S extends SchemaShape, const A extends Readonly<Re
     })] as const;
   });
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Each action keeps its definition's name and argument schema.
-  return Object.freeze(Object.fromEntries(actions)) as unknown as { readonly [K in keyof A]: Action<S, A[K]> };
+  return Object.freeze(Object.fromEntries(actions)) as unknown as { readonly [K in keyof A]: Action<S, A[K], U> };
 }
 
 function requireAction(name: string, action: unknown): void {
@@ -97,7 +102,7 @@ export class ActionRefusal extends Error {
 
 /** Runs an action inside a transaction; throws `ActionRefusal` if it refuses, also when it caught that itself. */
 export function runAction<S extends SchemaShape>(
-  name: string, action: Action<S>, state: DocumentState<S>, args: JsonValue,
+  name: string, action: Action<S>, state: DocumentState<S>, args: JsonValue, user: unknown,
   makeReason: (code: string, detail: JsonValue | undefined) => CommitReason
 ): void {
   let refusal: ActionRefusal | undefined, running = true;
@@ -109,7 +114,7 @@ export function runAction<S extends SchemaShape>(
   };
   let result: unknown;
   try {
-    result = action.run(state, args, Object.freeze({ refuse }));
+    result = action.run(state, args, Object.freeze({ refuse, user }));
   } catch (error) {
     if (refusal === undefined) throw error;
   } finally {

@@ -78,8 +78,13 @@ export interface SyncRetryOptions {
   readonly maxDelay?: number;
 }
 
-export interface ConnectSyncOptions<S extends SchemaShape> {
+export interface ConnectSyncOptions<S extends SchemaShape, U = unknown> {
   readonly transport: SyncTransport;
+  /**
+   * Who writes, for the page's own run of an action: needed for `doc.act()` when the document
+   * declares a `user`. It is never sent. The server uses the user that `authorize` returns.
+   */
+  readonly user?: U;
   /** Resume this writer. Without it, a new session is registered. */
   readonly checkpoint?: ClientCheckpoint<S>;
   /**
@@ -169,17 +174,17 @@ export interface PresenceSyncClient<S extends SchemaShape, P extends JsonValue =
  * The client owns the document's `onBatch`: local edits are scheduled for submission automatically.
  * If startup fails, calls `close()` on the supplied store and transport and rejects with the startup error.
  */
-export function connectSync<S extends SchemaShape, P extends JsonValue = JsonValue>(
-  schema: DocumentSchema<S>,
-  options: ConnectSyncOptions<S> & { readonly presence: SyncPresenceOptions<P> }
+export function connectSync<S extends SchemaShape, P extends JsonValue = JsonValue, U = unknown>(
+  schema: DocumentSchema<S, U>,
+  options: ConnectSyncOptions<S, U> & { readonly presence: SyncPresenceOptions<P> }
 ): Promise<PresenceSyncClient<S, P>>;
-export function connectSync<S extends SchemaShape>(
-  schema: DocumentSchema<S>,
-  options: ConnectSyncOptions<S>
+export function connectSync<S extends SchemaShape, U = unknown>(
+  schema: DocumentSchema<S, U>,
+  options: ConnectSyncOptions<S, U>
 ): Promise<SyncClient<S>>;
-export async function connectSync<S extends SchemaShape>(
-  schema: DocumentSchema<S>,
-  options: ConnectSyncOptions<S>
+export async function connectSync<S extends SchemaShape, U = unknown>(
+  schema: DocumentSchema<S, U>,
+  options: ConnectSyncOptions<S, U>
 ): Promise<SyncClient<S>> {
   try {
     return await start(schema, options);
@@ -213,6 +218,7 @@ async function start<S extends SchemaShape>(
   if (options.presence !== undefined && transport.publishPresence === undefined) {
     throw new TypeError("presence requires a transport with publishPresence");
   }
+  const writes = options.user === undefined ? {} : { user: options.user };
   const save = store === undefined ? options.save : (checkpoint: ClientCheckpoint<S>) => store.save(checkpoint);
   let ownsStore = store !== undefined && handoff === undefined;
   let ownsTransport = handoff === undefined;
@@ -262,14 +268,14 @@ async function start<S extends SchemaShape>(
   let clientId: string;
   if (restored !== undefined) {
     clientId = restored.clientId;
-    doc = createClient(schema, { clientId, checkpoint: restored, onBatch });
+    doc = createClient(schema, { clientId, checkpoint: restored, onBatch, ...writes });
   } else {
     handoff?.check();
     const registration = await transport.register();
     handoff?.check();
     clientId = registration.clientId;
     doc = createClient(schema, {
-      clientId, snapshot: decodeSnapshot(schema, registration.snapshot), onBatch,
+      clientId, snapshot: decodeSnapshot(schema, registration.snapshot), onBatch, ...writes,
     });
   }
   const document = doc;

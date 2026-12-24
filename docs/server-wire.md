@@ -100,7 +100,7 @@ A writer's later batches do not go with a refused one:
 - A Map `update()` of a key the refused batch would have added is rejected too. A `set()` of that key is accepted, and can leave a card that is on no list. If that matters, check it: every key in `cards` must be in `order`.
 - An edit of a List or Text element the refused batch inserted cannot apply. The writer's client reports a `replayConflict`, and the sync client is `"blocked"` until the app calls [`rejectConflicting()`](sync.md#status-and-failures), which cancels that edit and sends the others.
 
-`server.write()` skips checks, like the resolver. See the [exact contract](reference.md#checks).
+`server.write()` skips checks, like the resolver. For a rule about people, see [who the user is](#check-who-the-user-is). See the [exact contract](reference.md#checks).
 
 ### Say why
 
@@ -174,9 +174,50 @@ const server = createServer(Board, {
 - `concurrent` is `null` when it is unknown: a batch from a writer before 0.16 has no `baseSeq`, or the server no longer keeps commits that old (`maxHistory`, 1000 by default). Decide what such a batch gets: accept it as before, or reject it.
 - `baseSeq` is what the writer says. Use `concurrent` to merge edits, not to grant permissions: a writer that claims to have seen more gets no more than a plain edit gets without the policy.
 
+### Check who the user is
+
+A rule such as "only the author may change a card" needs to know the person. `batch.clientId` does not say it: it is a writer session, and the same person on a phone has another one. Declare what a user is with the document, and the rules get the `user` who sent the batch:
+
+```ts
+import { createServer, defineDocument, map } from "@articollab/core";
+import { z } from "zod";
+
+const Board = defineDocument(
+  { cards: map<{ title: string; by: string }>() },
+  { user: z.object({ id: z.string(), admin: z.boolean() }) },
+);
+
+const server = createServer(Board, {
+  checks: {
+    authorOnly: {
+      paths: ["cards"],
+      test({ before, after, user, reject }) {
+        if (user.admin) return;
+        for (const id of new Set([...before.cards.keys(), ...after.cards.keys()])) {
+          const was = before.cards.get(id), is = after.cards.get(id);
+          if (was === is) continue; // Untouched.
+          if ((was ?? is)?.by !== user.id || (is ?? was)?.by !== user.id) reject({ id });
+        }
+      },
+    },
+  },
+});
+
+// `user` is whom your code authenticated, never something the page sent.
+server.receive(batch, { user: { id: "ann", admin: false } });
+```
+
+With the [sync adapter](sync.md#tell-the-rules-who-the-user-is), return `{ user }` from `authorize` instead. `resolve` and the `run` of an [action](actions.md#know-the-user) get the same `user`.
+
+- **A batch without a valid user is not processed.** `receive()` throws `PayloadValidationError` and the server is unchanged. For guests, use a schema that accepts them, such as `z.object({ … }).nullable()`, and pass `null`.
+- **The user is never sent or saved.** Clients, commits, checkpoints and logs do not hold it, so it can have fields that other writers must not see. To show who wrote something, store an ID in the document, as `by` does here.
+- **It is who sends the batch.** Edits made offline are judged by the user who is signed in when they are sent.
+
+See the [exact contract](reference.md#the-user).
+
 ### Record who made a change
 
-`doc.clientId` is the writer ID a client was created with, the same `clientId` its batches carry. Store it to say who made a change, and compare it with `batch.clientId` in the resolver:
+`doc.clientId` is the writer ID a client was created with, the same `clientId` its batches carry. Store it to say which session made a change, and compare it with `batch.clientId` in the resolver. For the person, [declare a user](#check-who-the-user-is).
 
 ```ts
 doc.state.proposals.set(crypto.randomUUID(), { by: doc.clientId, text: "Monday" });

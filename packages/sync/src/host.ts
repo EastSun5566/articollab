@@ -7,7 +7,7 @@ import { FORWARDED_HEADER } from "./forward.ts";
 import { DEFAULT_MAX_BODY_SIZE } from "./http-body.ts";
 import { restoreServer } from "./restore.ts";
 import { CheckpointLockedError } from "./store.ts";
-import { createSyncHandler, handlerInternals, type SyncAction, type SyncHandler, type SyncHandlerOptions } from "./http-handler.ts";
+import { createSyncHandler, handlerInternals, type SyncAction, type SyncAuthorization, type SyncHandler, type SyncHandlerOptions } from "./http-handler.ts";
 import { DEFAULT_MAX_SOCKETS, type SyncConnection, type SyncSocket } from "./socket-handler.ts";
 
 /** A document a host serves: its server and the persistence that saves it, as `openServer()` returns. */
@@ -19,8 +19,8 @@ export interface HostedDocument<S extends SchemaShape> {
   close(): Promise<void>;
 }
 
-export interface SyncHostOptions<S extends SchemaShape>
-  extends Omit<SyncHandlerOptions<S>, "saveCheckpoint" | "persist" | "authorize" | "registered"> {
+export interface SyncHostOptions<S extends SchemaShape, U = undefined>
+  extends Omit<SyncHandlerOptions<S, U>, "saveCheckpoint" | "persist" | "authorize" | "registered"> {
   /**
    * Opens a document's server, such as with `openServer()`, the first time a request needs it and
    * again after it was unloaded. Return `undefined` for a document that does not exist: the request
@@ -29,11 +29,11 @@ export interface SyncHostOptions<S extends SchemaShape>
   readonly open: (id: string) => Promise<HostedDocument<S> | undefined>;
   /** Decides whether the request may use the document at all, before it is opened. */
   readonly authorizeDocument?: (request: Request, id: string) => boolean | Promise<boolean>;
-  /** Decides whether the request may perform `action` on the document, as the handler's `authorize` does. */
+  /** Decides whether the request may perform `action` on the document, and says who sent it, as the handler's `authorize` does. */
   readonly authorize?: (
     request: Request,
     context: { readonly document: string; readonly action: SyncAction; readonly clientId?: string }
-  ) => boolean | Promise<boolean>;
+  ) => SyncAuthorization<U> | Promise<SyncAuthorization<U>>;
   /** Records who owns each new writer session of the document, as the handler's `registered` does. */
   readonly registered?: (
     request: Request,
@@ -53,7 +53,7 @@ export interface SyncHostOptions<S extends SchemaShape>
   readonly maxDocuments?: number;
   /**
    * Reports document open, close, save, writer registration and batch failures.
-   * Unexpected HTTP and write-group errors also go here.
+   * Unexpected errors in HTTP requests, socket messages and write groups also go here.
    * Save errors carry the original failure in `cause`. A document held at a known address is handled as routing.
    */
   readonly onError?: (error: unknown, id: string) => void;
@@ -86,9 +86,10 @@ export interface SyncHost<S extends SchemaShape> {
    * Restores a document to `snapshot`, a value its `server.snapshot()` returned, as a new commit:
    * the server's `resolve` checks it, and it is saved and pushed like any writer's batch. Resolves to
    * the commit, or `undefined` when the document already reads as `snapshot`. Rejects for a document
-   * `open` does not know, and with `WireDecodeError` for a snapshot of another schema.
+   * `open` does not know, and with `WireDecodeError` for a snapshot of another schema. Pass `user` when
+   * the document declares one: who restores it, for the server's rules.
    */
-  restore(id: string, snapshot: unknown): Promise<{ readonly commit: ServerCommit<DocumentOperation<S>> } | undefined>;
+  restore(id: string, snapshot: unknown, options?: { readonly user?: unknown }): Promise<{ readonly commit: ServerCommit<DocumentOperation<S>> } | undefined>;
   /**
    * Where the document a request names is served: `undefined` when it is served here, or for an
    * unknown or refused document, which `accept` then refuses; otherwise the address of the host that
@@ -159,7 +160,7 @@ type Refusal = "unknown" | "full" | "closing";
  * handler. A document whose storage fails is unloaded at once, so the next request opens it again
  * from its store.
  */
-export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>, options: SyncHostOptions<S>): SyncHost<S> {
+export function createSyncHost<S extends SchemaShape, U = unknown>(schema: DocumentSchema<S, U>, options: SyncHostOptions<S, U>): SyncHost<S> {
   const {
     open, authorizeDocument, authorize, registered, documentId = defaultDocumentId, onError, forward,
     idleTimeout: idleOption = 60_000, maxDocuments: maxOption = 1000, ...handlerOptions
@@ -170,7 +171,9 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
   const maxBodySize = handlerOptions.maxBodySize ?? DEFAULT_MAX_BODY_SIZE;
   const maxSockets = handlerOptions.maxSockets ?? DEFAULT_MAX_SOCKETS;
   // Check the handler's own options now rather than at the first request.
-  void createSyncHandler(schema, createServer(schema), handlerOptions).close();
+  void createSyncHandler(schema, createServer(schema), {
+    ...handlerOptions, ...(authorize === undefined ? {} : { authorize: () => false as const }),
+  }).close();
 
   const entries = new Map<string, Entry<S>>();
   const openingSockets = new Set<(code: number, reason: string) => void>();
@@ -446,8 +449,8 @@ export function createSyncHost<S extends SchemaShape>(schema: DocumentSchema<S>,
         return undefined;
       } catch (error) { return closing === undefined ? heldElsewhere(error) : undefined; }
     },
-    restore(id: string, snapshot: unknown) {
-      return made.use(id, (server) => restoreServer(schema, server, snapshot));
+    restore(id: string, snapshot: unknown, restoring: { readonly user?: unknown } = {}) {
+      return made.use(id, (server) => restoreServer(schema, server, snapshot, restoring.user));
     },
     close(): Promise<void> {
       if (closing !== undefined) return closing;

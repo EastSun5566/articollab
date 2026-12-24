@@ -35,6 +35,7 @@ export { forwardRequest } from "./forward.ts";
 export {
   createSyncHandler,
   type SyncAction,
+  type SyncAuthorization,
   type SyncHandler,
   type SyncHandlerOptions,
   type SyncHandlerPresenceOptions,
