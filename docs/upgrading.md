@@ -13,7 +13,7 @@ Keep the original checkpoints until you no longer need to roll back. Once saved 
 
 ## Upgrading from 0.20 to 0.21
 
-Clients that send no [actions](https://github.com/EastSun5566/articollab/issues/182) speak the same protocol and save the same formats as before. Upgrade clients and servers in either order, and roll back without a backup.
+Clients that send no [actions](actions.md) speak the same protocol and save the same formats as before. Upgrade clients and servers in either order, and roll back without a backup.
 
 Before pages call `doc.act()`, deploy a server that has the actions:
 

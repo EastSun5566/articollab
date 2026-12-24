@@ -16,7 +16,7 @@ const result = doc.transact(() => {
 // result === "done"; one batch with three operations; one local change.
 ```
 
-Outside a transaction, each actual mutation creates its own batch. An empty transaction creates none. Value assignment still records an operation when the value is unchanged. To learn what the server did with a batch, make it with [`doc.track()`](server-wire.md#accept-transform-or-reject) instead.
+Outside a transaction, each actual mutation creates its own batch. An empty transaction creates none. Value assignment still records an operation when the value is unchanged. To learn what the server did with a batch, make it with [`doc.track()`](server-wire.md#accept-transform-or-reject) instead. For an edit the server should work out again on its own document, use an [action](actions.md).
 
 Transactions are synchronous. Do not pass an async callback. An exception escaping the outer callback rolls back its visible mutations and does not consume a local batch sequence. Already allocated List/Text IDs are not reused.
 
@@ -200,7 +200,7 @@ console.log(doc.state.items.toArray(), history.canRedo); // [ 'Write docs', 'Shi
 
 Each transaction is one step, and local changes less than `captureTimeout` milliseconds apart (default 500) merge into one, so typing a word undoes as a unit. `stopCapturing()` starts a new step; the example uses it because both edits happen at once. A new change clears the redo steps. Use `canUndo`, `canRedo` and `history.on("change", ...)` to enable buttons. The manager keeps the latest `maxSteps` steps (default 1000) and drops older ones.
 
-To make one step of changes that are not one transaction, such as the moves of a drag gesture, open a group. Everything this writer changes until `end()` is one step, however far apart; changes you make with `history.ignore()` are not recorded at all:
+To make one step of changes that are not one transaction, such as the moves of a drag gesture, open a group. An [action](actions.md#undo) is always a step of its own outside a group. Everything this writer changes until `end()` is one step, however far apart; changes you make with `history.ignore()` are not recorded at all:
 
 ```ts
 const end = history.startGroup();

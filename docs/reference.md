@@ -36,6 +36,8 @@ Import from `"@articollab/core"`; internal modules and example helpers are not p
 | `doc.on("discard", listener)` | Subscribes to this writer's List `set()` and `move()` operations that the server applied after their element was deleted. |
 | `doc.on("transform", listener)` | Subscribes to this writer's batches that the server transformed or rejected. |
 | `doc.track(callback)`, `doc.settled(batch)` | Like `transact`, and also return the batch and a promise of its outcome; or that promise for any pending batch. |
+| `defineActions(schema, definitions)` | Names edits that the page and the server both run, each `{ args, run }`; see [Actions](#actions). |
+| `doc.act(action, args)` | Runs an action as one batch and returns the batch and a promise of its outcome. |
 | `doc.rebase(snapshot, processedSeq)` | Starts again from a newer snapshot after a history gap, replaying the pending batches the server has not processed; see [Rebase after a history gap](#rebase-after-a-history-gap). |
 | `createUndoManager(doc, options?)` | Undo and redo for this writer's own changes; optional `captureTimeout` (default 500 ms), `maxSteps` (default 1000) and `paths`. |
 | `restoreSnapshot(doc, snapshot)` | Edits the document so that it reads as a snapshot, in one batch; see [Restore a snapshot](#restore-a-snapshot). |
@@ -52,7 +54,7 @@ Import from `"@articollab/core"`; internal modules and example helpers are not p
 | `rangeAt(index, count)`, `rangeIndex(range)` on Text | A `CursorRange` that follows `count` elements from `index`, such as the text of a comment thread, and where it is now; see [Ranges](#ranges). |
 | `doc.receive(commit)` | Applies the next authoritative commit, acknowledges own pending work and replays the rest. |
 | `doc.replayConflict`, `doc.checkpoint()` | Read the first replay failure or save authoritative state and pending work. |
-| `createServer(schema, options?)` | Optional synchronous `resolve` and [`checks`](#checks), restore `checkpoint` and the `log` recorded after it, `maxHistory` (default 1000), `maxClients` (optional open-session bound), and `allowCustomClientNamespaces` (default false). |
+| `createServer(schema, options?)` | Optional synchronous `resolve` and [`checks`](#checks), [`actions`](#actions) and `onActionError`, restore `checkpoint` and the `log` recorded after it, `maxHistory` (default 1000), `maxClients` (optional open-session bound), and `allowCustomClientNamespaces` (default false). |
 | `server.openClient()`, `server.closeClient(clientId)` | Issue a writer ID or permanently retire it; neither creates a commit. |
 | `server.listClients()` | Open sessions with the last batch the server processed from each, for finding idle writers. |
 | `server.receive(batch)`, `server.reject(batch)` | Process a batch or replay its original result; return `{ commit, replayed }`. |
@@ -80,6 +82,8 @@ The entrypoint also exports these types, grouped by role rather than implementat
 | `ServerClientSession` | One open writer session from `server.listClients()`. |
 | `ValueSetOperation`, `ListInsertOperation`, `ListDeleteOperation`, `ListSetOperation`, `ListMoveOperation`, `ListOperation`, `TextInsertOperation`, `TextDeleteOperation`, `TextMarkOperation`, `TextBlockOperation`, `TextEmbedOperation`, `TextSetOperation`, `TextOperation`, `TextIdRange`, `MapSetOperation`, `MapDeleteOperation`, `MapOperation`, `CounterAddOperation`, `CounterMapAddOperation`, `CounterMapDeleteOperation`, `CounterMapOperation`, `Operation`, `DocumentOperation` | Collection wire operations; `DocumentOperation<S>` restricts path and payload to a schema. |
 | `ClientBatchRef`, `ClientBatch`, `ServerCommit`, `ServerReceipt`, `ServerReplayEntry` | Batch identity, authoritative result, local routing metadata and retry entries. |
+| `Action`, `ActionDefinition`, `ActionContext`, `BatchAction` | A named action, what `defineActions()` takes for one, what its `run` gets as third argument, and an action as a batch carries it. |
+| `ActionChange`, `RefusedActionOutcome` | What `doc.act()` returns, and the outcome of an action that refused on the page. |
 | `CommitReason` | `{ code, detail? }`: why a commit differs from its batch. See [reasons](#reasons). |
 | `ConcurrentChanges` | What a resolver's `concurrent` holds: the commits a batch's writer had not seen. |
 | `ServerLogEntry` | One recorded server change: a session opened or closed, a batch processed with its commit, or a server write. |
@@ -453,6 +457,36 @@ See the [incremental List example](transactions.md#update-a-list-view-incrementa
 
 See [Stable positions with cursors](collections.md#stable-positions-with-cursors).
 
+### Actions
+
+`defineActions(schema, definitions)` returns the definitions with their names, frozen. See the [guide](actions.md).
+
+#### Defining
+
+- Each definition is `{ args, run }`. `args` is a Standard Schema that validates synchronously. As for payloads, it only checks: `run` gets the arguments passed, never a transformed output.
+- `run(state, args, { refuse })` edits `state`, synchronously, and returns nothing. A returned value, a promise included, throws `TypeError` and undoes the edits.
+- `refuse(code, detail?)` needs a non-empty `code`, and a `detail` that is any JSON value. It throws to end the run, and the action is refused even if `run` catches that. Calling it after `run` returned throws and refuses nothing.
+- An empty name, a missing `run` or an `args` that is not a Standard Schema throws `TypeError`.
+
+#### `doc.act()`
+
+- `doc.act(action, args)` copies and checks `args`, runs the action like an outer `transact()`, and returns a frozen `{ batch, settled }`. Arguments the schema refuses throw `PayloadValidationError`, and ones that are not JSON `TypeError`, before anything runs.
+- The batch holds the page's operations and `action: { name, args }`.
+- `batch` is `undefined` when the run refused or changed nothing. `settled` then resolves at once: to `{ status: "rejected", reason, … }`, whose `batch` and `commit` are `undefined` and whose lists are empty, or to `undefined`. No event fires.
+- Otherwise `settled` resolves as [`track()`](#track-and-settled)'s does. `"accepted"` means the server's run made the same operations, element IDs included.
+- An error thrown by `run` undoes its edits and propagates. `act()` throws inside a transaction.
+- While its operations do not apply to the server's document, a pending action is hidden: none of its edits show, and there is no `replayConflict`. Plain edits that build on it conflict as usual.
+
+#### On the server
+
+- For a new batch that names one of the server's `actions`, and whose arguments its schema accepts, the server runs the action on the current state. What that run did replaces the batch's operations. `resolve` is not called. The [checks](#checks) run on the result, with `batch.action` set.
+- New List elements, moves, embeds and Text characters get the IDs the writer gave the same content in the same collection. Others get IDs no writer can make. Beyond 1,000,000 pairs to compare in one collection, only what both runs insert first and last keeps its IDs.
+- A run that calls `refuse()` commits no operations, with that [reason](#reasons). One that throws anything else commits none with `code: "action_failed"`, and `onActionError(error, batch)` gets the error; what `onActionError` throws is ignored. One that changes nothing commits none without a reason.
+- A batch with an unknown name, or arguments the schema refuses, is a plain edit: its own operations go through `resolve` and the checks. `resolve` finds the name in `batch.action`. If the operations do not apply, the batch is rejected, where a plain edit's `receive()` would throw.
+- Everything else holds as for plain edits: sessions, sequences, the [namespace check](#incoming-insertion-namespaces) of the sent operations, and [retries](#retries), which are compared by operations and get the first result without running the action again.
+- Commits, server checkpoints and the log do not hold the action.
+- Submitting an action needs sync protocol 3, and a client checkpoint with a pending one is saved as [format 3](#saved-data-formats).
+
 ### Undo and redo
 
 `createUndoManager(doc, { captureTimeout?, paths?, maxSteps? })` returns `{ undo(), redo(), canUndo, canRedo, stopCapturing(), startGroup(), ignore(callback), clear(), on("change", listener), destroy() }`.
@@ -597,7 +631,7 @@ An operation that is well formed but cannot apply to the current state is a coll
 
 #### Resolvers
 
-- An optional `resolve({ batch, snapshot, state, concurrent, explain })` sees owned frozen batch containers and the authoritative document before the batch, as a snapshot and as `state`, and the [commits its writer had not seen](#concurrent-changes) as `concurrent`.
+- An optional `resolve({ batch, snapshot, state, concurrent, explain })` sees every new client batch except the [actions](#actions) the server runs. It gets owned frozen batch containers and the authoritative document before the batch, as a snapshot and as `state`, and the [commits its writer had not seen](#concurrent-changes) as `concurrent`.
 - `state` reads like a client's `doc.state` and shares the server's immutable state, so building it costs O(number of paths), not O(document). Its collections throw `TypeError` on any edit. `snapshot` is built on first read.
 - Return the original operations to accept, any valid operation array to transform, or `[]` to reject the effect.
 - A `map/update` names only some fields. To check the value it leaves, `applyMapUpdate(value, operation)` computes it as the server does, or returns `undefined` if the update does not apply to `value`. A policy that checks `map/set` and lets every other operation through also lets `map/update` through unchecked.
@@ -608,18 +642,19 @@ An operation that is well formed but cannot apply to the current state is a coll
 #### Checks
 
 - `checks` is an object of named checks, `{ paths, test }`. `createServer()` throws `TypeError` for a check without a name, a `test` function or at least one path, and `Error` for an unknown path.
-- They run in `server.receive()` for a new batch, after the resolver and after its operations applied. A check runs only when one of those operations is at one of its `paths`. Checks run in the object's order, until one refuses.
+- They run in `server.receive()` for a new batch, after the resolver, or the server's run of an [action](#actions), and after its operations applied. A check runs only when one of those operations is at one of its `paths`. Checks run in the object's order, until one refuses.
 - `test({ batch, before, after, reject })` gets the batch as its writer sent it, and the document before the batch and as the batch would leave it, both read-only like a resolver's `state`. Building them costs O(number of paths), and they share the server's state, so what a check reads is what it costs.
 - `reject(detail?)` refuses the whole batch and ends the check by throwing. The server commits no operations, as if the resolver had returned `[]`, with a [reason](#reasons). A check that catches what `reject()` throws still refuses. Calling it after `test` returned throws and refuses nothing.
 - `test` must return nothing. A boolean does not compile, and any returned value, a promise included, throws `TypeError` from `receive()`, because it would otherwise let every batch through.
 - A `test` that throws anything else makes `receive()` throw it and, like a throwing resolver, leaves state, sequences, retry entries and history unchanged.
 - Checks do not run for `server.write()`, `reject()`, a retry, or the operations of a restored checkpoint or log. They do run for a handler's or host's `restore()`, which makes an ordinary batch: a refused restore changes nothing, and its `commit` has no operations.
-- `openServer()` takes `checks` too.
+- `openServer()` takes `checks` too, and `actions` and `onActionError`.
 
 #### Reasons
 
 - A commit that differs from its batch can carry a frozen `reason`, `{ code, detail? }`. The writer gets it on the commit, in the `transform` event and in the `settled` outcome.
 - When a check refuses a batch, `code` is the check's name and `detail` what it passed to `reject(detail)`.
+- When an [action](#actions) refuses on the server, `code` and `detail` are what it passed to `refuse()`. When it throws, `code` is `"action_failed"`.
 - A resolver calls `explain(code, detail?)`, with a non-empty `code`. The last call counts, and only if the batch is committed as the resolver returned it and that differs from the batch, by the `transform` event's comparison. A check that then refuses the batch gives its own reason.
 - `detail` is any JSON value, copied. One that is not JSON throws `TypeError`, and `receive()` then changes nothing.
 - There is no reason when nobody gave one: a resolver that did not call `explain()`, `server.reject()`, `rejectPending()`, `rejectConflicting()`, or a `map/update` that no longer applies.
