@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { WebSocket as NodeWebSocket } from "ws";
-import type { ClientDocument } from "@articollab/core";
+import type { ClientCheckpoint, ClientDocument } from "@articollab/core";
 import { connectSync, createHttpTransport, createWebSocketTransport, openServer } from "@articollab/sync";
 import { openFileServerStore } from "@articollab/sync/node";
 import { addCard, cardsIn, hasRoom, moveCard } from "../src/board.ts";
@@ -56,9 +56,10 @@ async function writer(t: TestContext, url: string, cookie: string) {
  * A writer over HTTP whose network the test controls: `offline` fails every request before it is
  * sent, and `lose` fails a request after the server has handled it, as a dropped response would.
  */
-async function httpWriter(t: TestContext, url: string, cookie: string) {
+async function httpWriter(t: TestContext, url: string, cookie: string, checkpoint?: ClientCheckpoint<Shape>) {
   const network = { offline: false, lose: (_body: string): boolean => false };
   const sync = await connectSync(Review, {
+    ...(checkpoint === undefined ? {} : { checkpoint }),
     transport: createHttpTransport({
       url: `${url}/sync/plan/`,
       async fetch(input, init) {
@@ -546,7 +547,7 @@ test("a writer sees why its move was refused, also when it reloaded before the a
   const { url } = await app(t);
   const cookie = await session(url);
   const { sync: a, network } = await httpWriter(t, url, cookie);
-  const refusals = watchRefusals(a.doc);
+  const refusals = watchRefusals(a);
   let updates = 0;
   refusals.subscribe(() => { updates++; });
   const [one, two, three] = ["One", "Two", "Three"].map((title) => addCard(a.doc, title)) as [string, string, string];
@@ -577,48 +578,57 @@ test("a writer sees why its move was refused, also when it reloaded before the a
     }),
   });
   t.after(() => { reloaded.close(); });
-  const after = watchRefusals(reloaded.doc);
+  const after = watchRefusals(reloaded);
   await until(() => after.current() !== undefined, "the reason to arrive after the reload");
   assert.equal(after.current(), "Your edit was undone: Doing can hold at most 2 cards.");
   assert.equal(reloaded.doc.state.cards.get(three)?.column, "todo");
 });
 
-test("a writer whose later edits depend on a refused move can discard them and go on", async (t) => {
-  const { url } = await app(t);
-  const { sync: a, network } = await httpWriter(t, url, await session(url));
-  const { sync: b } = await httpWriter(t, url, await session(url));
-  const [one, two, three, four] = ["One", "Two", "Three", "Four"].map((title) => addCard(a.doc, title)) as [string, string, string, string];
-  moveCard(a.doc, one, "doing");
-  assert.equal(await a.sync(), true);
-  assert.equal(await b.sync(), true);
+test("only the edits that depend on a refused move are undone with it, also after a reload", async (t) => {
+  for (const reload of [false, true]) {
+    const { url } = await app(t);
+    const cookie = await session(url);
+    const { sync: a, network } = await httpWriter(t, url, cookie);
+    const { sync: b } = await httpWriter(t, url, await session(url));
+    const [one, two, three, four] = ["One", "Two", "Three", "Four"].map((title) => addCard(a.doc, title)) as [string, string, string, string];
+    moveCard(a.doc, one, "doing");
+    assert.equal(await a.sync(), true);
+    assert.equal(await b.sync(), true);
 
-  // Offline, the first writer still sees room in Doing, which someone else fills.
-  network.offline = true;
-  assert.equal(hasRoom(a.doc.state, "doing"), true);
-  moveCard(a.doc, two, "doing");
-  moveCard(a.doc, two, "done"); // Applies without the move before it.
-  moveCard(a.doc, three, "done"); // Goes after the place the first move gave the second card.
-  a.doc.state.body.insert(0, "Typed offline");
-  moveCard(b.doc, four, "doing");
-  assert.equal(hasRoom(b.doc.state, "doing"), false);
-  assert.equal(await b.sync(), true);
+    // Offline, the first writer still sees room in Doing, which someone else fills.
+    network.offline = true;
+    assert.equal(hasRoom(a.doc.state, "doing"), true);
+    moveCard(a.doc, two, "doing");
+    moveCard(a.doc, two, "done"); // Applies without the move before it.
+    moveCard(a.doc, three, "done"); // Goes after the place the first move gave the second card.
+    a.doc.state.body.insert(0, "Typed offline");
+    moveCard(b.doc, four, "doing");
+    assert.equal(hasRoom(b.doc.state, "doing"), false);
+    assert.equal(await b.sync(), true);
 
-  network.offline = false;
-  await until(() => a.status === "blocked", "the writer to be blocked");
-  assert.throws(() => { a.doc.state.body.insert(0, "x"); });
-  // A lost connection keeps the edits, so the writer can try again.
-  network.offline = true;
-  const { pendingBatches } = a.doc.checkpoint();
-  await assert.rejects(a.rejectPending());
-  assert.deepEqual(a.doc.checkpoint().pendingBatches, pendingBatches);
+    let sync = a, message = "Your edit was undone: Doing can hold at most 2 cards. 1 later edit that depended on it was undone too.";
+    if (reload) {
+      // The page closes after it was told of the refusal and before it cancelled the edit that depends on it.
+      network.offline = false;
+      await until(() => a.status === "blocked", "the writer to be blocked");
+      const checkpoint = a.doc.checkpoint();
+      a.close();
+      ({ sync } = await httpWriter(t, url, cookie, checkpoint));
+      message = "An earlier edit was undone. 1 later edit that depended on it was undone too.";
+    }
+    const refusals = watchRefusals(sync);
+    network.offline = false;
+    await until(() => sync.status === "idle" && sync.doc.checkpoint().pendingBatches.length === 0, "the writer to go on");
+    assert.equal(refusals.current(), message);
+    assert.deepEqual((["todo", "doing", "done"] as const).map((column) => cardsIn(sync.doc.state, column)), [[three], [one, four], [two]]);
+    assert.equal(await b.sync(), true);
+    assert.equal(b.doc.state.body.toString(), "Typed offline");
 
-  network.offline = false;
-  assert.equal(await a.rejectPending(), true);
-  assert.equal(a.doc.checkpoint().pendingBatches.length, 0);
-  assert.deepEqual(cardsIn(a.doc.state, "doing"), [one, four]);
-  assert.deepEqual([cardsIn(a.doc.state, "todo"), cardsIn(a.doc.state, "done")], [[three], [two]]);
-  a.doc.state.body.insert(0, "Again");
-  assert.equal(await a.sync(), true);
-  assert.equal(await b.sync(), true);
-  assert.equal(b.doc.state.body.toString(), "Again");
+    // The next refusal has no edits that depend on it, though the last message is still shown.
+    moveCard(sync.doc, three, "doing");
+    assert.equal(await sync.sync(), true);
+    assert.equal(refusals.current(), "Your edit was undone: Doing can hold at most 2 cards.");
+    refusals.dismiss();
+    assert.equal(refusals.current(), undefined);
+  }
 });
