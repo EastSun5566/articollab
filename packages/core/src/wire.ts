@@ -41,6 +41,7 @@ import type {
   ServerCommit,
   ServerLogEntry,
 } from "./runtime.ts";
+import type { BatchAction } from "./actions.ts";
 
 type PathSegment = JsonPathSegment;
 type CollectionKind = CollectionSchema["kind"];
@@ -49,13 +50,19 @@ type WireRecord = Readonly<Record<string, unknown>>;
 /**
  * The newest saved-data format this release reads. Snapshots, checkpoints and server log entries
  * name their format in a top-level `format` field only once they need a newer reader than 0.18;
- * data without one is format 1, which every release reads. Format 2 adds the reasons of commits.
+ * data without one is format 1, which every release reads. Format 2 adds the reasons of commits, and
+ * format 3 the actions of a client's pending batches.
  */
-export const SAVED_DATA_FORMAT = 2;
+export const SAVED_DATA_FORMAT = 3;
 
 /** The format as a field, for saved data that holds these commits: only those with a reason need one. */
 export function formatField(commits: readonly ServerCommit[]): { readonly format?: number } {
   return commits.some((commit) => commit.reason !== undefined) ? { format: 2 } : {};
+}
+
+/** The format as a field, for a client checkpoint with these pending batches: only those with an action need one. */
+export function pendingFormatField(batches: readonly ClientBatch[]): { readonly format?: number } {
+  return batches.some((batch) => batch.action !== undefined) ? { format: 3 } : {};
 }
 
 /**
@@ -909,18 +916,20 @@ export function decodeClientBatch<S extends SchemaShape>(
   schema: DocumentSchema<S>,
   input: unknown
 ): ClientBatch<DocumentOperation<S>> {
-  return decodeClientBatchAt(schema, input, []);
+  return decodeClientBatchAt(schema, input, [], true);
 }
 
+/** `withAction` where a batch may name one: as its writer sends and saves it, not in the server's saved data. */
 function decodeClientBatchAt<S extends SchemaShape>(
   schema: DocumentSchema<S>,
   input: unknown,
-  path: readonly PathSegment[]
+  path: readonly PathSegment[],
+  withAction = false
 ): ClientBatch<DocumentOperation<S>> {
   const record = decodeRecord(input, path, "Client batch");
   const hasVersion = Object.hasOwn(record, "version");
   const hasBaseSeq = Object.hasOwn(record, "baseSeq");
-  requireFields(record, path, ["clientId", "seq", "operations"], ["version", "baseSeq"]);
+  requireFields(record, path, ["clientId", "seq", "operations"], ["version", "baseSeq", ...(withAction ? ["action"] : [])]);
   return Object.freeze({
     clientId: decodeString(
       record.clientId, [...path, "clientId"], "Client id", true
@@ -931,6 +940,16 @@ function decodeClientBatchAt<S extends SchemaShape>(
       schema, record.operations, [...path, "operations"], false
     ),
     ...(hasVersion ? { version: decodeSafeInteger(record.version, [...path, "version"], "Schema version", 1) } : {}),
+    ...(Object.hasOwn(record, "action") ? { action: decodeBatchAction(record.action, [...path, "action"]) } : {}),
+  });
+}
+
+function decodeBatchAction(input: unknown, path: readonly PathSegment[]): BatchAction {
+  const record = decodeRecord(input, path, "Batch action");
+  requireExactFields(record, path, ["name", "args"]);
+  return Object.freeze({
+    name: decodeString(record.name, [...path, "name"], "Action name", true),
+    args: decodeJsonValue(record.args, [...path, "args"]),
   });
 }
 
@@ -1054,7 +1073,7 @@ export function decodeClientCheckpoint<S extends SchemaShape>(
   );
   const pendingBatches = Object.freeze(
     inputPending.map((batch, index) =>
-      decodeClientBatchAt(schema, batch, ["pendingBatches", index])
+      decodeClientBatchAt(schema, batch, ["pendingBatches", index], true)
     )
   );
   if (pendingBatches.length > lastLocalSeq) {
@@ -1176,6 +1195,7 @@ export function decodeClientCheckpoint<S extends SchemaShape>(
     pendingBatches,
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The validated allocation paths and safe counters match the schema’s List/Text keys.
     lastBunchSeqs: allocations as ClientCheckpoint<S>["lastBunchSeqs"],
+    ...pendingFormatField(pendingBatches),
   });
   decodedClientCheckpoints.set(decoded, schema);
   return decoded;

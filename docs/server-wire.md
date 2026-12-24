@@ -17,6 +17,8 @@ The receipt contains the commit and local routing metadata. Send the **commit**,
 
 Fresh writers need an ID from `server.openClient()`. Persist that session before handing out the ID if you need crash recovery. Opening a session is not authentication.
 
+To let the server work out an edit itself, such as the next free ticket number, use an [action](actions.md).
+
 ## Accept, transform or reject
 
 Import `createServer` from `"@articollab/core"` and use the `Score` schema from the quick start. Create this server instead of the accept-only server:
@@ -317,4 +319,4 @@ For a retained retry, do not broadcast again to peers. [Catch up the source](rec
 
 The core supplies neither a registry nor transport. See the [server contract](reference.md#server-policy-rejection-and-retries) for sequence and retry rules.
 
-[Previous: Transactions](transactions.md) · [Next: Recovery](recovery.md)
+[Previous: Transactions](transactions.md) · [Next: Actions](actions.md)

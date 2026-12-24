@@ -11,6 +11,19 @@ New operation types are different: a runtime that does not know an operation rej
 
 Keep the original checkpoints until you no longer need to roll back. Once saved data contains a new operation, rolling back means restoring those backups, not just installing the old package.
 
+## Upgrading from 0.20 to 0.21
+
+Clients that send no [actions](actions.md) speak the same protocol and save the same formats as before. Upgrade clients and servers in either order, and roll back without a backup.
+
+Before pages call `doc.act()`, deploy a server that has the actions:
+
+- **Server first:** a batch with an action needs sync protocol 3. A 0.20 server refuses it with `code: "protocol_version"`, and the client stops in `failed` with the action kept.
+- **Pages of 0.20:** they can stay open. They receive what the server's run did as ordinary commits.
+- **Rolling back pages:** a client checkpoint with a pending action is saved as format 3, which 0.20 refuses with `code: "newer_format"`. Without a pending action, it stays readable.
+- **Rolling back the server:** its checkpoints and log do not hold actions, so 0.20 restores them. Pages with actions then stop until you upgrade it again.
+
+`SYNC_PROTOCOL` is now 3. A custom transport that names it in every request is refused by servers of 0.19 and 0.20. Name 3 only when you submit a batch with an `action`, and 2 otherwise. A test or proxy that checks the version in request URLs still sees 2 for everything else.
+
 ## Upgrading from 0.19 to 0.20
 
 Request, commit and saved-data formats are unchanged. Upgrade clients and servers in either order, and roll back without a backup.

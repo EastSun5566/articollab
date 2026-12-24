@@ -5,6 +5,7 @@
 - [Value, List, Text, Map and Counter](collections.md)
 - [Transactions and events](transactions.md)
 - [Server policy and wire data](server-wire.md)
+- [Actions](actions.md)
 - [Recovery](recovery.md)
 - [Sync adapter](sync.md)
 - [React](react.md)

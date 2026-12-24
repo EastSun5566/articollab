@@ -135,6 +135,25 @@ describe("Map visible changes", () => {
     assert.deepEqual(view.events.at(-1)!.changes, [{ type: "set", key: "mine", value: "M", previous: "m" }]);
   });
 
+  it("reports every change of a pending batch that disappears because its update no longer applies", () => {
+    const server = createServer(Board);
+    server.write((state) => { state.fields.set("shared", { label: "one" }); state.items.push("first"); });
+    const doc = createClient(Board, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch() {} });
+    doc.transact(() => {
+      doc.state.fields.update("shared", { label: "two" });
+      doc.state.fields.set("mine", "x");
+      doc.state.items.push("mine");
+    });
+    const fields = mirror(doc.state.fields);
+    // The peer's commit touches both collections, but not the keys and elements only this batch wrote.
+    doc.receive(server.write((state) => {
+      state.fields.delete("shared"); state.fields.set("theirs", "y"); state.items.insert(0, "theirs");
+    }).commit!);
+    assert.deepEqual(doc.state.items.toArray(), ["theirs", "first"]);
+    assert.deepEqual([...doc.state.fields], [["theirs", "y"]]);
+    assert.deepEqual([...fields.entries], [["theirs", "y"]]);
+  });
+
   it("delivers Map and List observers for one batch, and refuses to subscribe in a transaction", () => {
     const net = setup();
     const { doc } = net.client();

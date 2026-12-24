@@ -1,0 +1,135 @@
+# Actions
+
+An action is an edit with a name, such as "add a ticket". The page runs its code at once. The server runs the same code again on the document as it is by then, and commits what that run did.
+
+## Plain edit or action
+
+A plain edit sends what it did: insert this element, set this key. That is right for typing, dragging and changing a field, where the result does not depend on what others do.
+
+Use an action when the edit reads the document to decide what to write. Say Ann and Bob each add a ticket and see that the next number is 1:
+
+| | Ann and Bob send | The server has |
+| --- | --- | --- |
+| Plain edits | Set `#1` to "Ann's", set `#1` to "Bob's" | `#1`, "Bob's": Ann's ticket is overwritten |
+| Actions | Add "Ann's", add "Bob's" | `#1`, "Ann's", and `#2`, "Bob's" |
+
+## Define and run one
+
+Put the actions in a module that the page and the server both import. This example runs both in one file:
+
+```ts
+import { createClient, createServer, defineActions, defineDocument, list, map } from "@articollab/core";
+import { z } from "zod";
+
+const Board = defineDocument({ order: list<string>(), tickets: map<{ title: string }>() });
+
+const actions = defineActions(Board, {
+  addTicket: {
+    args: z.object({ title: z.string().min(1) }),
+    run(state, { title }) {
+      let number = 1;
+      while (state.tickets.has(`#${number}`)) number++;
+      state.tickets.set(`#${number}`, { title });
+      state.order.push(`#${number}`);
+    },
+  },
+  rename: {
+    args: z.object({ id: z.string(), title: z.string().min(1) }),
+    run(state, { id, title }, { refuse }) {
+      if (!state.tickets.has(id)) refuse("ticketGone", { id });
+      state.tickets.set(id, { title });
+    },
+  },
+});
+
+// The server gets all of them.
+const server = createServer(Board, {
+  actions,
+  onActionError: (error, batch) => { console.error(batch.action?.name, error); },
+});
+
+const connect = () => createClient(Board, {
+  clientId: server.openClient(),
+  onBatch() {}, // This example sends the batches below.
+});
+const ann = connect(), bob = connect();
+
+// Neither has seen the other's ticket.
+const first = bob.act(actions.addTicket, { title: "Bob's" });
+const second = ann.act(actions.addTicket, { title: "Ann's" });
+console.log(ann.state.order.toArray()); // [ '#1' ]
+
+for (const { batch } of [first, second]) {
+  const { commit } = server.receive(batch!);
+  for (const doc of [ann, bob]) doc.receive(commit);
+}
+console.log(ann.state.order.toArray(), ann.state.tickets.get("#2")); // [ '#1', '#2' ] { title: "Ann's" }
+console.log((await second.settled)?.status); // transformed
+```
+
+The example uses [Zod](https://zod.dev) for the arguments. Any [Standard Schema](https://standardschema.dev) works, as for [payloads](collections.md#validate-payloads). With the [sync adapter](sync.md), pass `actions` to `openServer()` and call `sync.doc.act()`; everything else is done for you.
+
+Edits that Ann makes to her new ticket before the answer keep working: in a List or Text, the server gives an element the ID her page gave it when both runs inserted the same content.
+
+## Write `run`
+
+`run` executes twice, on two machines, at two times. So:
+
+- **Read what you need from `state`.** Do not capture a value from the page, such as the length of a list on screen.
+- **Pass random values and the time as arguments.** `crypto.randomUUID()` inside `run` gives the server another ID than the page showed. Call it before `act()` and pass the ID.
+- **Expect a different document.** The ticket the user clicked can be gone. Check, and refuse.
+- **Keep it synchronous, and return nothing.** It is one [transaction](transactions.md): all of it is committed, or none.
+
+`act()` cannot run inside `transact()`. To do more in one step, write one action that does it all.
+
+## Refuse
+
+`refuse(code, detail?)` stops the action and undoes what it did so far. `settled` tells the page:
+
+```ts
+const { settled } = ann.act(actions.rename, { id: "#7", title: "New" });
+const outcome = await settled;
+if (outcome?.reason?.code === "ticketGone") console.log(outcome.reason.detail); // { id: '#7' }
+```
+
+- When the page's own run refuses, nothing is sent and `settled` resolves at once. There is no `transform` event.
+- When only the server's run refuses, the page has already shown the edit, and it disappears. The `transform` event reports it too, with the [reason](server-wire.md#say-why), also after a reload.
+- **Every writer can read a reason from the server.** Leave out anything private.
+
+| `settled` resolves to | When |
+| --- | --- |
+| `"accepted"` | The server's run did what the page showed. |
+| `"transformed"` | It did something else, which the page now shows. |
+| `"rejected"` with a reason | `refuse()` on the page or the server, a [check](server-wire.md#check-the-result), or `action_failed`: `run` threw on the server. |
+| `"rejected"` without a reason | The server's run changed nothing, or the batch was cancelled. |
+| `undefined` | The page's run changed nothing, so nothing was sent. |
+
+An error thrown on the page comes out of `act()`, and nothing is sent. On the server it goes to `onActionError` and the writer goes on with its next edit. Always pass `onActionError`: nothing else tells you about the bug.
+
+## Where a rule goes
+
+| Place | Use it for |
+| --- | --- |
+| `refuse()` in an action | Telling the writer early and kindly why this action cannot be done. |
+| [`checks`](server-wire.md#check-the-result) | A rule that must hold. A modified page can send any plain edit instead of your action, and checks see both. |
+| [`resolve`](server-wire.md#accept-transform-or-reject) | Merging and filtering plain edits. It does not see an action the server ran. |
+
+Checks run on what the server's run leaves, so an action can break a rule and be refused by the check. Give both the same code if the page shows the same message. The server does not tell an action who the user is: an ID in the arguments is only a claim, so check permissions where you [authenticate writers](sync.md#authenticate-writers).
+
+## Undo
+
+With an [undo manager](transactions.md#undo-and-redo), an action is one step, and undo reverts what the server committed. If the page showed `#1` and the server made it `#2`, undo removes `#2`. That also holds for an undo made offline: once the server has answered, the manager corrects it. See the [exact rules](reference.md#undoing-an-action).
+
+## Offline and deploys
+
+A page keeps unsent actions with the rest of its pending work and sends them when it reconnects, perhaps weeks later. An action that builds on an earlier one goes on when the server refuses that one: it runs on the document as it is. Until its answer arrives, an action whose edits no longer fit is hidden on the page.
+
+So the server must understand actions from old pages:
+
+- **Add one:** deploy the server first. A server from before 0.21 refuses every action and the page stops in `failed`, with the work kept; see [Upgrading](upgrading.md#upgrading-from-020-to-021).
+- **Change the arguments:** keep accepting the old ones, for example with an optional field, or add an action with a new name.
+- **Remove one:** the server treats a batch whose action it does not know, or whose arguments the schema refuses, as a plain edit. What the page did goes to `resolve` and the checks, and `batch.action` is there to log or refuse it.
+
+See the [exact contract](reference.md#actions).
+
+[Previous: Server policy and wire](server-wire.md) · [Next: Recovery](recovery.md)

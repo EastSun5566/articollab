@@ -157,9 +157,10 @@ export function acceptSocket(core: SyncCore, socket: SyncSocket, request: Reques
       case "register":
         return size === 2 ? core.register(allowed, request) : failure(400, "Expected { id, type }");
       case "submit":
+      case "act": // A batch with an action, from protocol 3 on: older servers do not know the message.
       case "reject":
         if (input.type === "reject" && !core.rejections) return failure(404, "Unknown message type");
-        return size === 3 && "batch" in input ? core.write(input.type, input.batch, allowed) : failure(400, "Expected { id, type, batch }");
+        return size === 3 && "batch" in input ? core.write(input.type === "reject" ? "reject" : "submit", input.batch, allowed) : failure(400, "Expected { id, type, batch }");
       case "commits":
         return size === 3 && isNonNegativeInteger(input.since) ? core.catchUp(input.since, protocol, allowed) : failure(400, "Expected { id, type, since }");
       case "resume":

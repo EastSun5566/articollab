@@ -36,6 +36,8 @@ Import from `"@articollab/core"`; internal modules and example helpers are not p
 | `doc.on("discard", listener)` | Subscribes to this writer's List `set()` and `move()` operations that the server applied after their element was deleted. |
 | `doc.on("transform", listener)` | Subscribes to this writer's batches that the server transformed or rejected. |
 | `doc.track(callback)`, `doc.settled(batch)` | Like `transact`, and also return the batch and a promise of its outcome; or that promise for any pending batch. |
+| `defineActions(schema, definitions)` | Names edits that the page and the server both run, each `{ args, run }`; see [Actions](#actions). |
+| `doc.act(action, args)` | Runs an action as one batch and returns the batch and a promise of its outcome. |
 | `doc.rebase(snapshot, processedSeq)` | Starts again from a newer snapshot after a history gap, replaying the pending batches the server has not processed; see [Rebase after a history gap](#rebase-after-a-history-gap). |
 | `createUndoManager(doc, options?)` | Undo and redo for this writer's own changes; optional `captureTimeout` (default 500 ms), `maxSteps` (default 1000) and `paths`. |
 | `restoreSnapshot(doc, snapshot)` | Edits the document so that it reads as a snapshot, in one batch; see [Restore a snapshot](#restore-a-snapshot). |
@@ -52,7 +54,7 @@ Import from `"@articollab/core"`; internal modules and example helpers are not p
 | `rangeAt(index, count)`, `rangeIndex(range)` on Text | A `CursorRange` that follows `count` elements from `index`, such as the text of a comment thread, and where it is now; see [Ranges](#ranges). |
 | `doc.receive(commit)` | Applies the next authoritative commit, acknowledges own pending work and replays the rest. |
 | `doc.replayConflict`, `doc.checkpoint()` | Read the first replay failure or save authoritative state and pending work. |
-| `createServer(schema, options?)` | Optional synchronous `resolve` and [`checks`](#checks), restore `checkpoint` and the `log` recorded after it, `maxHistory` (default 1000), `maxClients` (optional open-session bound), and `allowCustomClientNamespaces` (default false). |
+| `createServer(schema, options?)` | Optional synchronous `resolve` and [`checks`](#checks), [`actions`](#actions) and `onActionError`, restore `checkpoint` and the `log` recorded after it, `maxHistory` (default 1000), `maxClients` (optional open-session bound), and `allowCustomClientNamespaces` (default false). |
 | `server.openClient()`, `server.closeClient(clientId)` | Issue a writer ID or permanently retire it; neither creates a commit. |
 | `server.listClients()` | Open sessions with the last batch the server processed from each, for finding idle writers. |
 | `server.receive(batch)`, `server.reject(batch)` | Process a batch or replay its original result; return `{ commit, replayed }`. |
@@ -80,6 +82,8 @@ The entrypoint also exports these types, grouped by role rather than implementat
 | `ServerClientSession` | One open writer session from `server.listClients()`. |
 | `ValueSetOperation`, `ListInsertOperation`, `ListDeleteOperation`, `ListSetOperation`, `ListMoveOperation`, `ListOperation`, `TextInsertOperation`, `TextDeleteOperation`, `TextMarkOperation`, `TextBlockOperation`, `TextEmbedOperation`, `TextSetOperation`, `TextOperation`, `TextIdRange`, `MapSetOperation`, `MapDeleteOperation`, `MapOperation`, `CounterAddOperation`, `CounterMapAddOperation`, `CounterMapDeleteOperation`, `CounterMapOperation`, `Operation`, `DocumentOperation` | Collection wire operations; `DocumentOperation<S>` restricts path and payload to a schema. |
 | `ClientBatchRef`, `ClientBatch`, `ServerCommit`, `ServerReceipt`, `ServerReplayEntry` | Batch identity, authoritative result, local routing metadata and retry entries. |
+| `Action`, `ActionDefinition`, `ActionContext`, `BatchAction` | A named action, what `defineActions()` takes for one, what its `run` gets as third argument, and an action as a batch carries it. |
+| `ActionChange`, `RefusedActionOutcome` | What `doc.act()` returns, and the outcome of an action that refused on the page. |
 | `CommitReason` | `{ code, detail? }`: why a commit differs from its batch. See [reasons](#reasons). |
 | `ConcurrentChanges` | What a resolver's `concurrent` holds: the commits a batch's writer had not seen. |
 | `ServerLogEntry` | One recorded server change: a session opened or closed, a batch processed with its commit, or a server write. |
@@ -453,6 +457,36 @@ See the [incremental List example](transactions.md#update-a-list-view-incrementa
 
 See [Stable positions with cursors](collections.md#stable-positions-with-cursors).
 
+### Actions
+
+`defineActions(schema, definitions)` returns the definitions with their names, frozen. See the [guide](actions.md).
+
+#### Defining
+
+- Each definition is `{ args, run }`. `args` is a Standard Schema that validates synchronously. As for payloads, it only checks: `run` gets the arguments passed, never a transformed output.
+- `run(state, args, { refuse })` edits `state`, synchronously, and returns nothing. A returned value, a promise included, throws `TypeError` and undoes the edits.
+- `refuse(code, detail?)` needs a non-empty `code`, and a `detail` that is any JSON value. It throws to end the run, and the action is refused even if `run` catches that. Calling it after `run` returned throws and refuses nothing.
+- An empty name, a missing `run` or an `args` that is not a Standard Schema throws `TypeError`.
+
+#### `doc.act()`
+
+- `doc.act(action, args)` copies and checks `args`, runs the action like an outer `transact()`, and returns a frozen `{ batch, settled }`. Arguments the schema refuses throw `PayloadValidationError`, and ones that are not JSON `TypeError`, before anything runs.
+- The batch holds the page's operations and `action: { name, args }`.
+- `batch` is `undefined` when the run refused or changed nothing. `settled` then resolves at once: to `{ status: "rejected", reason, … }`, whose `batch` and `commit` are `undefined` and whose lists are empty, or to `undefined`. No event fires.
+- Otherwise `settled` resolves as [`track()`](#track-and-settled)'s does. `"accepted"` means the server's run made the same operations, element IDs included.
+- An error thrown by `run` undoes its edits and propagates. `act()` throws inside a transaction.
+- While its operations do not apply to the server's document, a pending action is hidden: none of its edits show, and there is no `replayConflict`. Plain edits that build on it conflict as usual.
+
+#### On the server
+
+- For a new batch that names one of the server's `actions`, and whose arguments its schema accepts, the server runs the action on the current state. What that run did replaces the batch's operations. `resolve` is not called. The [checks](#checks) run on the result, with `batch.action` set.
+- New List elements, moves, embeds and Text characters get the IDs the writer gave the same content in the same collection. Others get IDs no writer can make. Beyond 1,000,000 pairs to compare in one collection, only what both runs insert first and last keeps its IDs.
+- A run that calls `refuse()` commits no operations, with that [reason](#reasons). One that throws anything else commits none with `code: "action_failed"`, and `onActionError(error, batch)` gets the error; what `onActionError` throws is ignored. One that changes nothing commits none without a reason.
+- A batch with an unknown name, or arguments the schema refuses, is a plain edit: its own operations go through `resolve` and the checks. `resolve` finds the name in `batch.action`. If the operations do not apply, the batch is rejected, where a plain edit's `receive()` would throw.
+- Everything else holds as for plain edits: sessions, sequences, the [namespace check](#incoming-insertion-namespaces) of the sent operations, and [retries](#retries), which are compared by operations and get the first result without running the action again.
+- Commits, server checkpoints and the log do not hold the action.
+- Submitting an action needs sync protocol 3, and a client checkpoint with a pending one is saved as [format 3](#saved-data-formats).
+
 ### Undo and redo
 
 `createUndoManager(doc, { captureTimeout?, paths?, maxSteps? })` returns `{ undo(), redo(), canUndo, canRedo, stopCapturing(), startGroup(), ignore(callback), clear(), on("change", listener), destroy() }`.
@@ -478,6 +512,7 @@ A non-number option throws `TypeError`, and an out-of-range one `RangeError`. A 
 - Ignored batches are ordinary edits: they are sent, and later undos treat what they changed like a peer's change.
 - A batch whose effects cancel out, such as inserting and deleting one element, is not a step.
 - A new step clears the redo steps; a batch on untracked paths does not.
+- An action from `doc.act()` is a step of its own, however soon other edits follow. In a group it joins the group's step.
 
 #### Undoing
 
@@ -498,12 +533,22 @@ A non-number option throws `TypeError`, and an out-of-range one `RangeError`. A 
 | Paragraph attributes | the paragraph still exists and still has the value the step left for that key | `text/block` of the earlier value; a joined paragraph that undo splits again gets its attributes back |
 | Text marks | an element still has the value the step left for that key; text typed into the mark since follows its neighbor | `text/mark` over the step's own range with the most common earlier value, so the old mark stops expanding, then `text/mark` on exactly each run that needs another value |
 
-- All writes of one undo form one transaction, so one batch.
+- All writes of one undo form one transaction, so one batch, except in a [step with actions](#undoing-an-action).
 - Undo and redo split large Counter and CounterMap deltas into safe integer additions in the same batch. If the resulting total would be unsafe, they throw `RangeError`, roll back the transaction and keep the step.
 - A reinserted element or text gets new IDs. The manager maps old IDs to new ones for the steps recorded before, so they keep following it; cursors and application references to the old IDs do not. A step recorded after names the old ID only when the element is there again, after the server dropped its deletion, and keeps it.
 - A step with nothing left to revert, because others changed or deleted all of it or the server never applied it, is dropped, and `undo()` tries the next one. It returns whether it changed anything.
 - `redo()` works the same way on undone steps: each undo records a redo step, and each redo an undo step. A moved paragraph that an undo found there again, so that it only deleted the copy, stays as it is on redo, with the text typed in the copy where the undo put it, and the first paragraph's attributes when the move went to the top.
 - Both throw, keeping the steps, while pending replay is blocked or inside a transaction.
+
+#### Undoing an action
+
+- Once the server has answered an action, its step reverts what the server committed: a card the page showed as `#1` and the server made `#2` goes away as `#2`. An action the server refused leaves no step.
+- An action undone before the answer is sent, and so is its undo. If the undo did not revert exactly what the server committed, the manager makes another batch that takes back what the undo did wrong and reverts the rest. It does so once the server has answered every action and undo of this writer and pending replay is not blocked. One `redo()` brings back what both undos took.
+- An undo that no longer fits blocks pending replay as any plain edit does. `rejectConflicting()` cancels it, and the manager then undoes the action again.
+- `redo()` before that runs the action again. After it, redo writes back what the server had committed.
+- An action that shows nothing while it no longer fits stays on the undo stack. `undo()` skips it and takes the step before, and returns `false` if there is none, although `canUndo` is `true`.
+- In a step with several actions or an action among other edits, each is undone in a batch of its own.
+- Text a changed action moved comes back at its old place, but text typed in it since goes back with it only where the server's run moved the same paragraph.
 
 #### Memory and lifetime
 
@@ -586,7 +631,7 @@ An operation that is well formed but cannot apply to the current state is a coll
 
 #### Resolvers
 
-- An optional `resolve({ batch, snapshot, state, concurrent, explain })` sees owned frozen batch containers and the authoritative document before the batch, as a snapshot and as `state`, and the [commits its writer had not seen](#concurrent-changes) as `concurrent`.
+- An optional `resolve({ batch, snapshot, state, concurrent, explain })` sees every new client batch except the [actions](#actions) the server runs. It gets owned frozen batch containers and the authoritative document before the batch, as a snapshot and as `state`, and the [commits its writer had not seen](#concurrent-changes) as `concurrent`.
 - `state` reads like a client's `doc.state` and shares the server's immutable state, so building it costs O(number of paths), not O(document). Its collections throw `TypeError` on any edit. `snapshot` is built on first read.
 - Return the original operations to accept, any valid operation array to transform, or `[]` to reject the effect.
 - A `map/update` names only some fields. To check the value it leaves, `applyMapUpdate(value, operation)` computes it as the server does, or returns `undefined` if the update does not apply to `value`. A policy that checks `map/set` and lets every other operation through also lets `map/update` through unchecked.
@@ -597,18 +642,19 @@ An operation that is well formed but cannot apply to the current state is a coll
 #### Checks
 
 - `checks` is an object of named checks, `{ paths, test }`. `createServer()` throws `TypeError` for a check without a name, a `test` function or at least one path, and `Error` for an unknown path.
-- They run in `server.receive()` for a new batch, after the resolver and after its operations applied. A check runs only when one of those operations is at one of its `paths`. Checks run in the object's order, until one refuses.
+- They run in `server.receive()` for a new batch, after the resolver, or the server's run of an [action](#actions), and after its operations applied. A check runs only when one of those operations is at one of its `paths`. Checks run in the object's order, until one refuses.
 - `test({ batch, before, after, reject })` gets the batch as its writer sent it, and the document before the batch and as the batch would leave it, both read-only like a resolver's `state`. Building them costs O(number of paths), and they share the server's state, so what a check reads is what it costs.
 - `reject(detail?)` refuses the whole batch and ends the check by throwing. The server commits no operations, as if the resolver had returned `[]`, with a [reason](#reasons). A check that catches what `reject()` throws still refuses. Calling it after `test` returned throws and refuses nothing.
 - `test` must return nothing. A boolean does not compile, and any returned value, a promise included, throws `TypeError` from `receive()`, because it would otherwise let every batch through.
 - A `test` that throws anything else makes `receive()` throw it and, like a throwing resolver, leaves state, sequences, retry entries and history unchanged.
 - Checks do not run for `server.write()`, `reject()`, a retry, or the operations of a restored checkpoint or log. They do run for a handler's or host's `restore()`, which makes an ordinary batch: a refused restore changes nothing, and its `commit` has no operations.
-- `openServer()` takes `checks` too.
+- `openServer()` takes `checks` too, and `actions` and `onActionError`.
 
 #### Reasons
 
 - A commit that differs from its batch can carry a frozen `reason`, `{ code, detail? }`. The writer gets it on the commit, in the `transform` event and in the `settled` outcome.
 - When a check refuses a batch, `code` is the check's name and `detail` what it passed to `reject(detail)`.
+- When an [action](#actions) refuses on the server, `code` and `detail` are what it passed to `refuse()`. When it throws, `code` is `"action_failed"`.
 - A resolver calls `explain(code, detail?)`, with a non-empty `code`. The last call counts, and only if the batch is committed as the resolver returned it and that differs from the batch, by the `transform` event's comparison. A check that then refuses the batch gives its own reason.
 - `detail` is any JSON value, copied. One that is not JSON throws `TypeError`, and `receive()` then changes nothing.
 - There is no reason when nobody gave one: a resolver that did not call `explain()`, `server.reject()`, `rejectPending()`, `rejectConflicting()`, or a `map/update` that no longer applies.
@@ -801,7 +847,7 @@ A `batch` or `write` entry whose commit has copies also has `copies`, as in [`hi
 #### Saved-data formats
 
 - Snapshots, client and server checkpoints and server log entries may name their format in a top-level `format` field, a positive integer. Data without one is format 1, which every release reads.
-- A release writes `format` only when the data needs a newer reader than 0.18. This release does so, as `format: 2`, for a server checkpoint or log entry that holds a commit with a [reason](#reasons). All other data it saves is format 1, without the field, as 0.18 and earlier saved it.
+- A release writes `format` only when the data needs a newer reader than 0.18. This release does so, as `format: 2`, for a server checkpoint or log entry that holds a commit with a [reason](#reasons), and as `format: 3`, for a client checkpoint with a pending batch that names an `action`. The server saves no action, so its data never needs format 3. All other data it saves is format 1, without the field, as 0.18 and earlier saved it.
 - `decodeSnapshot`, `decodeClientCheckpoint`, `decodeServerCheckpoint` and `decodeServerLogEntry` check `format` before anything else. One newer than `SAVED_DATA_FORMAT` throws `WireDecodeError` with `code: "newer_format"`, `path: "/format"` and that `format`. So do `createClient`, `createServer` and `connectSync`, which decode what they restore.
 - A `format` that is not a positive integer throws `WireDecodeError` without a `code`. A snapshot inside a checkpoint has no `format` of its own.
 - Releases 0.18 and earlier do not know `format`: given newer data, they throw `WireDecodeError` with the message `field is not allowed` at `/format`.
@@ -831,8 +877,8 @@ Import from `"@articollab/sync"`. It uses Core's document and adapter interfaces
 | `client.sync()`, `client.rejectPending()` | Run a pass now, or confirm cancellation of the pending batches that exist when called. Both resolve `true` on success. |
 | `client.rejectConflicting()` | Cancel, of the pending batches that exist when called, those that cannot apply, and submit the others. Resolves like `sync()`. |
 | `client.restartFromSnapshot()`, `client.on("status" \| "push", listener)`, `client.close()` | Recover from a gap without pending work, observe status or push-channel changes, stop polling, retries and push and close the store and transport. |
-| `createHttpTransport({ url, fetch?, headers? })` | A `SyncTransport` for the handler's routes under `url`. Every request URL carries `articollab-protocol=<SYNC_PROTOCOL>`. |
-| `SYNC_PROTOCOL` | The newest sync protocol version, which this release's transports speak. Its handlers also serve older ones. A custom transport sends it as the `articollab-protocol` URL parameter or the `Articollab-Protocol` header; with neither, a handler takes the request to speak protocol 1. |
+| `createHttpTransport({ url, fetch?, headers? })` | A `SyncTransport` for the handler's routes under `url`. Every request URL names its sync protocol: `articollab-protocol=3` for a batch with an `action`, `articollab-protocol=2` otherwise. |
+| `SYNC_PROTOCOL` | The newest sync protocol version this release's handlers serve, 3. They also serve older ones. A custom transport names the version it speaks in the `articollab-protocol` URL parameter or the `Articollab-Protocol` header: 3 to submit a batch with an `action`, and 2 for the rest, which servers of 0.19 and 0.20 serve too. With neither, a handler takes the request to speak protocol 1. |
 | `createWebSocketTransport({ url, WebSocket? })` | A `SyncTransport` over one socket to `url`, served by `handler.accept`. |
 | `createSyncHandler(schema, server, { authorize?, registered?, saveCheckpoint?, persist?, allowRejections?, maxBodySize?, heartbeatInterval?, maxEventStreams?, maxSockets?, presence? })` | A `SyncHandler`: a Fetch API handler for `clients`, `batches`, `commits`, `events` and, when enabled, `rejections` and `presence`. |
 | `handler.accept(socket, request)` | Serves one WebSocket with the same server, queue and presence as the routes; returns a `SyncConnection`. |
@@ -1061,7 +1107,7 @@ If `open` throws a `CheckpointLockedError` with a `holder`, the host treats that
 - Catch-up and event streams read commits only between queued writes and their saves, so no commit is served or pushed before it is saved.
 - Catch-up and subscription requests with malformed watermarks return 400. A valid watermark ahead of the server returns 409 with `{ error, code: "watermark_ahead" }` over HTTP and WebSocket. The client enters `"failed"` and keeps pending work. See [how to diagnose this](sync.md#status-and-failures).
 - A batch made under another [schema version](#schema-versions) returns 409 with `{ error, code: "schema_version" }` over HTTP and WebSocket. The client enters `"failed"` and keeps pending work; see [Deploying a new schema](recovery.md#deploying-a-new-schema).
-- A request names its sync protocol version, a positive integer, in the `articollab-protocol` URL parameter, as the transports send it, or in the `Articollab-Protocol` header. Without either, it speaks protocol 1, as clients of 0.18 and earlier do. The handler answers a version it does not serve with 409 and `{ error, code: "protocol_version", protocol: { oldest, newest } }`, before routing, and answers every message on such a socket the same way. Several different versions, or one that is not a positive integer, return 400. This release's transports speak protocol 2, `SYNC_PROTOCOL`, and its handlers serve 1 and 2. Protocol 2 adds `reason` to commits; a client of protocol 1 gets the same commits without it.
+- A request names its sync protocol version, a positive integer, in the `articollab-protocol` URL parameter, as the transports send it, or in the `Articollab-Protocol` header. Without either, it speaks protocol 1, as clients of 0.18 and earlier do. The handler answers a version it does not serve with 409 and `{ error, code: "protocol_version", protocol: { oldest, newest } }`, before routing, and answers every message on such a socket the same way. Several different versions, or one that is not a positive integer, return 400. This release's handlers serve 1 to 3, `SYNC_PROTOCOL`. Protocol 2 adds `reason` to commits; a client of protocol 1 gets the same commits without it. Protocol 3 adds `action` to batches. The transports speak it only to submit a batch that has one, and protocol 2 otherwise, so a client without actions works with a server of 0.19 or 0.20. Such a server refuses an action with `protocol_version`.
 - `authorize` receives the request and `{ action, clientId? }`; `false` answers 403. The actions are `register`, `submit`, `reject`, `catchUp`, `presence` and `resume`. For `resume`, `clientId` names the session to resume.
 - `POST resume` with `{ clientId }` answers, in the write queue, `{ snapshot, lastSeq }`: the current snapshot and the last batch sequence the server processed from that session. An unknown or closed session answers 409.
 - `registered(request, { clientId })` runs for each new session after it is saved and before the registration is answered, outside the write queue. If it throws or rejects, the session is closed, the close is saved and the request is answered with 500 `{ error: "Client session could not be recorded" }`. See [Authenticate writers](sync.md#authenticate-writers).
@@ -1108,6 +1154,7 @@ Messages are JSON objects. Each request has a non-negative integer `id`. Its rep
 | --- | --- | --- |
 | `{ id, type: "register" }` | `POST clients` | 201, `{ clientId, snapshot }` |
 | `{ id, type: "submit", batch }` | `POST batches` | 204 |
+| `{ id, type: "act", batch }` | `POST batches`, for a batch with an `action` | 204 |
 | `{ id, type: "reject", batch }` | `POST rejections` | 204; 404 unless `allowRejections` |
 | `{ id, type: "commits", since }` | `GET commits` | 200, the commits or `null` |
 | `{ id, type: "presence", clientId, state }` | `POST presence` | 204; 404 unless `presence` |
@@ -1133,7 +1180,7 @@ Messages are JSON objects. Each request has a non-negative integer `id`. Its rep
 
 #### Client
 
-- `createWebSocketTransport({ url, WebSocket? })` opens a socket on first use, with the global `WebSocket` unless you pass one. It adds `articollab-protocol=<SYNC_PROTOCOL>` to the URL's query and keeps the rest of the URL as written.
+- `createWebSocketTransport({ url, WebSocket? })` opens a socket on first use, with the global `WebSocket` unless you pass one. It adds `articollab-protocol=2` to the URL's query and keeps the rest of the URL as written. A batch with an `action` goes as an `act` message on the same socket. A server from before protocol 3 answers that with 404, which the transport reports as `SyncRequestError` with status 409 and `code: "protocol_version"`.
 - `url` is a `string`, a `URL` or a function returning either, read before each connection. A fixed URL that is not valid throws `TypeError`.
 - When the socket closes, waiting requests reject as retryable and the subscription ends. The next request opens a new socket.
 - A status other than the expected one throws `SyncRequestError`. An invalid message from the server fails the client.

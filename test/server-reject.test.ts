@@ -4,12 +4,12 @@ import { describe, it } from "node:test";
 
 import {
   createClient, createServer, decodeClientBatch, decodeClientCheckpoint, decodeServerCheckpoint,
-  type ClientBatch, type DocumentOperation, type ServerReceipt,
+  type BatchAction, type ClientBatch, type DocumentOperation, type ServerReceipt,
 } from "@articollab/core";
 import { Board } from "./fixtures/resume.ts";
 import { rejectPending } from "./fixtures/reject-pending.ts";
 
-type Mutable<T> = T extends object ? { -readonly [K in keyof T]: Mutable<T[K]> } : T;
+type Mutable<T> = T extends BatchAction ? T : T extends object ? { -readonly [K in keyof T]: Mutable<T[K]> } : T;
 
 type Shape = typeof Board.definition;
 type Batch = ClientBatch<DocumentOperation<Shape>>;

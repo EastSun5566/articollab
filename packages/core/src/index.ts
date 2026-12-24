@@ -113,6 +113,8 @@ export {
   type KnownBatchOutcome,
   type UnknownBatchOutcome,
   type TrackedChange,
+  type ActionChange,
+  type RefusedActionOutcome,
   type ClientBatch,
   type ClientBatchRef,
   type ClientCheckpoint,
@@ -158,6 +160,7 @@ export {
   WireDecodeError,
 } from "./wire.ts";
 
+export { defineActions, type Action, type ActionContext, type ActionDefinition, type BatchAction } from "./actions.ts";
 export { assertClientBatchNamespace } from "./namespace.ts";
 export { CollectionConflictError } from "./conflict.ts";
 export { createUndoManager, type UndoManager, type UndoManagerOptions } from "./undo.ts";

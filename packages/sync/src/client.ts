@@ -149,6 +149,11 @@ function finishCleanup(...steps: (() => void)[]): void {
   if (first !== undefined) throw first.cause;
 }
 
+/** The batch as a rejection sends it: rejecting runs nothing, and servers of protocol 2 refuse an action. */
+function withoutAction({ action: _action, ...batch }: ClientBatch): ClientBatch {
+  return batch;
+}
+
 function isRetryable(error: unknown): boolean {
   return !(error instanceof ClosedSignal) &&
     !(typeof error === "object" && error !== null && "retryable" in error && error.retryable === false);
@@ -533,7 +538,7 @@ async function start<S extends SchemaShape>(
       if (conflicts && batch.seq > rejectThrough) { setStatus("blocked"); return false; }
       await persist();
       usable();
-      await (conflicts ? transport.reject(batch) : transport.submit(batch));
+      await (conflicts ? transport.reject(withoutAction(batch)) : transport.submit(batch));
       usable();
       if (!(await catchUp())) { clearTimer(); setStatus("gap"); return false; }
       if (readClientProgress(document).nextPendingBatch?.seq === batch.seq) {
@@ -606,7 +611,7 @@ async function start<S extends SchemaShape>(
           usable();
           const batch = readClientProgress(document).nextPendingBatch;
           if (batch === undefined || batch.seq > cutoff) break;
-          await transport.reject(batch);
+          await transport.reject(withoutAction(batch));
           usable();
           if (!(await catchUp())) { setStatus("gap"); return false; }
           if (readClientProgress(document).nextPendingBatch?.seq === batch.seq) {
