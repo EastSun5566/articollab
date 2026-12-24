@@ -961,6 +961,8 @@ export class ClientDocument<S extends SchemaShape> {
   private authoritativeStates: Map<string, CollectionState>;
   private readonly pendingBatches: ClientBatch<DocumentOperation<S>>[] = [];
   private currentReplayConflict: PendingReplayConflict<DocumentOperation<S>> | null = null;
+  /** Pending batches that no longer apply, so none of their changes show. */
+  private hiddenBatches: ReadonlySet<ClientBatch<DocumentOperation<S>>> = new Set();
 
   private nextSeq = 1;
   private lastServerSeq = 0;
@@ -1036,8 +1038,9 @@ export class ClientDocument<S extends SchemaShape> {
         this.pendingBatches.push(batch);
       }
     }
-    const { states, conflict } = replayPending(this.authoritativeStates, this.pendingBatches);
+    const { states, conflict, hidden } = replayPending(this.authoritativeStates, this.pendingBatches);
     this.currentReplayConflict = conflict;
+    this.hiddenBatches = hidden;
     const lastBunchSeqs = checkpoint?.lastBunchSeqs as
       | Readonly<Record<string, number>>
       | undefined;
@@ -1372,7 +1375,7 @@ export class ClientDocument<S extends SchemaShape> {
     // Validates the snapshot before anything changes.
     const nextAuthoritativeStates = initialStates(schema, snapshot);
     const remainingBatches = this.pendingBatches.filter((batch) => batch.seq > processedSeq);
-    const { states: nextOptimisticStates, conflict } = replayPending(nextAuthoritativeStates, remainingBatches);
+    const { states: nextOptimisticStates, conflict, hidden } = replayPending(nextAuthoritativeStates, remainingBatches);
     const previous = this.currentReplayConflict;
     const sameConflict = previous === null || conflict === null
       ? previous === conflict
@@ -1398,6 +1401,7 @@ export class ClientDocument<S extends SchemaShape> {
     this.lastServerSeq = snapshot.serverSeq;
     this.checkpointSnapshot = undefined;
     this.currentReplayConflict = sameConflict ? previous : conflict;
+    this.hiddenBatches = hidden;
     for (const [path, runtime] of this.collections) {
       restoreRuntime(runtime, nextOptimisticStates.get(path)!, path);
       if (isObservable(runtime)) runtime.requireFullComparison();
@@ -1475,10 +1479,10 @@ export class ClientDocument<S extends SchemaShape> {
     const canKeepPending = !isOwnCommit && remainingBatches.length > 0 &&
       this.currentReplayConflict === null && remainingBatches.every((batch) =>
         batch.operations.every((operation) => !commitPaths.has(operation.path)));
-    const { states: nextOptimisticStates, conflict } = canKeepPending
+    const { states: nextOptimisticStates, conflict, hidden } = canKeepPending
       ? { states: new Map([...this.collections].map(([path, runtime]) => [path,
           commitPaths.has(path) ? nextAuthoritativeStates.get(path)! : runtimeState(runtime),
-        ])), conflict: null }
+        ])), conflict: null, hidden: this.hiddenBatches }
       : replayPending(nextAuthoritativeStates, remainingBatches);
     const previous = this.currentReplayConflict;
     const sameConflict = previous === null || conflict === null
@@ -1486,12 +1490,15 @@ export class ClientDocument<S extends SchemaShape> {
       : previous.batch === conflict.batch &&
         previous.operationIndex === conflict.operationIndex &&
         previous.message === conflict.message;
+    // A pending batch that disappears or comes back changes more than the commit's own targets.
+    const sameHidden = (ownBatch === undefined || !this.hiddenBatches.has(ownBatch)) &&
+      remainingBatches.every((batch) => this.hiddenBatches.has(batch) === hidden.has(batch));
     // shortcut: matching own structure preserves IDs and Text; Value/List payloads may differ.
     // Both replays must be conflict-free; otherwise compare the entire visible prefix.
-    const compareOwnPayloads = isOwnCommit && previous === null && conflict === null &&
+    const compareOwnPayloads = isOwnCommit && previous === null && conflict === null && sameHidden &&
       sameOperations(commit.operations, this.pendingBatches[0]!.operations, true);
     // shortcut: complete fixed-ID replay preserves untouched IDs/values. General moves compare in full.
-    const compareRemoteTargets = !isOwnCommit && previous === null && conflict === null;
+    const compareRemoteTargets = !isOwnCommit && previous === null && conflict === null && sameHidden;
     // Each moved List has an entry. Only one move on that path with no pending work can use its ID.
     let movesByPath: Map<string, Readonly<ElementId> | undefined> | undefined;
     const listComparisonIds = compareOwnPayloads || compareRemoteTargets
@@ -1555,12 +1562,13 @@ export class ClientDocument<S extends SchemaShape> {
     this.lastServerSeq = commit.serverSeq;
     this.checkpointSnapshot = undefined;
     this.currentReplayConflict = sameConflict ? previous : conflict;
+    this.hiddenBatches = hidden;
 
     for (const [path, runtime] of this.collections) {
       restoreRuntime(runtime, nextOptimisticStates.get(path)!, path,
         this.observerCount > 0 ? movesByPath?.get(path) : undefined);
       if (isObservable(runtime) &&
-        (previous !== null || conflict !== null || (isOwnCommit && !compareOwnPayloads))) {
+        (previous !== null || conflict !== null || !sameHidden || (isOwnCommit && !compareOwnPayloads))) {
         runtime.requireFullComparison();
       }
     }

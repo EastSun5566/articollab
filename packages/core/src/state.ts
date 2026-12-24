@@ -179,7 +179,10 @@ export function replayPending<TOperation extends Operation>(
 ): {
   readonly states: Map<string, CollectionState>;
   readonly conflict: PendingReplayConflict<TOperation> | null;
+  /** The batches left out of `states`: the server is about to refuse them. */
+  readonly hidden: ReadonlySet<ClientBatch<TOperation>>;
 } {
+  const hidden = new Set<ClientBatch<TOperation>>();
   let states = new Map(authoritative);
   for (const [batchIndex, batch] of pending.entries()) {
     const next = new Map(states);
@@ -198,13 +201,15 @@ export function replayPending<TOperation extends Operation>(
         return {
           states,
           conflict: Object.freeze({ batch, operationIndex, message: error.message }),
+          hidden,
         };
       }
     }
     // A batch with an update that no longer applies will be rejected, so none of it shows.
     if (applies) states = next;
+    else hidden.add(batch);
   }
-  return { states, conflict: null };
+  return { states, conflict: null, hidden };
 }
 
 function validateSnapshot<S extends SchemaShape>(
