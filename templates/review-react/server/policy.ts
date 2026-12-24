@@ -6,7 +6,7 @@ type Operation = DocumentOperation<Shape>;
 
 /**
  * Rules about the board a batch leaves, whichever operations led there. Any writer can send any
- * operation, so the server checks. A refused batch is undone as a whole, and its writer gets the
+ * operation, not only the actions in `src/board.ts`, so the server checks. A refused batch is undone as a whole, and its writer gets the
  * rule's name, which `src/refusals.ts` puts into words. Approval writes with `server.write()`, which
  * skips these checks, and checks its own changes.
  *
@@ -40,7 +40,7 @@ function misplaced(state: DocumentState<Shape>): string[] {
 }
 
 /**
- * The server's rule for the operations of every writer's batch. What it drops disappears from the
+ * The server's rule for the operations of every writer's batch, except those of an action, which the server makes itself. What it drops disappears from the
  * writer that sent it. Like the checks, it does not see `server.write()`.
  *
  * - Links must use http: or https:.

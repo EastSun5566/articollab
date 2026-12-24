@@ -130,6 +130,6 @@ So the server must understand actions from old pages:
 - **Change the arguments:** keep accepting the old ones, for example with an optional field, or add an action with a new name.
 - **Remove one:** the server treats a batch whose action it does not know, or whose arguments the schema refuses, as a plain edit. What the page did goes to `resolve` and the checks, and `batch.action` is there to log or refuse it.
 
-See the [exact contract](reference.md#actions).
+See the [exact contract](reference.md#actions). The [Review starter](https://github.com/EastSun5566/articollab/tree/main/templates/review-react) uses actions for its board.
 
 [Previous: Server policy and wire](server-wire.md) · [Next: Recovery](recovery.md)

@@ -2,10 +2,12 @@
 import type { SyncClient } from "@articollab/sync";
 import { COLUMN_NAMES, DOING_LIMIT, type Shape } from "./schema.ts";
 
-/** One message for each check in `server/policy.ts`, by its name. */
+/** One message for each check in `server/policy.ts`, by its name, and each code an action in `src/board.ts` refuses with. */
 const MESSAGES: Readonly<Record<string, string>> = {
   doingLimit: `Your edit was undone: ${COLUMN_NAMES.doing} can hold at most ${DOING_LIMIT} cards.`,
   cardsOnBoard: "Your edit was undone: every card must be on the board once.",
+  cardExists: "Your card was not added: it is already on the board.",
+  cardGone: "Your move was undone: the card is no longer on the board.",
 };
 
 export interface Refusals {
@@ -17,8 +19,9 @@ export interface Refusals {
 
 /**
  * Keeps the reason of the writer's last refused edit, and cancels the later edits that depend on it.
- * Say the server refuses a move: another card placed after the moved one can never be placed, and the
- * client is blocked until that edit is cancelled. The writer's other edits are kept and sent.
+ * Later actions are not cancelled: the server runs them on the board as it is. But say it refuses a
+ * plain edit that adds a card: a later edit that places another card after that one can never apply,
+ * and the client is blocked until it is cancelled. The writer's other edits are kept and sent.
  *
  * Call it as soon as `connectSync()` returns: after a reload, the answer to an edit made before it can
  * arrive before the page has rendered.

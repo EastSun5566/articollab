@@ -7,10 +7,10 @@ import { WebSocket as NodeWebSocket } from "ws";
 import type { ClientCheckpoint, ClientDocument } from "@articollab/core";
 import { connectSync, createHttpTransport, createWebSocketTransport, openServer } from "@articollab/sync";
 import { openFileServerStore } from "@articollab/sync/node";
-import { addCard, cardsIn, hasRoom, moveCard } from "../src/board.ts";
+import { addCard, cardsIn, hasRoom, moveCard, placeCard } from "../src/board.ts";
 import { approve, proposeMove, proposeReplacement, rangeOf, type Approval } from "../src/proposals.ts";
 import { watchRefusals } from "../src/refusals.ts";
-import { Review, type Proposal, type Shape } from "../src/schema.ts";
+import { Review, type Column, type Proposal, type Shape } from "../src/schema.ts";
 import { start } from "../server/server.ts";
 
 type Doc = ClientDocument<Shape>;
@@ -308,7 +308,7 @@ test("the server keeps writers from approving, impersonating or rewriting propos
   const cards = ["One", "Two", "Three"].map((title) => addCard(a.doc, title)) as [string, string, string];
   moveCard(a.doc, cards[0], "doing");
   moveCard(a.doc, cards[1], "doing");
-  const third = a.doc.track(() => { moveCard(a.doc, cards[2], "doing"); });
+  const third = a.doc.track(() => { placeCard(a.doc.state, cards[2], "doing"); });
   assert.equal((await third.settled)?.status, "rejected");
   assert.equal(a.doc.state.cards.get(cards[2])?.column, "todo");
   // Nor can a batch put cards in Doing before adding them to the board: it is refused whole.
@@ -507,24 +507,19 @@ test("a delayed move loses the last Doing slot and rolls back the whole mixed ba
   const { sync: a, network } = await httpWriter(t, url, await session(url));
   const bob = await session(url);
   const b = await writer(t, url, bob);
-  const seeded = a.doc.track(() => {
-    const ids = ["A", "B", "C", "D", "E"].map((title) => addCard(a.doc, title));
-    moveCard(a.doc, ids[0]!, "doing");
-    return ids;
-  });
-  assert.equal((await seeded.settled)?.status, "accepted");
-  const [first, winner, loser, d, e] = seeded.value as [string, string, string, string, string];
+  const [first, winner, loser, d, e] = ["A", "B", "C", "D", "E"].map((title) => addCard(a.doc, title)) as [string, string, string, string, string];
+  assert.equal((await moveCard(a.doc, first, "doing").settled)?.status, "accepted");
   await until(() => b.doc.state.cards.get(first)?.column === "doing", "the peer to see the first Doing card");
 
   network.offline = true;
   const delayed = a.doc.track(() => {
-    moveCard(a.doc, loser, "doing");
+    placeCard(a.doc.state, loser, "doing");
     a.doc.state.body.insert(0, "This belongs to the same transaction.");
   });
   assert.equal(a.doc.state.cards.get(loser)?.column, "doing", "the local move is optimistic");
   assert.notEqual(text(a.doc), "");
   await until(() => a.status === "retrying", "the move to wait for reconnection");
-  assert.equal((await b.doc.track(() => moveCard(b.doc, winner, "doing")).settled)?.status, "accepted");
+  assert.equal((await moveCard(b.doc, winner, "doing").settled)?.status, "accepted");
   const committed = b.doc.checkpoint().snapshot;
   assert.deepEqual(cardsIn(b.doc.state, "todo"), [loser, d, e]);
 
@@ -556,7 +551,9 @@ test("a writer sees why its move was refused, also when it reloaded before the a
   assert.equal(await a.sync(), true);
   assert.equal(refusals.current(), undefined);
 
-  moveCard(a.doc, three, "doing");
+  // A plain edit: the page itself refuses the action while it sees two cards in Doing.
+  const force = () => { a.doc.transact(() => { placeCard(a.doc.state, three, "doing"); }); };
+  force();
   assert.equal(await a.sync(), true);
   assert.equal(refusals.current(), "Your edit was undone: Doing can hold at most 2 cards.");
   refusals.dismiss();
@@ -564,7 +561,7 @@ test("a writer sees why its move was refused, also when it reloaded before the a
 
   // The server refuses the next move, but the page closes before it hears so.
   network.lose = (body) => { network.offline = body.includes('"operations"'); return network.offline; };
-  moveCard(a.doc, three, "doing");
+  force();
   await until(() => a.status === "retrying", "the answer to be lost");
   const checkpoint = a.doc.checkpoint();
   assert.equal(checkpoint.pendingBatches.length, 1);
@@ -584,7 +581,44 @@ test("a writer sees why its move was refused, also when it reloaded before the a
   assert.equal(reloaded.doc.state.cards.get(three)?.column, "todo");
 });
 
-test("only the edits that depend on a refused move are undone with it, also after a reload", async (t) => {
+test("later moves go on when the server refuses one, also after a reload", async (t) => {
+  for (const reload of [false, true]) {
+    const { url } = await app(t);
+    const cookie = await session(url);
+    const { sync: a, network } = await httpWriter(t, url, cookie);
+    const { sync: b } = await httpWriter(t, url, await session(url));
+    const [one, two, three, four] = ["One", "Two", "Three", "Four"].map((title) => addCard(a.doc, title)) as [string, string, string, string];
+    moveCard(a.doc, one, "doing");
+    assert.equal(await a.sync(), true);
+    assert.equal(await b.sync(), true);
+
+    // Offline, the first writer still sees room in Doing, which someone else fills.
+    network.offline = true;
+    moveCard(a.doc, two, "doing");
+    moveCard(a.doc, two, "done");
+    moveCard(a.doc, three, "done"); // On the page, right after the place the first move gave the second card.
+    const five = addCard(a.doc, "Five");
+    moveCard(b.doc, four, "doing");
+    assert.equal(await b.sync(), true);
+
+    let sync = a;
+    if (reload) {
+      const checkpoint = a.doc.checkpoint();
+      a.close();
+      ({ sync } = await httpWriter(t, url, cookie, checkpoint));
+    }
+    const refusals = watchRefusals(sync);
+    network.offline = false;
+    await until(() => sync.status === "idle" && sync.doc.checkpoint().pendingBatches.length === 0, "the writer to go on");
+    assert.equal(refusals.current(), "Your edit was undone: Doing can hold at most 2 cards.");
+    assert.equal(await b.sync(), true);
+    for (const { doc } of [sync, b]) {
+      assert.deepEqual((["todo", "doing", "done"] as const).map((column) => cardsIn(doc.state, column)), [[five], [one, four], [two, three]]);
+    }
+  }
+});
+
+test("only the plain edits that depend on a refused one are undone with it, also after a reload", async (t) => {
   for (const reload of [false, true]) {
     const { url } = await app(t);
     const cookie = await session(url);
@@ -598,9 +632,10 @@ test("only the edits that depend on a refused move are undone with it, also afte
     // Offline, the first writer still sees room in Doing, which someone else fills.
     network.offline = true;
     assert.equal(hasRoom(a.doc.state, "doing"), true);
-    moveCard(a.doc, two, "doing");
-    moveCard(a.doc, two, "done"); // Applies without the move before it.
-    moveCard(a.doc, three, "done"); // Goes after the place the first move gave the second card.
+    const move = (id: string, to: Column) => { a.doc.transact(() => { placeCard(a.doc.state, id, to); }); };
+    move(two, "doing");
+    move(two, "done"); // Applies without the move before it.
+    move(three, "done"); // Goes after the place the first move gave the second card.
     a.doc.state.body.insert(0, "Typed offline");
     moveCard(b.doc, four, "doing");
     assert.equal(hasRoom(b.doc.state, "doing"), false);

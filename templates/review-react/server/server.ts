@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { WebSocketServer } from "ws";
 import { createSyncHost, openServer } from "@articollab/sync";
 import { openFileServerStore, toFetchRequest, toNodeListener } from "@articollab/sync/node";
+import { boardActions } from "../src/board.ts";
 import { Review } from "../src/schema.ts";
 import { presenceSchema } from "../src/presence.ts";
 import { reviewChecks, reviewPolicy } from "./policy.ts";
@@ -33,7 +34,11 @@ export async function start({ port = 5173, data = join(root, "data"), dev = fals
   const writers = await openWriters(join(data, ".writers.json"));
   // Every document of the Review schema, each opened from its own directory on first use.
   const host = createSyncHost(Review, {
-    open: async (id) => openServer(Review, await openFileServerStore(join(data, id)), { resolve: reviewPolicy, checks: reviewChecks }),
+    open: async (id) => openServer(Review, await openFileServerStore(join(data, id)), {
+      actions: boardActions, resolve: reviewPolicy, checks: reviewChecks,
+      // An action with a bug: its writer is told "action_failed", and only this says what went wrong.
+      onActionError: (error, batch) => { console.error(`Action ${batch.action?.name} failed in ${id}`, error); },
+    }),
     presence: { schema: presenceSchema },
     // A writer may cancel its own pending edits, as src/refusals.ts does with those that can no longer apply.
     allowRejections: true,
