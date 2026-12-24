@@ -179,7 +179,7 @@ export function replayPending<TOperation extends Operation>(
 ): {
   readonly states: Map<string, CollectionState>;
   readonly conflict: PendingReplayConflict<TOperation> | null;
-  /** The batches left out of `states`: the server is about to refuse them. */
+  /** The batches left out of `states` because they do not apply to them. */
   readonly hidden: ReadonlySet<ClientBatch<TOperation>>;
 } {
   const hidden = new Set<ClientBatch<TOperation>>();
@@ -198,6 +198,8 @@ export function replayPending<TOperation extends Operation>(
         if (!(error instanceof CollectionConflictError)) {
           throw new PendingReplayError(batchIndex, operationIndex, error);
         }
+        // The server runs an action again on its own state, so what was sent need not fit.
+        if (batch.action !== undefined) { applies = false; break; }
         return {
           states,
           conflict: Object.freeze({ batch, operationIndex, message: error.message }),
@@ -205,7 +207,8 @@ export function replayPending<TOperation extends Operation>(
         };
       }
     }
-    // A batch with an update that no longer applies will be rejected, so none of it shows.
+    // A batch with an update that no longer applies will be rejected, or its action run again on
+    // the server's state: until then, none of it shows.
     if (applies) states = next;
     else hidden.add(batch);
   }
