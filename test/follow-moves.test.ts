@@ -275,18 +275,20 @@ describe("concurrent.followMoves()", () => {
     const labels = ["Aaa", "Bbb", "Ccc", "Ddd"];
     const targets = [0, 1, 2, 3, 4];
     const moves = labels.flatMap((_, index) => targets.map((to) => [index, to] as const));
-    /** What each pair of moves in one batch leaves, with `other` sent first. */
-    const every = (other: (doc: Doc) => void, check: (text: string, name: string) => void) => {
+    /** What each pair of moves in one batch leaves, with `other` sent first, and what the batch's writer saw. */
+    const every = (other: (doc: Doc) => void, check: (text: string, name: string, sent: string) => void, act: (doc: Doc) => void = () => {}) => {
       for (const first of moves) for (const second of moves) {
         const { a, b, send, settled } = writers(Rich, follow, (doc) => { doc.state.body.insert(0, labels.join("\n")); });
         other(a.doc);
         b.doc.transact(() => {
           b.doc.state.body.moveBlocks(first[0], 1, first[1]);
           b.doc.state.body.moveBlocks(second[0], 1, second[1]);
+          act(b.doc);
         });
+        const sent = b.doc.state.body.toString();
         send(a);
         send(b);
-        check(settled((doc) => doc.state.body.toString()), `${first.join(" to ")}, then ${second.join(" to ")}`);
+        check(settled((doc) => doc.state.body.toString()), `${first.join(" to ")}, then ${second.join(" to ")}`, sent);
       }
     };
 
@@ -297,6 +299,13 @@ describe("concurrent.followMoves()", () => {
     ] as const) {
       it(name, () => {
         every(other, (result, pair) => { assert.deepEqual(result.replace("z", "").split("\n").toSorted(), labels, pair); });
+      });
+      it(`${name}, with typing at the start of a paragraph after the moves`, () => {
+        for (const at of [0, 4, 8, 12]) {
+          every(other, (result, pair, sent) => {
+            assert.deepEqual(result.replace("z", "").split("\n").toSorted(), sent.split("\n").toSorted(), `${pair}, typed at ${at}`);
+          }, (doc) => { doc.state.body.insert(at, "X"); });
+        }
       });
     }
 

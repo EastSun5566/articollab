@@ -909,12 +909,52 @@ function withoutMoves(operations: TextOperations, path: string, moved: ReadonlyS
 }
 
 /**
+ * Where text that `operations` typed at the start of a paragraph goes once their moves are taken
+ * back: before the text that followed it, which tells the paragraph. The line break before it does
+ * not, since moves to or from the top leave it to another paragraph. By operation; without one for
+ * text typed elsewhere, or in an empty paragraph.
+ */
+function startsAtHome(state: TextState, path: string, operations: TextOperations, edits: TextEdits): Map<DocumentOperation<SchemaShape>, Anchor> {
+  const found = new Map<DocumentOperation<SchemaShape>, Anchor>();
+  const chain = copyChain(ownCopies(operations, path), path);
+  // What the batch inserted so far: whether it is a copy, and what it holds.
+  const own = new Map<string, { readonly copy: boolean; readonly value: string }>();
+  const deleted = new Set<string>();
+  const isLineBreak = (id: ElementId) => (own.get(elementKey(id))?.value ?? (state.has(id) ? state.valueFor(id) : "")) === "\n";
+  let running: TextState | null = state;
+  for (const operation of operations) {
+    if (operation.path !== path) continue;
+    if (operation.type === "text/insert" || operation.type === "text/embed") {
+      const { before } = operation, copy = operation.copyOf !== undefined;
+      // After a line break the batch typed, it stays there.
+      if (!copy && running !== null && (before === null || (running.knows(before) && isLineBreak(before) && own.get(elementKey(before))?.copy !== false))) {
+        for (let index = before === null ? 0 : running.knownIndexOf(before) + 1; index < running.knownLength; index++) {
+          const id = running.knownIdAt(index), key = elementKey(id), made = own.get(key);
+          if (deleted.has(key) || (made === undefined ? !edits.seen(edits.current, id) : !made.copy)) continue;
+          const source = chain.first(id);
+          if (!isLineBreak(id) && state.knows(source)) found.set(operation, edits.neighbor(edits.current, state.knownIndexOf(source), -1));
+          break;
+        }
+      }
+      const values = operation.type === "text/insert" ? Array.from(operation.value) : [""];
+      values.forEach((value, offset) => own.set(elementKey(copyId(operation.id, offset)), { copy, value }));
+    }
+    eachElement(operation, () => {}, (id) => deleted.add(elementKey(id)));
+    if (running !== null) running = textApplying(running, path, [operation]);
+  }
+  return found;
+}
+
+/**
  * The operations with what the batch typed in its own copies typed in what they copy instead, for
  * a batch whose moves are taken back: nothing else of the batch may stand in the copies, which go.
  * Marks on copied text alone go with the copies; one over typing there too follows it. `taker` is
- * the line break whose place the text start took, if a move is to or from the top.
+ * the line break whose place the text start took, if a move is to or from the top; `starts` is what
+ * `startsAtHome()` tells of the operations as sent.
  */
-function typedAtHome(state: TextState, path: string, operations: TextOperations, taker: ElementId | undefined): TextOperations {
+function typedAtHome(
+  state: TextState, path: string, operations: TextOperations, taker: ElementId | undefined, starts: ReadonlyMap<DocumentOperation<SchemaShape>, Anchor>
+): TextOperations {
   // What each copy copies. The new line break of a move from the top starts what was the first
   // paragraph: its copy leads to the text start.
   const homes = new Map<string, Anchor>();
@@ -953,7 +993,8 @@ function typedAtHome(state: TextState, path: string, operations: TextOperations,
         swapped ||= operation.copyOf.some(({ start }) => start === null);
         return operation;
       }
-      const before = operation.before === null && swapped && taker !== undefined ? taker : home(operation.before);
+      const start = starts.get(operation);
+      const before = start !== undefined ? start : operation.before === null && swapped && taker !== undefined ? taker : home(operation.before);
       if (sameAnchor(before, operation.before)) return operation;
       eachElement(operation, (id) => typed.push(id), () => {});
       return Object.freeze({ ...operation, before });
@@ -1403,7 +1444,7 @@ function followMoves(
       (commit.source.clientId === source.clientId && ((operation.type !== "text/insert" && operation.type !== "text/embed") ||
         localBunchSeq(operation.id.bunchId, source.clientId, path) !== undefined))));
     if (asSeen) return operations;
-    const stayedHome = typedAtHome(before, path, withoutRepeatedMoves(operations, path), undefined);
+    const stayedHome = typedAtHome(before, path, withoutRepeatedMoves(operations, path), undefined, startsAtHome(before, path, operations, new TextEdits(before, path, [], source)));
     return inOrderMarks(before, path, operations, placedOnly(followConcurrentMoves(stayedHome, path, follow, before, new Set(), typing, placed, unplaced, stayed)), pending);
   }
   const moved = followConcurrentMoves(operations, path, follow, before, ownMoved, typing, placed, unplaced, stayed);
@@ -1413,7 +1454,7 @@ function followMoves(
   if (own === undefined || own.moved.length === 0 && own.swap === undefined) return followed;
   // A move of a paragraph that a concurrent commit moved or merged first, or to or from the top
   // while a concurrent commit changed the first paragraph, loses as a whole.
-  const lost = () => inOrderMarks(before, path, operations, placedOnly(followConcurrentMoves(typedAtHome(before, path, withoutMoves(operations, path, ownMoved, own.swap !== undefined), own.swap?.taker), path, follow, before, ownMoved, typing, placed, unplaced, stayed)), pending);
+  const lost = () => inOrderMarks(before, path, operations, placedOnly(followConcurrentMoves(typedAtHome(before, path, withoutMoves(operations, path, ownMoved, own.swap !== undefined), own.swap?.taker, startsAtHome(before, path, operations, edits!)), path, follow, before, ownMoved, typing, placed, unplaced, stayed)), pending);
   if ([...own.lineBreaks, ...own.swap === undefined ? [] : [own.swap.taker]].some((id) => !before.has(id)) || (own.swap !== undefined && follow.swaps.length > 0)) {
     return lost();
   }
