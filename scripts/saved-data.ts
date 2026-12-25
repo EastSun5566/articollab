@@ -13,7 +13,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import type { ClientDocument, DocumentSchema } from "@articollab/core";
+import type { ClientDocument, DocumentSchema, StandardSchemaV1 } from "@articollab/core";
 
 type Api = typeof import("@articollab/core");
 
@@ -178,6 +178,47 @@ function refusalsData(api: Api) {
   return { serverCheckpoint: server.checkpoint(), serverLog: { base, entries }, commits: server.commitsSince(0) };
 }
 
+export function actionsSchema(api: Api) {
+  return api.defineDocument({ numbers: api.list<number>(), titles: api.list<string>() });
+}
+
+const titleSchema: StandardSchemaV1<string> = { "~standard": { version: 1, vendor: "saved-data",
+  validate: (input) => typeof input === "string" ? { value: input } : { issues: [{ message: "Not a title" }] } } };
+
+export function savedActions(api: Api) {
+  return api.defineActions(actionsSchema(api), {
+    addTicket: {
+      args: titleSchema,
+      run(state, title) {
+        state.numbers.push(state.numbers.length + 1);
+        state.titles.push(title);
+      },
+    },
+  });
+}
+
+/** A writer that went offline with actions, which 0.21 and later save with their name and arguments. */
+function actionsData(api: Api) {
+  const schema = actionsSchema(api), actions = savedActions(api);
+  const server = api.createServer(schema, { actions });
+  const doc = api.createClient(schema, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch() {} });
+  doc.act(actions.addTicket, "Offline");
+  doc.state.titles.set(0, "Offline, edited"); // The server's run gives the title the ID it has here.
+  doc.act(actions.addTicket, "Offline too");
+  // Another writer takes the first number, so the server's runs differ from the page's.
+  const { commit } = server.write((state) => { state.numbers.push(1); state.titles.push("Online"); });
+  assert.ok(commit !== undefined);
+  const clientCheckpoint = doc.checkpoint(), serverCheckpoint = server.checkpoint();
+  const view = () => ({ numbers: doc.state.numbers.toArray(), titles: doc.state.titles.toArray() });
+  const offline = view();
+  const commits = [commit, ...clientCheckpoint.pendingBatches.map((batch) => server.receive(batch).commit)];
+  for (const each of commits) doc.receive(each);
+  const replayed = view();
+  assert.deepEqual(offline, { numbers: [1, 2], titles: ["Offline, edited", "Offline too"] });
+  assert.deepEqual(replayed, { numbers: [1, 2, 3], titles: ["Online", "Offline, edited", "Offline too"] });
+  return { clientCheckpoint, serverCheckpoint, commits, views: { offline, replayed } };
+}
+
 async function main(packageDirectory: string) {
   const manifest: unknown = JSON.parse(await readFile(join(packageDirectory, "package.json"), "utf8"));
   assert.ok(typeof manifest === "object" && manifest !== null && "name" in manifest && "version" in manifest);
@@ -190,6 +231,8 @@ async function main(packageDirectory: string) {
     version: manifest.version, ...savedData(api),
     // Releases before 0.19 have no checks.
     ...("SAVED_DATA_FORMAT" in api ? { refusals: refusalsData(api) } : {}),
+    // Releases before 0.21 have no actions.
+    ...("defineActions" in api ? { actions: actionsData(api) } : {}),
   };
   // Never replace a release's file: this checkout's own package may carry the same version.
   await writeFile(output, `${JSON.stringify(data, null, 2)}\n`, { flag: "wx" });
