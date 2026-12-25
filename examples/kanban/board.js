@@ -9,7 +9,7 @@ export const COLUMNS = /** @type {const} */ (["todo", "doing", "done"]);
 export const MAX_TITLE_LENGTH = 200;
 
 /** @returns {value is string} @param {unknown} value */
-const isId = (value) => typeof value === "string" && value.length > 0 && value.length <= 100;
+export const isId = (value) => typeof value === "string" && value.length > 0 && value.length <= 100;
 /** @returns {value is Column} @param {unknown} value */
 export const isColumn = (value) => COLUMNS.some((column) => column === value);
 /** @returns {value is string} @param {unknown} value */
@@ -29,7 +29,7 @@ const TITLE_RULE = `a title needs 1–${MAX_TITLE_LENGTH} characters, without su
  * @param {{ [K in keyof T]: (value: unknown) => value is T[K] }} fields @param {string} message
  * @returns {import("@articollab/core").StandardSchemaV1<T>}
  */
-function object(fields, message) {
+export function object(fields, message) {
   /** @type {ReadonlyMap<string, (value: unknown) => boolean>} */
   const checks = new Map(Object.entries(fields));
   /** @returns {input is T} @param {unknown} input */
