@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [0.23.0](https://github.com/EastSun5566/articollab/compare/v0.22.0...v0.23.0) (2026-12-25)
+
+### Upgrading from 0.22
+
+* Existing code needs no change. The protocol, commits and saved data are unchanged, so clients and servers can upgrade in either order and roll back. See the [upgrade guide](docs/upgrading.md#upgrading-from-022-to-023) before moving a job or an approval from `server.write()` to `server.act()`.
+
+### Features
+
+* **core:** Run an action on the server with `server.act()`, for a scheduled job, an AI agent or an approval. The document's checks apply, as for a page, so the rules need not be repeated. A refusal commits nothing and returns the reason. An action that is not in the server's `actions` can only be run this way. See [Run one on the server](docs/actions.md#run-one-on-the-server) ([#209](https://github.com/EastSun5566/articollab/pull/209)).
+
 ## [0.22.0](https://github.com/EastSun5566/articollab/compare/v0.21.0...v0.22.0) (2026-12-25)
 
 ### Upgrading from 0.21
