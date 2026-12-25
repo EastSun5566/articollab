@@ -4,9 +4,7 @@ import { connectSync, createHttpTransport } from "@articollab/sync";
 import { createOfflineSwitch, describeSync } from "../shared/sync-ui.js";
 import { clearWriterStores, openWriterStore, readDocumentId } from "../shared/writer-store.js";
 import { selectionSchema } from "./presence.js";
-import {
-  childrenOf, createNode, deleteNode, describeTransform, isFolder, isWithin, moveNode, pathOf, renameNode, ROOT, Tree,
-} from "./tree.js";
+import { actions, childrenOf, describeEdit, describeRefusal, isFolder, isWithin, pathOf, ROOT, Tree } from "./tree.js";
 
 /** @typedef {import("@articollab/sync").PresenceSyncClient<import("./tree.js").Shape,
  *   import("./presence.js").Selection>} TreeSync */
@@ -136,16 +134,15 @@ function mountWriter(parent, name, sync, network, names, restored) {
   const move = button("Move");
   const edit = element("div", "toolbar");
   edit.append(nameInput, newFolder, newFile, rename, remove, target, move);
-  const undoButton = button("Undo"), redoButton = button("Redo"), discard = button("Discard blocked edits");
+  const undoButton = button("Undo"), redoButton = button("Redo");
   undoButton.setAttribute("aria-keyshortcuts", "Control+Z Meta+Z");
   redoButton.setAttribute("aria-keyshortcuts", "Control+Shift+Z Meta+Shift+Z Control+Y");
-  discard.hidden = true;
   const offlineLabel = element("label");
   const offline = element("input");
   offline.type = "checkbox";
   offlineLabel.append(offline, " Offline");
   const controls = element("div", "toolbar");
-  controls.append(undoButton, redoButton, offlineLabel, discard);
+  controls.append(undoButton, redoButton, offlineLabel);
   const message = element("p", "message");
   message.setAttribute("aria-live", "polite");
   const notices = element("ul", "notices");
@@ -159,7 +156,7 @@ function mountWriter(parent, name, sync, network, names, restored) {
   let selected;
   /** Folders this writer collapsed; new folders start open. */
   const collapsed = new Set();
-  let stopped = false, scheduled = false, cancelling = false;
+  let stopped = false, scheduled = false;
   /** @type {string | undefined} */
   let dragging;
 
@@ -175,7 +172,7 @@ function mountWriter(parent, name, sync, network, names, restored) {
   function select(id) {
     if (selected === id) return;
     selected = id;
-    nameInput.value = id === undefined ? "" : doc.state.names.get(id) ?? "";
+    nameInput.value = id === undefined ? "" : doc.state.nodes.get(id)?.name ?? "";
     sync.presence.set({ selected: id ?? null });
     schedule();
   }
@@ -185,10 +182,23 @@ function mountWriter(parent, name, sync, network, names, restored) {
     catch (error) { message.textContent = "Not applied: " + describeError(error); }
     schedule();
   }
+  /** Runs an action, and says at once when the page itself refuses it.
+   * @template {import("@articollab/core").PayloadSchema} A
+   * @param {import("@articollab/core").Action<import("./tree.js").Shape, A>} action
+   * @param {import("@articollab/core").PayloadOf<A>} args */
+  function run(action, args) {
+    act(() => {
+      const { batch, settled } = doc.act(action, args);
+      // What the server refuses arrives as a `transform` event, after a reload too.
+      if (batch === undefined) void settled.then((outcome) => {
+        if (outcome?.reason !== undefined) message.textContent = describeRefusal(action.name, outcome.reason);
+      });
+    });
+  }
   /** Where new nodes go: the selected folder, the selected file's folder, or the top level. */
   function folderForNew() {
     if (selected === undefined) return ROOT;
-    return isFolder(doc, selected) ? selected : doc.state.parents.get(selected) ?? ROOT;
+    return isFolder(doc.state, selected) ? selected : doc.state.nodes.get(selected)?.parent ?? ROOT;
   }
 
   function schedule() {
@@ -199,35 +209,37 @@ function mountWriter(parent, name, sync, network, names, restored) {
   function render() {
     scheduled = false;
     if (stopped) return;
-    if (selected !== undefined && !doc.state.parents.has(selected)) select(undefined);
+    if (selected !== undefined && !doc.state.nodes.has(selected)) select(undefined);
     /** Writer names by the node they selected. @type {Map<string, string[]>} */
     const peers = new Map();
     for (const [clientId, { selected: id }] of sync.presence.peers) {
       if (id !== null) peers.set(id, [...peers.get(id) ?? [], names.get(clientId) ?? clientId]);
     }
     const hadFocus = tree.contains(document.activeElement);
-    tree.replaceChildren(...childrenOf(doc, ROOT).map((id) => renderNode(id, peers)));
+    tree.replaceChildren(...childrenOf(doc.state, ROOT).map((id) => renderNode(id, peers)));
     const row = tree.querySelector('[aria-selected="true"] .row');
     if (hadFocus && row instanceof HTMLElement) row.focus();
     /** @type {[string, string][]} */
-    const options = [[ROOT, "/ (top level)"], ...folders().map((id) => /** @type {[string, string]} */ ([id, "/" + (pathOf(doc, id) ?? "")]))];
+    const options = [[ROOT, "/ (top level)"], ...folders()];
     target.replaceChildren(...options.map(([value, label]) => {
       const option = element("option", undefined, label);
       option.value = value;
       // Not into the node itself or below it.
-      option.disabled = selected !== undefined && isWithin((node) => doc.state.parents.get(node), value, selected);
+      option.disabled = selected !== undefined && isWithin(doc.state, value, selected);
       return option;
     }));
     for (const control of [rename, remove, target, move]) control.disabled = selected === undefined || tree.inert;
   }
-  /** Every folder, for the move list. */
+  /** Every folder's ID and path, for the move list. @returns {[string, string][]} */
   function folders() {
-    return [...doc.state.kinds].filter(([, kind]) => kind === "folder").map(([id]) => id)
-      .filter((id) => doc.state.parents.has(id)).toSorted((a, b) => (pathOf(doc, a) ?? "").localeCompare(pathOf(doc, b) ?? ""));
+    return [...doc.state.nodes].flatMap(([id, { kind }]) => {
+      const path = kind === "folder" ? pathOf(doc.state, id) : undefined;
+      return path === undefined ? [] : [/** @type {[string, string]} */ ([id, "/" + path])];
+    }).toSorted(([, a], [, b]) => a.localeCompare(b));
   }
   /** @param {string} id @param {ReadonlyMap<string, string[]>} peers */
   function renderNode(id, peers) {
-    const folder = isFolder(doc, id), open = folder && !collapsed.has(id);
+    const folder = isFolder(doc.state, id), open = folder && !collapsed.has(id);
     const item = element("li");
     item.setAttribute("role", "treeitem");
     item.setAttribute("aria-selected", String(id === selected));
@@ -237,13 +249,13 @@ function mountWriter(parent, name, sync, network, names, restored) {
     row.tabIndex = id === selected ? 0 : -1;
     row.draggable = true;
     const toggle = element("span", "toggle", folder ? (open ? "▾" : "▸") : "");
-    row.append(toggle, element("span", "icon", folder ? "📁" : "📄"), element("span", "name", doc.state.names.get(id) ?? ""));
+    row.append(toggle, element("span", "icon", folder ? "📁" : "📄"), element("span", "name", doc.state.nodes.get(id)?.name ?? ""));
     for (const writer of peers.get(id) ?? []) row.append(element("span", "peer", writer));
     item.append(row);
     if (open) {
       const group = element("ul");
       group.setAttribute("role", "group");
-      group.append(...childrenOf(doc, id).map((child) => renderNode(child, peers)));
+      group.append(...childrenOf(doc.state, id).map((child) => renderNode(child, peers)));
       item.append(group);
     }
     return item;
@@ -261,14 +273,10 @@ function mountWriter(parent, name, sync, network, names, restored) {
   }
   /** @param {"folder" | "file"} kind */
   function onNew(kind) {
-    act(() => {
-      const id = createNode(doc, folderForNew(), kind, nameInput.value || (kind === "folder" ? "New folder" : "untitled.txt"));
-      select(id);
-    });
-  }
-  /** @param {string} id @param {string} folder */
-  function moveTo(id, folder) {
-    act(() => { if (!moveNode(doc, id, folder)) message.textContent = "Cannot move it there."; });
+    const id = crypto.randomUUID();
+    run(actions.createNode, { id, parent: folderForNew(), kind,
+      name: nameInput.value.trim() || (kind === "folder" ? "New folder" : "untitled.txt") });
+    if (doc.state.nodes.has(id)) select(id);
   }
   /** @param {Event} event */
   function onDragStart(event) {
@@ -279,7 +287,7 @@ function mountWriter(parent, name, sync, network, names, restored) {
   function dropFolder(event) {
     const id = nodeOf(event);
     if (id === undefined) return ROOT;
-    return isFolder(doc, id) ? id : doc.state.parents.get(id) ?? ROOT;
+    return isFolder(doc.state, id) ? id : doc.state.nodes.get(id)?.parent ?? ROOT;
   }
   /** @param {Event} event */
   function onDragOver(event) {
@@ -291,7 +299,7 @@ function mountWriter(parent, name, sync, network, names, restored) {
     event.preventDefault();
     const id = dragging;
     dragging = undefined;
-    moveTo(id, dropFolder(event));
+    run(actions.moveNode, { id, parent: dropFolder(event) });
   }
 
   /** @type {ReturnType<typeof setTimeout> | undefined} */
@@ -301,8 +309,7 @@ function mountWriter(parent, name, sync, network, names, restored) {
     const shown = describeSync(sync.status, sync.push, network.offline);
     badge.textContent = shown.text;
     badge.dataset.state = shown.state;
-    discard.hidden = sync.status !== "blocked";
-    const disabled = ["blocked", "gap", "failed", "closed"].includes(sync.status);
+    const disabled = ["gap", "failed", "closed"].includes(sync.status);
     tree.inert = disabled;
     for (const control of [nameInput, newFolder, newFile]) control.disabled = disabled;
     undoButton.disabled = disabled || !history.canUndo;
@@ -322,7 +329,7 @@ function mountWriter(parent, name, sync, network, names, restored) {
 
   // Whatever the server changed in this writer's batches, including undo and restored ones.
   const stopTransform = doc.on("transform", (event) => {
-    if (!cancelling) for (const notice of describeTransform(event, doc)) notify(notice);
+    for (const notice of describeEdit(event)) notify(notice);
   });
   const stopChange = doc.on("change", refresh);
   const stopPeers = sync.presence.on("change", schedule);
@@ -345,21 +352,16 @@ function mountWriter(parent, name, sync, network, names, restored) {
     refresh();
     if (!offline.checked) sync.sync().catch(() => {}); // Like the browser's online event.
   };
-  // Edits this writer cancels itself are not news.
-  const onDiscard = () => {
-    cancelling = true;
-    sync.rejectPending().catch(() => {}).finally(() => { cancelling = false; refresh(); });
-  };
   const onNewFolder = () => onNew("folder"), onNewFile = () => onNew("file");
-  const onRename = () => { act(() => { if (selected !== undefined) renameNode(doc, selected, nameInput.value); }); };
-  const onRemove = () => { act(() => { if (selected !== undefined) deleteNode(doc, selected); }); };
-  const onMove = () => { if (selected !== undefined) moveTo(selected, target.value); };
+  const onRename = () => { if (selected !== undefined) run(actions.renameNode, { id: selected, name: nameInput.value.trim() }); };
+  const onRemove = () => { if (selected !== undefined) run(actions.deleteNode, { id: selected }); };
+  const onMove = () => { if (selected !== undefined) run(actions.moveNode, { id: selected, parent: target.value }); };
   /** @type {[EventTarget, string, (event: Event) => void][]} */
   const listeners = [
     [tree, "click", onClick], [tree, "dragstart", onDragStart], [tree, "dragover", onDragOver], [tree, "drop", onDrop],
     [newFolder, "click", onNewFolder], [newFile, "click", onNewFile], [rename, "click", onRename], [remove, "click", onRemove],
     [move, "click", onMove], [undoButton, "click", onUndo], [redoButton, "click", onRedo], [section, "keydown", onKeyDown],
-    [offline, "change", onOffline], [discard, "click", onDiscard],
+    [offline, "change", onOffline],
   ];
   for (const [node, type, listener] of listeners) node.addEventListener(type, listener);
   refresh();

@@ -4,12 +4,11 @@ import { readFileSync } from "node:fs";
 import { describe, it, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import { IDBFactory } from "fake-indexeddb";
-import { createClient } from "@articollab/core";
 import { connectSync, createHttpTransport, openIndexedDbStore } from "@articollab/sync";
 import { createOfflineSwitch } from "../../shared/sync-ui.js";
 import { selectionSchema } from "../presence.js";
 import { createTreeServer, SEED, startTreeServer } from "../server.ts";
-import { childrenOf, createNode, describeTransform, moveNode, pathOf, ROOT, Tree, type TreeDocument } from "../tree.js";
+import { actions, childrenOf, describeEdit, pathOf, Tree, type State } from "../tree.js";
 
 /** Waits for `condition` with real timers: writers synchronize on their own. */
 async function until(condition: () => boolean, what: string, timeout = 5000): Promise<void> {
@@ -20,7 +19,7 @@ async function until(condition: () => boolean, what: string, timeout = 5000): Pr
   }
 }
 
-const paths = (doc: TreeDocument) => [...doc.state.parents.keys()].map((id) => pathOf(doc, id) ?? "").toSorted((x, y) => x.localeCompare(y));
+const paths = (state: State) => [...state.nodes.keys()].map((id) => pathOf(state, id) ?? "").toSorted((x, y) => x.localeCompare(y));
 
 async function fixture(t: TestContext) {
   const server = createTreeServer();
@@ -33,7 +32,7 @@ async function fixture(t: TestContext) {
       presence: { schema: selectionSchema }, ...(store === undefined ? {} : { store }),
       transport: createHttpTransport({ url: host.url + "/sync/", fetch: network.fetch }) });
     const notices: string[] = [];
-    sync.doc.on("transform", (event) => { notices.push(...describeTransform(event, sync.doc)); });
+    sync.doc.on("transform", (event) => { notices.push(...describeEdit(event)); });
     stops.push(() => { sync.close(); });
     await sync.sync();
     await until(() => sync.push === "open", "the push channel");
@@ -46,17 +45,17 @@ async function fixture(t: TestContext) {
 describe("Folder tree over HTTP", { timeout: 30_000 }, () => {
   it("converges both writers on their own and keeps the tree acyclic", async (t) => {
     const f = await fixture(t), a = await f.connect(), b = await f.connect();
-    assert.equal(a.sync.doc.state.parents.size, SEED.length);
+    assert.equal(a.sync.doc.state.nodes.size, SEED.length);
     a.network.set(true);
-    assert.ok(moveNode(a.sync.doc, "seed-docs", "seed-src")); // Offline: waits.
-    assert.ok(moveNode(b.sync.doc, "seed-src", "seed-docs"));
+    a.sync.doc.act(actions.moveNode, { id: "seed-docs", parent: "seed-src" }); // Offline: waits.
+    b.sync.doc.act(actions.moveNode, { id: "seed-src", parent: "seed-docs" });
     await until(() => b.settled(), "B's move");
     a.network.set(false);
     await a.sync.sync();
     await until(() => a.settled() && b.settled() && a.notices.length === 1, "A's move to be refused");
     assert.deepEqual(a.notices, ["Not moved: “docs”. A folder cannot go inside itself."]);
-    assert.deepEqual(paths(a.sync.doc), paths(b.sync.doc));
-    assert.equal(pathOf(a.sync.doc, "seed-src"), "docs/src");
+    assert.deepEqual(paths(a.sync.doc.state), paths(b.sync.doc.state));
+    assert.equal(pathOf(a.sync.doc.state, "seed-src"), "docs/src");
   });
 
   it("shows each writer which node the other selected", async (t) => {
@@ -77,14 +76,14 @@ describe("Folder tree over HTTP", { timeout: 30_000 }, () => {
     const open = () => openIndexedDbStore({ database: "articollab-file-tree", key: "doc:A", slots: 2, indexedDB });
     const before = await f.connect(await open());
     before.network.set(true);
-    createNode(before.sync.doc, "seed-docs", "file", "offline.md");
+    before.sync.doc.act(actions.createNode, { id: "offline", parent: "seed-docs", kind: "file", name: "offline.md" });
     await until(() => before.sync.status === "retrying", "the offline writer to retry");
     before.sync.close();
     const after = await f.connect(await open());
     assert.equal(after.sync.doc.checkpoint().clientId, before.sync.doc.checkpoint().clientId, "the same writer resumes");
     await until(() => after.settled(), "the restored edit to be sent");
-    assert.ok(childrenOf(after.sync.doc, "seed-docs").some((id) => after.sync.doc.state.names.get(id) === "offline.md"));
-    assert.ok(Object.values(f.server.snapshot().data.names).includes("offline.md"));
+    assert.ok(childrenOf(after.sync.doc.state, "seed-docs").includes("offline"));
+    assert.equal(f.server.snapshot().data.nodes["offline"]?.name, "offline.md");
   });
 
   it("serves fixed ESM assets and the sync routes, and closes idempotently", async (t) => {
@@ -107,7 +106,6 @@ describe("Folder tree over HTTP", { timeout: 30_000 }, () => {
     assert.equal(document.status, 200);
     const body: unknown = await document.json();
     assert.ok(typeof body === "object" && body !== null && "documentId" in body && typeof body.documentId === "string");
-    assert.equal(childrenOf(serverTree(f.server), ROOT).length, 3);
     await f.host.close(); await f.host.close();
   });
 
@@ -124,8 +122,3 @@ describe("Folder tree over HTTP", { timeout: 30_000 }, () => {
     assert.equal(result.stdout, ""); assert.equal(result.stderr, "");
   });
 });
-
-/** A read-only view of the server's tree. */
-function serverTree(server: ReturnType<typeof createTreeServer>): TreeDocument {
-  return createClient(Tree, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch() {} });
-}

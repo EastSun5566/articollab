@@ -18,7 +18,7 @@ For your own app, copy the [Tiptap and React starter](../templates/tiptap-react/
 | [Text editor](#text-editor) | Text in CodeMirror through `@articollab/codemirror`: marks, headings and lists as decorations, cursors and presence over WebSocket, input methods |
 | [Rich text editor](#rich-text-editor) | Text marks and paragraph attributes in ProseMirror: headings, lists, task lists, quotes, code |
 | [Tiptap in React](#tiptap-in-react) | Tiptap with StarterKit in React, images and comment threads on text |
-| [Folder tree](#folder-tree) | A server policy that keeps concurrent moves from making cycles |
+| [Folder tree](#folder-tree) | A tree in one Map: actions, and server checks that keep concurrent moves from making cycles |
 | [Several servers](#several-servers) | Two hosts sharing one database, forwarding each document's requests to the host that holds it |
 
 ## Sync adapter
@@ -173,13 +173,16 @@ A thread is a [range](../docs/comments.md) of the Text and its comments, in two 
 pnpm --dir examples/file-tree start
 ```
 
-Two writers share a folder tree: `parents`, `names` and `kinds` are Maps, and the server's [`policy.ts`](file-tree/policy.ts) keeps the tree valid. Try:
+Two writers share a folder tree. One Map holds the nodes, each with its parent, kind and name, and an [index](../docs/collections.md#group-and-order-the-keys) lists a folder's nodes. Try:
 
 - Turn one writer **Offline**, move `docs` into `src` there and `src` into `docs` in the other, then go back online. A tree cannot hold both moves; the server keeps the first and tells the other writer.
 - Create `notes.md` in the same folder in both writers at once: the server names one `notes (2).md`.
-- Delete a folder, then **Undo**: it comes back with everything in it. A file the other writer moved into a deleted folder is deleted with it.
+- Delete a folder, then **Undo**: it comes back with everything in it, as `src (2)` if its name was taken since. A file the other writer moved into a deleted folder is deleted with it.
+- Create a folder in one writer, put a file in it in the other, then **Undo** in the first: the folder stays, and that writer is told why.
 
-Movable-tree CRDTs need a dedicated algorithm for concurrent moves; here the server decides, so a few lines of policy are enough.
+[`tree.js`](file-tree/tree.js) has the document and its [actions](../docs/actions.md), which the page and the server both run. [`policy.ts`](file-tree/policy.ts) covers undo and pages that skip the actions: [checks](../docs/server-wire.md#check-the-result) refuse what would break the tree, reading only the nodes that changed, and a resolver numbers a name that is taken.
+
+Movable-tree CRDTs need a dedicated algorithm for concurrent moves. Here the server decides, so short rules are enough.
 
 ## Several servers
 

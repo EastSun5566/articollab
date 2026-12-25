@@ -3,13 +3,13 @@ import { createServer as createHttpServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createClient, createServer, type ServerDocument } from "@articollab/core";
+import { createServer, type ServerDocument } from "@articollab/core";
 import { createSyncHandler } from "@articollab/sync";
 import { toNodeListener } from "@articollab/sync/node";
 import { createBrowserAssetHandler } from "../shared/assets.ts";
-import { resolveTree } from "./policy.ts";
+import { checks, resolveNames } from "./policy.ts";
 import { selectionSchema } from "./presence.js";
-import { createNode, ROOT, Tree, type Kind, type Shape } from "./tree.js";
+import { actions, addNode, ROOT, Tree, type Kind, type Shape } from "./tree.js";
 
 export const SEED: readonly { id: string; parent: string; kind: Kind; name: string }[] = [
   { id: "seed-docs", parent: ROOT, kind: "folder", name: "docs" },
@@ -19,15 +19,13 @@ export const SEED: readonly { id: string; parent: string; kind: Kind; name: stri
   { id: "seed-readme", parent: ROOT, kind: "file", name: "README.md" },
 ];
 
-/** An authoritative tree with the example policy and a few nodes, written by an ordinary writer session. */
+/** An authoritative tree with the example's actions, policy and a few nodes. */
 export function createTreeServer(nodes = SEED): ServerDocument<Shape> {
-  const server = createServer(Tree, { resolve: resolveTree });
-  const clientId = server.openClient();
-  const doc = createClient(Tree, { clientId, snapshot: server.snapshot(),
-    onBatch(batch) { doc.receive(server.receive(batch).commit); } });
-  for (const node of nodes) createNode(doc, node.parent, node.kind, node.name, node.id);
-  assert.equal(doc.checkpoint().pendingBatches.length, 0);
-  server.closeClient(clientId);
+  const server = createServer(Tree, {
+    actions, checks, resolve: resolveNames,
+    onActionError: (error, batch) => { console.error(`Action ${batch.action?.name} failed`, error); },
+  });
+  server.write((state) => { for (const node of nodes) addNode(state, node); });
   return server;
 }
 
@@ -42,8 +40,7 @@ export async function startTreeServer(server = createTreeServer()) {
     ...["page", "tree", "presence"].map((name) => [`/file-tree/${name}.js`,
       { file: join(directory, `${name}.js`), type: "text/javascript; charset=utf-8" }] as const),
   ]));
-  // Rejections let a blocked writer discard its pending work.
-  const sync = toNodeListener(createSyncHandler(Tree, server, { allowRejections: true, presence: { schema: selectionSchema } }));
+  const sync = toNodeListener(createSyncHandler(Tree, server, { presence: { schema: selectionSchema } }));
 
   const http = createHttpServer((request, response) => {
     const path = (request.url ?? "/").split("?", 1)[0]!;

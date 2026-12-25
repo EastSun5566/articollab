@@ -1,89 +1,85 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  createClient, createUndoManager, PayloadValidationError, type DocumentOperation, type ServerCommit, type ServerDocument,
+  createClient, createUndoManager, decodeClientBatch, defineDocument, map, PayloadValidationError, type ServerDocument,
 } from "@articollab/core";
 import { createTreeServer } from "../server.ts";
 import {
-  childrenOf, createNode, deleteNode, describeTransform, moveNode, normalizeName, pathOf, renameNode, ROOT, Tree, uniqueName,
-  type Shape, type TreeDocument,
+  actions, childrenOf, describeEdit, pathOf, ROOT, Tree, uniqueName, type Kind, type Shape, type State,
 } from "../tree.js";
 
 /** Explicit, ordered delivery: tests decide when each writer sends and receives. */
 function network(server: ServerDocument<Shape> = createTreeServer()) {
-  const log: ServerCommit<DocumentOperation<Shape>>[] = [];
   function writer() {
-    let sent = 0, received = server.snapshot().serverSeq;
+    let sent = 0, created = 0;
     const notices: string[] = [];
-    const doc = createClient(Tree, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch() {} });
-    doc.on("transform", (event) => { notices.push(...describeTransform(event, doc)); });
+    const clientId = server.openClient();
+    const doc = createClient(Tree, { clientId, snapshot: server.snapshot(), onBatch() {} });
+    doc.on("transform", (event) => { notices.push(...describeEdit(event)); });
     return {
-      doc, notices,
-      /** Sends every unsent pending batch, never past a replay conflict. */
+      doc, notices, history: createUndoManager(doc, { captureTimeout: 0 }),
+      create(parent: string, kind: Kind, name: string, id = `${clientId}-${++created}`) {
+        doc.act(actions.createNode, { id, parent, kind, name });
+        return id;
+      },
+      move: (id: string, parent: string) => doc.act(actions.moveNode, { id, parent }),
+      rename: (id: string, name: string) => doc.act(actions.renameNode, { id, name }),
+      remove: (id: string) => doc.act(actions.deleteNode, { id }),
+      /** Sends every unsent batch. */
       send() {
-        for (let batch = doc.checkpoint().pendingBatches.find(({ seq }) => seq > sent); batch !== undefined;
-          batch = doc.checkpoint().pendingBatches.find(({ seq }) => seq > sent)) {
-          assert.equal(doc.replayConflict, null);
-          sent = batch.seq;
-          log.push(server.receive(batch).commit);
-        }
+        for (const batch of doc.checkpoint().pendingBatches) if (batch.seq > sent) { sent = batch.seq; server.receive(batch); }
       },
-      /** Receives every commit it has not seen yet, in order. */
+      /** Receives every commit it has not seen yet. */
       receive() {
-        for (const commit of log) {
-          if (commit.serverSeq <= received) continue;
-          doc.receive(commit);
-          received = commit.serverSeq;
-        }
+        for (const commit of server.commitsSince(doc.checkpoint().snapshot.serverSeq)!) doc.receive(commit);
       },
-      paths: () => allPaths(doc),
+      paths: () => allPaths(doc.state),
     };
   }
-  /** The server's tree as paths, checking that every node's parent exists. */
-  function serverPaths() {
-    const { data } = server.snapshot();
-    const doc = createClient(Tree, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch() {} });
-    for (const [id, parent] of Object.entries(data.parents)) {
-      assert.ok(parent === ROOT || parent in data.parents, "no orphans");
-      assert.ok(id in data.names && id in data.kinds, "every node keeps its name and kind");
+  /**
+   * Sends the writers' edits in this order, until none has more to send. Then all have the same
+   * tree, every node can be reached and no folder has a name twice.
+   */
+  function sync(...writers: ReturnType<typeof writer>[]) {
+    do {
+      for (const each of writers) each.send();
+      for (const each of writers) each.receive();
+    } while (writers.some(({ doc }) => doc.checkpoint().pendingBatches.length > 0));
+    const { nodes } = server.snapshot().data;
+    for (const { doc, paths } of writers) {
+      assert.deepEqual(doc.state.nodes.toObject(), nodes);
+      assert.equal(paths().length, Object.keys(nodes).length, "every node can be reached from the root");
+      assert.equal(new Set(paths().map((path) => path.replace(/\/$/, ""))).size, paths().length, "no name twice in a folder");
     }
-    return allPaths(doc);
   }
-  return { server, writer, serverPaths };
+  return { server, writer, sync };
 }
 
 /** Every node as "folder/" or "file" paths, depth first in display order. */
-function allPaths(doc: TreeDocument): string[] {
-  const out: string[] = [];
-  const visit = (parent: string) => {
-    for (const id of childrenOf(doc, parent)) {
-      out.push(pathOf(doc, id)! + (doc.state.kinds.get(id) === "folder" ? "/" : ""));
-      visit(id);
-    }
-  };
-  visit(ROOT);
-  return out;
+function allPaths(state: State): string[] {
+  const visit = (folder: string): string[] => childrenOf(state, folder).flatMap((id) =>
+    [pathOf(state, id)! + (state.nodes.get(id)?.kind === "folder" ? "/" : ""), ...visit(id)]);
+  return visit(ROOT);
 }
 
 const SEEDED = ["docs/", "docs/notes.md", "src/", "src/index.ts", "README.md"];
 
-describe("Folder tree helpers", () => {
+describe("Folder tree actions", () => {
   it("lists folders first, then names in natural order, and builds paths", () => {
     const n = network(), w = n.writer();
     assert.deepEqual(w.paths(), SEEDED);
-    for (const name of ["file10.txt", "file2.txt", "a"]) createNode(w.doc, ROOT, "file", name);
-    createNode(w.doc, ROOT, "folder", "zeta");
-    assert.deepEqual(childrenOf(w.doc, ROOT).map((id) => w.doc.state.names.get(id)),
+    for (const name of ["file10.txt", "file2.txt", "a"]) w.create(ROOT, "file", name);
+    w.create(ROOT, "folder", "zeta");
+    assert.deepEqual(childrenOf(w.doc.state, ROOT).map((id) => w.doc.state.nodes.get(id)?.name),
       ["docs", "src", "zeta", "a", "file2.txt", "file10.txt", "README.md"]);
-    assert.equal(pathOf(w.doc, "seed-notes"), "docs/notes.md");
-    assert.equal(pathOf(w.doc, "missing"), undefined);
+    assert.equal(pathOf(w.doc.state, "seed-notes"), "docs/notes.md");
+    assert.equal(pathOf(w.doc.state, "missing"), undefined);
   });
 
-  it("makes names unique, validates them and refuses a move into the node itself", () => {
+  it("makes names unique within the length limit, without splitting a character", () => {
     assert.equal(uniqueName(new Set(["notes.md", "notes (2).md"]), "notes.md"), "notes (3).md");
     assert.equal(uniqueName(new Set([".env"]), ".env"), ".env (2)");
     assert.equal(uniqueName(new Set(), "x"), "x");
-    // A unique name keeps to the 100-character limit, shortening the name before its extension.
     const long = "n".repeat(97) + ".md";
     assert.equal(uniqueName(new Set([long]), long), "n".repeat(93) + " (2).md");
     const longExtension = "a." + "e".repeat(98);
@@ -91,127 +87,224 @@ describe("Folder tree helpers", () => {
     // When not even the first character fits before the extension, the whole name is shortened.
     const tight = "😀." + "e".repeat(94);
     assert.equal(uniqueName(new Set([tight]), tight), "😀." + "e".repeat(93) + " (2)");
-    // An emoji is not split in half.
     const emoji = "x" + "😀".repeat(49) + ".md";
     assert.equal(uniqueName(new Set([emoji]), emoji), "x" + "😀".repeat(46) + " (2).md");
-    for (const bad of ["", "  ", "a/b", "x".repeat(101)]) assert.throws(() => normalizeName(bad), RangeError);
+  });
+
+  it("refuses what the page itself can tell is wrong, and sends nothing", async () => {
     const n = network(), w = n.writer();
-    assert.throws(() => { w.doc.state.names.set("seed-notes", "a/b"); }, PayloadValidationError);
-    assert.throws(() => createNode(w.doc, "seed-notes", "file", "x"), RangeError, "files hold nothing");
-    const sub = createNode(w.doc, "seed-docs", "folder", "sub");
-    assert.equal(moveNode(w.doc, "seed-docs", sub), false, "not below itself");
-    assert.equal(moveNode(w.doc, "seed-docs", "seed-docs"), false);
-    assert.equal(moveNode(w.doc, "seed-docs", ROOT), false, "already there");
-    assert.equal(createNode(w.doc, ROOT, "file", "README.md") !== "", true);
-    assert.ok(w.paths().includes("README (2).md"), "a taken name is made unique locally too");
+    for (const name of ["", " padded ", "a/b", "x".repeat(101)]) {
+      assert.throws(() => w.create(ROOT, "file", name), PayloadValidationError);
+      assert.throws(() => w.rename("seed-notes", name), PayloadValidationError);
+    }
+    const code = async ({ settled }: ReturnType<typeof w.move>) => (await settled)?.reason?.code;
+    assert.equal(await code(w.move("seed-docs", "seed-docs")), "insideItself");
+    assert.equal(await code(w.move("seed-docs", "seed-index")), "folderGone", "files hold nothing");
+    assert.equal(await code(w.move("missing", ROOT)), "nodeGone");
+    assert.equal(await code(w.rename("missing", "x")), "nodeGone");
+    assert.equal(await code(w.doc.act(actions.createNode, { id: "x", parent: "missing", kind: "file", name: "x" })), "folderGone");
+    assert.equal(await code(w.doc.act(actions.createNode, { id: "seed-docs", parent: ROOT, kind: "file", name: "x" })), "nodeExists");
+    w.move("seed-docs", ROOT);
+    w.rename("seed-docs", "docs");
+    w.remove("missing");
+    assert.deepEqual(w.doc.checkpoint().pendingBatches, []);
+    const sub = w.create("seed-docs", "folder", "sub");
+    assert.equal(await code(w.move("seed-docs", sub)), "insideItself");
+    w.create(ROOT, "file", "README.md");
+    assert.ok(w.paths().includes("README (2).md"), "a taken name gets a number on the page too");
+  });
+
+  it("moves a folder by writing that folder alone", () => {
+    const n = network(), w = n.writer();
+    w.move("seed-docs", "seed-src");
+    assert.deepEqual(w.doc.checkpoint().pendingBatches[0]!.operations,
+      [{ type: "map/update", path: "nodes", key: "seed-docs", fields: { parent: "seed-src" } }]);
+    n.sync(w);
+    assert.deepEqual(w.paths(), ["src/", "src/docs/", "src/docs/notes.md", "src/index.ts", "README.md"]);
   });
 });
 
 describe("Folder tree under concurrent edits", () => {
-  it("never lets two moves make a cycle: the later one is dropped and its writer told", () => {
+  it("never lets two moves make a cycle: the later one is refused and its writer told", () => {
     const n = network(), a = n.writer(), b = n.writer();
-    assert.ok(moveNode(a.doc, "seed-docs", "seed-src"));
-    assert.ok(moveNode(b.doc, "seed-src", "seed-docs"));
-    a.send(); b.send();
-    a.receive(); b.receive();
-    const expected = ["src/", "src/docs/", "src/docs/notes.md", "src/index.ts", "README.md"];
-    assert.deepEqual([a.paths(), b.paths(), n.serverPaths()], [expected, expected, expected]);
+    a.move("seed-docs", "seed-src");
+    b.move("seed-src", "seed-docs");
+    n.sync(a, b);
+    assert.deepEqual(a.paths(), ["src/", "src/docs/", "src/docs/notes.md", "src/index.ts", "README.md"]);
     assert.deepEqual([a.notices, b.notices], [[], ["Not moved: “src”. A folder cannot go inside itself."]]);
   });
 
-  it("drops a create or move into a folder another writer deleted first, leaving no orphan", () => {
+  it("refuses edits of what another writer deleted first, leaving no orphan", () => {
     const n = network(), a = n.writer(), b = n.writer();
-    assert.ok(deleteNode(a.doc, "seed-docs"));
-    createNode(b.doc, "seed-docs", "file", "draft.md");
-    assert.ok(moveNode(b.doc, "seed-readme", "seed-docs"));
-    a.send(); b.send();
-    a.receive(); b.receive();
-    const expected = ["src/", "src/index.ts", "README.md"];
-    assert.deepEqual([a.paths(), b.paths(), n.serverPaths()], [expected, expected, expected]);
-    assert.deepEqual(b.notices, ["Not created: “draft.md”. Its folder was deleted.", "Not moved: “README.md”. The folder was deleted."]);
+    a.remove("seed-docs");
+    b.create("seed-docs", "file", "draft.md");
+    b.move("seed-readme", "seed-docs");
+    b.rename("seed-notes", "late.md");
+    b.move("seed-notes", ROOT);
+    b.remove("seed-docs");
+    n.sync(a, b);
+    assert.deepEqual(a.paths(), ["src/", "src/index.ts", "README.md"]);
+    assert.deepEqual([a.notices, b.notices], [[], [
+      "Not created: “draft.md”. The folder was deleted.", "Not moved: “README.md”. The folder was deleted.",
+      "Not renamed: “late.md”. Another writer deleted it.", "Not moved. Another writer deleted it.",
+    ]]);
   });
 
   it("deletes what another writer put in a folder first, along with the folder", () => {
     const n = network(), a = n.writer(), b = n.writer();
-    assert.ok(moveNode(b.doc, "seed-readme", "seed-docs"));
-    createNode(b.doc, "seed-docs", "file", "new.md");
-    assert.ok(deleteNode(a.doc, "seed-docs")); // A has not seen B's edits.
-    b.send(); a.send();
-    a.receive(); b.receive();
-    const expected = ["src/", "src/index.ts"];
-    assert.deepEqual([a.paths(), b.paths(), n.serverPaths()], [expected, expected, expected]);
+    b.move("seed-readme", "seed-docs");
+    b.create("seed-docs", "file", "new.md");
+    a.remove("seed-docs"); // A has not seen B's edits.
+    n.sync(b, a);
+    assert.deepEqual(a.paths(), ["src/", "src/index.ts"]);
     assert.deepEqual([a.notices, b.notices], [[], []], "the deleter asked for the folder to go");
   });
 
-  it("renames a create, rename or move whose name is taken where it lands", () => {
+  it("numbers a create, rename or move whose name is taken where it lands", () => {
     const n = network(), a = n.writer(), b = n.writer();
-    createNode(a.doc, ROOT, "file", "todo.md");
-    createNode(b.doc, ROOT, "file", "todo.md");
-    assert.ok(renameNode(b.doc, "seed-index", "notes.md"));
-    assert.ok(moveNode(b.doc, "seed-index", "seed-docs")); // docs/notes.md exists.
-    a.send(); b.send();
-    a.receive(); b.receive();
-    const expected = ["docs/", "docs/notes (2).md", "docs/notes.md", "src/", "README.md", "todo (2).md", "todo.md"];
-    assert.deepEqual([a.paths(), b.paths(), n.serverPaths()], [expected, expected, expected]);
-    assert.deepEqual(b.notices, ["Renamed to “todo (2).md”: the name was taken.", "Renamed to “notes (2).md”: the name was taken."]);
+    a.create(ROOT, "file", "todo.md");
+    a.create("seed-docs", "file", "plan.md");
+    b.create(ROOT, "file", "todo.md");
+    b.rename("seed-index", "plan.md");
+    b.move("seed-index", "seed-docs");
+    b.rename("seed-readme", "todo.md"); // B's page has numbered this one itself.
+    n.sync(a, b);
+    assert.deepEqual(a.paths(), ["docs/", "docs/notes.md", "docs/plan (2).md", "docs/plan.md", "src/",
+      "todo (2).md", "todo (3).md", "todo.md"]);
+    assert.deepEqual(b.notices, ["Renamed to “todo (2).md”: the name was taken.", "Renamed to “plan (2).md”: the name was taken.",
+      "Renamed to “todo (3).md”: the name was taken."]);
   });
 
-  it("shortens a name that a number would make too long", () => {
+  it("says nothing when a name the page had numbered is free on the server", () => {
     const n = network(), a = n.writer(), b = n.writer();
-    const name = "n".repeat(97) + ".md";
-    createNode(a.doc, ROOT, "file", name);
-    createNode(b.doc, ROOT, "file", name);
-    a.send(); b.send();
-    a.receive(); b.receive();
-    const expected = ["docs/", "docs/notes.md", "src/", "src/index.ts", "n".repeat(93) + " (2).md", name, "README.md"];
-    assert.deepEqual([a.paths(), b.paths(), n.serverPaths()], [expected, expected, expected]);
+    a.remove("seed-readme");
+    const id = b.create(ROOT, "file", "README.md");
+    assert.equal(pathOf(b.doc.state, id), "README (2).md");
+    n.sync(a, b);
+    assert.deepEqual([pathOf(b.doc.state, id), b.notices], ["README.md", []]);
   });
 
-  it("never changes a node's kind, so a folder with children cannot become a file", () => {
-    const n = network(), a = n.writer();
-    a.doc.state.kinds.set("seed-docs", "file"); // A writer that skips the helpers.
-    a.send(); a.receive();
-    assert.equal(n.server.snapshot().data.kinds["seed-docs"], "folder");
-    assert.equal(a.doc.state.kinds.get("seed-docs"), "folder");
-    assert.deepEqual(n.serverPaths(), SEEDED);
+  it("applies a rename and a concurrent move to the same node, in either order", () => {
+    for (const first of [0, 1]) {
+      const n = network(), a = n.writer(), b = n.writer();
+      a.move("seed-notes", "seed-src");
+      b.rename("seed-notes", "log.md");
+      n.sync(...(first === 0 ? [a, b] : [b, a]));
+      assert.equal(pathOf(a.doc.state, "seed-notes"), "src/log.md");
+      assert.deepEqual([a.notices, b.notices], [[], []]);
+    }
+  });
+});
+
+describe("Server policy", () => {
+  it("refuses a page that skips the actions and the schemas", () => {
+    const n = network();
+    const Unchecked = defineDocument({ nodes: map<{ parent: string; kind: string; name: string }>() });
+    const attempt = (edit: (nodes: ReturnType<typeof createClient<typeof Unchecked.definition>>["state"]["nodes"]) => void) => {
+      const rogue = createClient(Unchecked, { clientId: n.server.openClient(), snapshot: n.server.snapshot(), onBatch() {} });
+      rogue.transact(() => { edit(rogue.state.nodes); });
+      return n.server.receive(decodeClientBatch(Tree, JSON.parse(JSON.stringify(rogue.checkpoint().pendingBatches[0])))).commit.reason?.code;
+    };
+    const before = n.server.snapshot().data;
+    const file = { kind: "file", name: "x" }, folder = { kind: "folder", name: "x" };
+    assert.throws(() => attempt((nodes) => { nodes.set("x", { ...file, parent: ROOT, name: "a/b" }); }), PayloadValidationError);
+    assert.equal(attempt((nodes) => { nodes.set("x", { ...file, parent: "missing" }); }), "folderGone");
+    assert.equal(attempt((nodes) => { nodes.set("x", { ...file, parent: "seed-readme" }); }), "folderGone");
+    assert.equal(attempt((nodes) => { nodes.update("seed-docs", { parent: "seed-docs" }); }), "insideItself");
+    assert.equal(attempt((nodes) => {
+      nodes.update("seed-docs", { parent: "x" }); // Leads into the cycle without being in it.
+      nodes.set("x", { ...folder, parent: "y" }); nodes.set("y", { ...folder, parent: "x" });
+    }), "insideItself");
+    assert.equal(attempt((nodes) => { nodes.set(ROOT, { ...folder, parent: ROOT }); }), "insideItself", "the root is no node");
+    assert.equal(attempt((nodes) => { nodes.delete("seed-docs"); }), "folderNotEmpty");
+    assert.equal(attempt((nodes) => { nodes.update("seed-docs", { kind: "file" }); }), "folderNotEmpty");
+    assert.deepEqual(n.server.snapshot().data, before);
   });
 
-  it("keeps a node's name and kind when undoing its create after another writer moved it", () => {
+  it("numbers names in a plain edit against the folder and the edit itself", () => {
+    const n = network(), a = n.writer(), { nodes } = a.doc.state;
+    a.doc.transact(() => {
+      nodes.set("one", { parent: "seed-docs", kind: "file", name: "notes.md" });
+      nodes.set("two", { parent: "seed-docs", kind: "file", name: "notes.md" });
+      nodes.update("seed-readme", { name: "src" });
+      nodes.update("seed-src", { name: "lib" }); // Frees "src".
+      nodes.update("seed-notes", { kind: "file" }); // Keeps the name it has.
+    });
+    n.sync(a);
+    assert.deepEqual(a.paths(), ["docs/", "docs/notes (2).md", "docs/notes (3).md", "docs/notes.md", "lib/", "lib/index.ts", "src"]);
+    assert.equal(pathOf(a.doc.state, "seed-notes"), "docs/notes.md");
+  });
+});
+
+describe("Undo in the tree", () => {
+  it("brings back a deleted folder with everything in it, numbered if its name was taken since", () => {
     const n = network(), a = n.writer(), b = n.writer();
-    const history = createUndoManager(a.doc, { captureTimeout: 0 });
-    const id = createNode(a.doc, "seed-docs", "file", "draft.md");
-    a.send(); b.receive();
-    assert.ok(moveNode(b.doc, id, "seed-src"));
-    b.send(); a.receive();
-    // The move is B's, so undo leaves the node's place alone but still writes its name and kind away.
-    assert.ok(history.undo());
-    a.send(); a.receive(); b.receive();
-    for (const writer of [a, b]) assert.deepEqual(writer.paths(), [...SEEDED.slice(0, 3), "src/draft.md", ...SEEDED.slice(3)]);
-    assert.deepEqual(n.serverPaths(), a.paths());
-  });
-
-  it("drops a name or kind delete sent without deleting its node", () => {
-    const n = network(), a = n.writer();
-    a.doc.transact(() => { a.doc.state.names.delete("seed-notes"); a.doc.state.kinds.delete("seed-notes"); });
-    a.send(); a.receive();
-    assert.deepEqual(a.paths(), SEEDED);
-    assert.deepEqual(n.serverPaths(), SEEDED);
-  });
-
-  it("undoes a folder delete with everything in it, through the policy", () => {
-    const n = network(), a = n.writer(), b = n.writer();
-    const history = createUndoManager(a.doc, { captureTimeout: 0 });
-    createNode(a.doc, "seed-src", "folder", "lib");
-    const lib = childrenOf(a.doc, "seed-src").find((id) => a.doc.state.names.get(id) === "lib")!;
-    createNode(a.doc, lib, "file", "util.ts");
-    history.stopCapturing();
-    assert.ok(deleteNode(a.doc, "seed-src"));
-    a.send(); b.receive();
+    const lib = a.create("seed-src", "folder", "lib");
+    a.create(lib, "file", "util.ts");
+    a.remove("seed-src");
+    n.sync(a, b);
     assert.deepEqual(b.paths(), ["docs/", "docs/notes.md", "README.md"]);
-    assert.ok(history.undo());
-    a.send(); a.receive(); b.receive();
-    const expected = ["docs/", "docs/notes.md", "src/", "src/lib/", "src/lib/util.ts", "src/index.ts", "README.md"];
-    assert.deepEqual([a.paths(), b.paths(), n.serverPaths()], [expected, expected, expected]);
-    assert.deepEqual(a.notices, []);
+    b.create(ROOT, "folder", "src");
+    b.send();
+    assert.ok(a.history.undo(), "before A hears of B's folder");
+    n.sync(a, b);
+    assert.deepEqual(a.paths(), ["docs/", "docs/notes.md", "src/", "src (2)/", "src (2)/lib/", "src (2)/lib/util.ts",
+      "src (2)/index.ts", "README.md"]);
+    assert.deepEqual(a.notices, ["Renamed to “src (2)”: the name was taken."]);
+  });
+
+  it("leaves a node that another writer moved, and refuses to undo a folder others have filled", () => {
+    const n = network(), a = n.writer(), b = n.writer();
+    const folder = a.create(ROOT, "folder", "new"), draft = a.create("seed-docs", "file", "draft.md");
+    n.sync(a, b);
+    b.move(draft, folder);
+    n.sync(b, a);
+    assert.ok(a.history.undo(), "the draft is no longer where A put it, so this takes the folder");
+    n.sync(a, b);
+    assert.equal(pathOf(b.doc.state, draft), "new/draft.md");
+    assert.deepEqual(a.notices, ["Not undone: “new”. Another writer put something in the folder."]);
+  });
+
+  it("tells a writer whose undo has nowhere to go", () => {
+    const n = network(), a = n.writer(), b = n.writer();
+    a.rename("seed-notes", "log.md");
+    a.move("seed-readme", "seed-src");
+    a.remove("seed-index");
+    n.sync(a, b);
+    b.remove("seed-src");
+    b.remove("seed-docs");
+    b.send();
+    for (let step = 0; step < 3; step++) assert.ok(a.history.undo(), "before A hears of B's edits");
+    n.sync(a, b);
+    assert.deepEqual(a.notices, ["Not undone: “index.ts”. The folder was deleted.",
+      "Not undone. Another writer deleted it.", "Not undone. Another writer deleted it."]);
+    assert.deepEqual(a.paths(), []);
+  });
+
+  it("keeps the tree valid whatever three writers do offline", () => {
+    let undone = 0, edits = 0;
+    for (let seed = 1; seed <= 150; seed++) {
+      let state = seed;
+      const pick = (below: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return (state >>> 8) % below; };
+      const n = network(), writers = [n.writer(), n.writer(), n.writer()];
+      for (let step = 0; step < 60; step++) {
+        const w = writers[pick(3)]!, ids = [...w.doc.state.nodes.keys()];
+        const id = ids[pick(ids.length || 1)] ?? "seed-docs", folder = pick(4) === 0 ? ROOT : ids[pick(ids.length || 1)] ?? ROOT;
+        const name = `n${pick(4)}`, kind = pick(12);
+        if (kind < 3) w.create(folder, pick(3) === 0 ? "file" : "folder", name);
+        else if (kind < 6) w.move(id, folder);
+        else if (kind < 7) w.rename(id, name);
+        else if (kind < 8) w.remove(id);
+        else if (kind < 10) { if (pick(4) === 0 ? w.history.redo() : w.history.undo()) undone++; }
+        else if (kind < 11) w.send();
+        else w.receive();
+        // Its page can show a cycle or an orphan for a moment, and must not hang on one.
+        w.paths();
+        pathOf(w.doc.state, id);
+        edits++;
+      }
+      n.sync(...writers);
+    }
+    assert.ok(undone > 500, `${undone} undone of ${edits}`);
   });
 });
