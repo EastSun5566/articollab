@@ -3,6 +3,7 @@ import { HamtMap } from "./vendor/hamt.ts";
 import { isJsonObject, jsonEquals, validateJsonValue } from "./json.ts";
 import { checkPayload, PayloadValidationError, type PayloadSchema } from "./payload.ts";
 import { CollectionObservers, type ObserverTargets } from "./observe.ts";
+import { compareKeys, MapIndex, MapIndexes } from "./map-index.ts";
 
 export interface MapSetOperation<
   Path extends string = string,
@@ -107,6 +108,11 @@ export interface MapCollection<T extends JsonValue> extends Iterable<[string, T]
   keys(): IterableIterator<string>;
   values(): IterableIterator<T>;
   entries(): IterableIterator<[string, T]>;
+  /**
+   * The keys whose values belong to one group of an index from `defineIndex()`, in its order, and by
+   * key where that is equal. The array is frozen, and stays the same one while the group does.
+   */
+  group(index: MapIndex<T>, name: string): readonly string[];
   /** A new plain object with the visible entries. */
   toObject(): Record<string, T>;
   /** Subscribes from the current view; changes are sorted by key. */
@@ -114,11 +120,6 @@ export interface MapCollection<T extends JsonValue> extends Iterable<[string, T]
 }
 
 const keyTargets: ObserverTargets<string> = { key: (key) => key, own: (key) => key };
-
-/** UTF-16 code unit order, the same on every replica. */
-function compareKeys(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
 
 function setChange<T extends JsonValue>(key: string, value: T, previous: T | undefined): MapChange<T> {
   return Object.freeze({ type: "set", key, value, previous });
@@ -131,10 +132,13 @@ function deleteChange<T extends JsonValue>(key: string, previous: T): MapChange<
 /** Internal persistent state for one Map collection. */
 export class MapState<T extends JsonValue> {
   private readonly entriesByKey: HamtMap<T>;
+  /** Shared by every state that comes from the same one. */
+  private readonly indexes: MapIndexes<T>;
   private sortedKeys: readonly string[] | undefined;
 
-  private constructor(entriesByKey: HamtMap<T>) {
+  private constructor(entriesByKey: HamtMap<T>, indexes: MapIndexes<T> = new MapIndexes()) {
     this.entriesByKey = entriesByKey;
+    this.indexes = indexes;
   }
 
   static empty<T extends JsonValue>(): MapState<T> {
@@ -169,7 +173,7 @@ export class MapState<T extends JsonValue> {
 
   set(operation: MapSetOperation<string, T>): MapState<T> {
     if (Object.is(this.get(operation.key), operation.value)) return this;
-    return new MapState(this.entriesByKey.set(operation.key, operation.value));
+    return new MapState(this.entriesByKey.set(operation.key, operation.value), this.indexes);
   }
 
   /** The state after an update, or undefined if the value is absent, not an object or not as expected. */
@@ -178,13 +182,13 @@ export class MapState<T extends JsonValue> {
     const merged = applyMapUpdate(current, operation);
     if (merged === undefined) return undefined;
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- An update keeps an object value an object; its payload is checked where it is written.
-    return merged === current ? this : new MapState(this.entriesByKey.set(operation.key, merged as T));
+    return merged === current ? this : new MapState(this.entriesByKey.set(operation.key, merged as T), this.indexes);
   }
 
   /** Deleting an absent key is a legal no-op. */
   delete(operation: MapDeleteOperation): MapState<T> {
     if (!this.has(operation.key)) return this;
-    return new MapState(this.entriesByKey.delete(operation.key));
+    return new MapState(this.entriesByKey.delete(operation.key), this.indexes);
   }
 
   keys(): readonly string[] {
@@ -194,6 +198,10 @@ export class MapState<T extends JsonValue> {
 
   *entries(): IterableIterator<[string, T]> {
     for (const key of this.keys()) yield [key, this.get(key)!];
+  }
+
+  group(index: MapIndex<T>, name: string): readonly string[] {
+    return this.indexes.group(this.entriesByKey, index, name);
   }
 
   visibleEquals(other: MapState<T>): boolean {
@@ -459,6 +467,12 @@ export class RuntimeMap<T extends JsonValue> implements MapCollection<T> {
 
   entries(): IterableIterator<[string, T]> {
     return this.current.entries();
+  }
+
+  group(index: MapIndex<T>, name: string): readonly string[] {
+    if (!(index instanceof MapIndex)) throw new TypeError("group() needs an index from defineIndex()");
+    if (typeof name !== "string") throw new TypeError(`Group names must be strings: ${String(name)}`);
+    return this.current.group(index, name);
   }
 
   toObject(): Record<string, T> {

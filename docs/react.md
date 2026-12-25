@@ -78,6 +78,15 @@ function Remaining() {
 
 Results are compared shallowly by default: arrays and plain objects whose entries are the same are equal, and the component keeps the earlier one. Pass your own comparison as the third argument. The selector can be an inline function.
 
+To render one column of a board, select its [group](collections.md#group-and-order-the-keys). A change in another column then does not re-render it. `byColumn` is defined outside the component:
+
+```tsx
+function Column({ name }: { name: string }) {
+  const ids = useDocument(sync.doc, (state) => state.cards.group(byColumn, name));
+  return <ul>{ids.map((id) => <CardItem key={id} id={id} />)}</ul>;
+}
+```
+
 `useDocument` runs on every change to the document, so prefer `useCollection` when you need a whole collection.
 
 ## Read formatted text

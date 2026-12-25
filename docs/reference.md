@@ -48,6 +48,7 @@ Import from `"@articollab/core"`; internal modules and example helpers are not p
 | `formatBlocks(index, count, key, value)`, `blockAt(index)`, `blocks(index?, count?)` on Text | Set or remove a paragraph attribute on the paragraphs a range touches; read one paragraph's attributes; list every paragraph, or those a range touches. |
 | `moveBlocks(index, count, to)` on Text | Move paragraphs, with their marks, embeds and attributes, to right before another paragraph or to the end. |
 | `doc.state.items.observe(listener)` | Opt-in visible List moves, splices and in-place sets; returns an unsubscribe function. |
+| `defineIndex({ by, order? })`, `defineIndex({ by, compare })` | Describes how to group and order a Map's keys for its `group()`; see [Map](#map). |
 | `doc.state.settings.observe(listener)` | Opt-in visible Map sets and deletes, with previous values; returns an unsubscribe function. |
 | `doc.state.votes.observe(listener)` | Opt-in visible `counterMap()` changes, each key's new and previous count; returns an unsubscribe function. |
 | `cursorAt(index, bind?)`, `cursorIndex(cursor)` on Text and List | Stable gap positions: create a frozen cursor, then resolve its current index or `undefined`. |
@@ -94,6 +95,7 @@ The entrypoint also exports these types, grouped by role rather than implementat
 | `TextChange`, `TextChangeEvent`, `TextFormatChange`, `TextBlockChange`, `TextEmbedChange` | Visible Text element edits, format changes, paragraph changes and new or changed embeds from an opt-in subscription. |
 | `TextMark`, `TextAttributes`, `TextAttributesOf`, `TextDeltaOp`, `TextEmbed`, `TextBlock`, `TextBlockEntry`, `TextEmbedEntry` | Saved marks, an element's marks, `toDelta()` runs, an embed's object, `blocks()` entries, saved paragraph attributes and saved embeds. |
 | `ListChange`, `ListChangeEvent` | Visible List moves, splices and in-place sets from an opt-in subscription. |
+| `MapIndex`, `MapIndexDefinition` | An index for a Map's `group()`, and what `defineIndex()` takes for one. |
 | `MapChange`, `MapChangeEvent` | Visible Map sets and deletes, with previous values, from an opt-in subscription. |
 | `CounterMapChange`, `CounterMapChangeEvent` | Visible `counterMap()` changes, with 0 for an absent key, from an opt-in subscription. |
 | `Cursor` | A stable Text or List gap position: `{ anchor, bind }`. |
@@ -109,7 +111,7 @@ The entrypoint also exports these types, grouped by role rather than implementat
 | `Value<T>` | `.value` | `.value = next` or `.set(next)`; replace the whole JSON value. |
 | `List<T>` | `.length`, `.get(index)`, `.values()`, `.toArray()`, iteration | `.insert(index, value)`, `.push(value)`, `.delete(index)`; `.set(index, value)` updates one element and `.move(from, to)` repositions it, both without changing its ID. |
 | `Text` | `.length`, `.values()`, `.toString()`, iteration, `.attributesAt(index)`, `.toDelta(index?, count?)`, `.blockAt(index)`, `.blocks(index?, count?)` | `.insert(index, string)`, `.delete(index, count = 1)`, `.format(index, count, key, value)`, `.formatBlocks(index, count, key, value)`, `.moveBlocks(index, count, to)`; Unicode code points. |
-| `MapCollection<T>` | `.size`, `.get(key)`, `.has(key)`, `.keys()`, `.values()`, `.entries()`, `.toObject()`, iteration of `[key, value]` | `.set(key, value)`, `.update(key, fields, { expect })`, `.delete(key)`, `.clear()`; each key holds one JSON value, and `update` changes some top-level fields of an object value. |
+| `MapCollection<T>` | `.size`, `.get(key)`, `.has(key)`, `.keys()`, `.values()`, `.entries()`, `.group(index, name)`, `.toObject()`, iteration of `[key, value]` | `.set(key, value)`, `.update(key, fields, { expect })`, `.delete(key)`, `.clear()`; each key holds one JSON value, and `update` changes some top-level fields of an object value. |
 | `Counter` | `.value` | `.add(delta)`; a safe integer. |
 | `CounterMap` | `.size`, `.get(key)`, `.has(key)`, `.keys()`, `.values()`, `.entries()`, `.toObject()`, iteration of `[key, count]` | `.add(key, delta)`, `.delete(key)`, `.clear()`; one safe integer per key, 0 when absent. |
 
@@ -252,6 +254,9 @@ The entrypoint also exports these types, grouped by role rather than implementat
 - Undoing an update reverts the fields it changed that nobody has changed since, and skips a revert the payload schema would refuse.
 - Map operations have no IDs, tombstones, namespace checks or bunch allocation. They never cause replay conflicts, and `lastBunchSeqs` has no entry for Map paths.
 - Iteration (`keys()`, `values()`, `entries()`, `for...of`) is sorted by UTF-16 code unit.
+- `group(index, name)` returns the frozen array of keys whose values `index.by` puts in the group `name`, empty if there are none. `order` sorts numbers ascending before strings by UTF-16 code unit, `compare` like `Array.prototype.sort()`; equal values, or an index with neither, sort by key. The array keeps its identity from one read to the next while the group stays the same.
+- An index is built on its first read. A later read, on any version of the same document, calls `by` and `order` or `compare` only for values that changed since the last read, and for the ones they are compared with. After many changes at once it is built again.
+- `group()` throws `TypeError` for an index that `defineIndex()` did not make, a name that is not a string, and a wrong result of `by` or `order`. An error thrown by the index's own functions reaches the caller of `group()` and never affects an edit or a commit.
 - A Map snapshot is a frozen own-property object from key to value.
 
 #### Counter and `counterMap()`
