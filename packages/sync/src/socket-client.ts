@@ -2,7 +2,7 @@ import type { ClientBatch, JsonValue } from "@articollab/core";
 import type { SyncSubscription, SyncTransport } from "./client.ts";
 import { PROTOCOL_VERSION, syncRequestError, SyncRequestError, SyncResponseError } from "./errors.ts";
 import { readRegistration, readResume } from "./http-client.ts";
-import { BASE_PROTOCOL, PROTOCOL_PARAMETER } from "./protocol.ts";
+import { ACCESS_PARAMETER, BASE_PROTOCOL, PROTOCOL_PARAMETER } from "./protocol.ts";
 import { isJsonObject } from "@articollab/core/adapter";
 
 /** The part of the standard `WebSocket` the transport uses. */
@@ -24,14 +24,14 @@ export interface WebSocketTransportOptions {
 }
 
 /**
- * `address` naming the sync protocol the socket speaks, as a WebSocket cannot carry a header for it. The
- * rest is kept as written: re-encoding the query could change a signed token in it.
+ * `address` naming the sync protocol the socket speaks, as a WebSocket cannot carry a header for it, and
+ * asking to hear the writer's access. The rest is kept as written: re-encoding the query could change a signed token in it.
  */
 function withProtocol(address: string): string {
   const hash = address.indexOf("#");
   const path = hash === -1 ? address : address.slice(0, hash);
   const separator = !path.includes("?") ? "?" : path.endsWith("?") || path.endsWith("&") ? "" : "&";
-  return `${path}${separator}${PROTOCOL_PARAMETER}=${BASE_PROTOCOL}${hash === -1 ? "" : address.slice(hash)}`;
+  return `${path}${separator}${ACCESS_PARAMETER}=1&${PROTOCOL_PARAMETER}=${BASE_PROTOCOL}${hash === -1 ? "" : address.slice(hash)}`;
 }
 
 /** The socket closed before a request was answered: the outcome is unknown, so the client retries. */
@@ -96,6 +96,7 @@ export function createWebSocketTransport(options: WebSocketTransportOptions): Sy
     switch (message.type) {
       case "commits": handlers?.onCommits(message.commits); break;
       case "presence": handlers?.onPresence?.({ clientId: message.clientId, state: message.state }); break;
+      case "access": handlers?.onAccess?.({ readOnly: message.readOnly }); break;
       case "gap":
         if (handlers === undefined || subscription === undefined) break;
         subscription.active = false;

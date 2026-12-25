@@ -127,7 +127,7 @@ sync.presence.on("change", () => {
 
 ## When the writer cannot edit
 
-- `canEdit()` is checked before each local change. While it returns `false`, the change is refused and the editor stays as it was. Changes are also refused while the document has a [blocked replay](recovery.md#blocked-pending).
+- `canEdit()` is checked before each local change. While it returns `false`, the change is refused and the editor stays as it was. Changes are also refused while the document has a [blocked replay](recovery.md#blocked-pending), and while the server lets this writer [only read](sync.md#let-some-people-only-read) (`doc.readOnly`).
 - To show this, make the editor read-only with ProseMirror's `editable` prop as well.
 - An error while writing or showing a change, such as a value a payload schema refuses, stops the plugin. It calls `onError(error)` and refuses local changes from then on. Changes it already wrote stay. Show the error and offer to reload.
 

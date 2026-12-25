@@ -11,6 +11,32 @@ New operation types are different: a runtime that does not know an operation rej
 
 Keep the original checkpoints until you no longer need to roll back. Once saved data contains a new operation, rolling back means restoring those backups, not just installing the old package.
 
+## Upgrading from 0.23 to 0.24
+
+The protocol, commits and saved data are unchanged. Upgrade clients and servers in either order, and roll back without a backup.
+
+**Open connections are asked about again.** A handler with `authorize`, or a host with `authorizeDocument`, now asks it every 5 minutes about each open event stream and socket, with the request that opened it, and closes those it refuses. Before, someone whose access you removed kept receiving changes until the connection ended. Two things to check:
+
+- A token in that request can have expired by then. The client reconnects by itself, so give it a fresh one: `headers` and the WebSocket `url` can be functions.
+- `authorize` is called more often. `reauthorizeInterval` changes the time, and `0` turns it off.
+
+If you refuse the edits of people who may only read, return [`readOnly: true`](sync.md#let-some-people-only-read) instead of `false`. The page then knows it, and unsent edits are kept when a role changes:
+
+```ts
+// Before: an edit of a viewer stops the client in "failed".
+return action === "catchUp" || action === "register" || user.canEdit;
+// After
+return { readOnly: !user.canEdit };
+```
+
+A page that still runs 0.23 stops in `failed` after a viewer's edit, as before.
+
+Some changes only affect code that lists every value or builds these objects by hand, most often in tests:
+
+- `SyncStatus` has a new value, `"read-only"`: there are unsent edits, and the writer may only read. A `switch` over every status needs it.
+- An object of type `SyncClient` that you write yourself needs `readOnly`; a `SyncHandler` or `SyncHost` needs `reauthorize()`.
+- Catch-up, event stream and socket URLs have a new parameter, `articollab-access=1`. A proxy or a test that matches whole URLs needs it.
+
 ## Upgrading from 0.22 to 0.23
 
 The protocol, commits and saved data are unchanged. Upgrade clients and servers in either order, and roll back without a backup. Existing code needs no change.

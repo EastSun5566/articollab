@@ -268,21 +268,25 @@ export interface SyncState {
   readonly push: SyncPushState;
   /** Why the client failed, while `status` is "failed". */
   readonly error: unknown;
+  /** Whether this writer may only read: editing the document throws, so turn the editing controls off. */
+  readonly readOnly: boolean;
 }
 
-/** The sync client's status, push channel and failure, re-rendering when any of them changes. */
+/** The sync client's status, push channel, failure and access, re-rendering when any of them changes. */
 export function useSyncStatus<S extends SchemaShape>(sync: SyncClient<S>): SyncState {
   const source = shared(sync, "status", (): Source<SyncState> => {
     let current: SyncState | undefined;
     return {
       subscribe(listener) {
-        const stopStatus = sync.on("status", () => { listener(); }), stopPush = sync.on("push", () => { listener(); });
-        return () => { stopStatus(); stopPush(); };
+        const stops = [
+          sync.on("status", () => { listener(); }), sync.on("push", () => { listener(); }), sync.on("readOnly", () => { listener(); }),
+        ];
+        return () => { for (const stop of stops) stop(); };
       },
       getSnapshot() {
-        const { status, push, error } = sync;
-        if (current?.status !== status || current.push !== push || !Object.is(current.error, error)) {
-          current = Object.freeze({ status, push, error });
+        const { status, push, error, readOnly } = sync;
+        if (current?.status !== status || current.push !== push || current.readOnly !== readOnly || !Object.is(current.error, error)) {
+          current = Object.freeze({ status, push, error, readOnly });
         }
         return current;
       },

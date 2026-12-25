@@ -164,7 +164,7 @@ describe("createSyncHandler", () => {
     assert.equal(sync.status, "failed");
     await assert.rejects(sync.rejectPending(), (error) => error === sync.error);
     await assert.rejects(sync.restartFromSnapshot(), /requires a history gap/);
-    assert.deepEqual(requests, ["GET /api/commits?since=1&articollab-protocol=2"]);
+    assert.deepEqual(requests, ["GET /api/commits?since=1&articollab-access=1&articollab-protocol=2"]);
     assert.deepEqual(saves, [checkpoint]);
     assert.deepEqual(sync.doc.checkpoint(), checkpoint);
     assert.deepEqual(sync.doc.state.items.toArray(), ["unsent"]);
@@ -412,7 +412,7 @@ describe("createSyncHandler event streams", () => {
     const entered = Promise.withResolvers<void>(), gate = Promise.withResolvers<void>();
     const abort = new AbortController();
     let authorizeFirst = true;
-    const h = setup({ maxEventStreams: 1, heartbeatInterval: 1000,
+    const h = setup({ maxEventStreams: 1, heartbeatInterval: 1000, reauthorizeInterval: 0,
       async authorize(_request, context) {
         if (stage === "authorization" && context.action === "catchUp" && authorizeFirst) {
           authorizeFirst = false; entered.resolve(); await gate.promise;
@@ -702,7 +702,7 @@ describe("createSyncHandler close() and activity", () => {
     assert.equal(failures, 1);
     await assert.rejects(internals.apply(() => 7), /Checkpoint storage failed/, "a failed handler takes no more changes");
     const imitation = Object.assign(async () => new Response(), {
-      accept: () => ({ message() {}, close() {} }), notify: async () => {}, restore: async () => undefined, close: async () => {},
+      accept: () => ({ message() {}, close() {} }), notify: async () => {}, reauthorize: async () => {}, restore: async () => undefined, close: async () => {},
     });
     assert.throws(() => handlerInternals(imitation), /Not a sync handler/);
   });

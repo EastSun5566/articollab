@@ -87,6 +87,7 @@ interface SyncedDocument {
   readonly state: Readonly<Record<string, unknown>>;
   transact(callback: () => void): void;
   readonly replayConflict: unknown;
+  readonly readOnly?: boolean;
 }
 
 /** A change the editor shows because the Text changed: already in the Text, so never written back. */
@@ -392,8 +393,12 @@ export class TextBinding {
 
   /** Whether a local edit may be written now. */
   canWrite(): boolean {
-    return this.view !== undefined && this.failure === undefined && !this.resetting && this.doc.replayConflict === null &&
-      (this.options.canEdit?.() ?? true);
+    return this.view !== undefined && this.failure === undefined && !this.resetting && this.takesEdits();
+  }
+
+  /** Whether the document takes this writer's edits now, and the app lets them through. */
+  private takesEdits(): boolean {
+    return this.doc.replayConflict === null && this.doc.readOnly !== true && (this.options.canEdit?.() ?? true);
   }
 
   /** The Text's formatting in UTF-16 offsets, for a new editor state. */
@@ -844,7 +849,7 @@ export class TextBinding {
         if (!base.doc.slice(from, to).eq(insert)) changed.push({ from, to, insert });
       });
       const net = base.changes(changed);
-      const allowed = this.doc.replayConflict === null && (this.options.canEdit?.() ?? true);
+      const allowed = this.takesEdits();
       const discard = cancelled || !allowed;
       const translated = discard ? undefined : shared.update({ changes: net.map(incoming), annotations: internal.of(true) });
       const edits = translated === undefined ? [] : editorEdits(this.mirror, translated);

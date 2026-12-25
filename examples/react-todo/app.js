@@ -10,8 +10,8 @@ import { describeSync } from "../shared/sync-ui.js";
 
 /**
  * One writer: a sync client with presence, its undo manager, and a network switch to go offline.
- * `name` is the signed-in user; without `canEdit` the server refuses this writer's changes.
- * @typedef {{ readonly label: string, readonly name: string, readonly canEdit: boolean, readonly sync: Sync,
+ * `name` is the signed-in user.
+ * @typedef {{ readonly label: string, readonly name: string, readonly sync: Sync,
  *   readonly history: import("@articollab/core").UndoManager,
  *   readonly network: { readonly offline: boolean, set(offline: boolean): void } }} Writer
  */
@@ -62,14 +62,13 @@ function Item({ sync, history, item, editors, readOnly, report }) {
 
 /** A writer's view of the shared list. @param {{ writer: Writer, names: ReadonlyMap<string, string>, list: string }} props */
 function WriterPane({ writer, names, list }) {
-  const { label, name, canEdit, sync, history, network } = writer;
-  const readOnly = !canEdit;
+  const { label, name, sync, history, network } = writer;
   const doc = sync.doc;
   const title = useCollection(doc, "title");
   const items = useCollection(doc, "items");
   const likes = useCollection(doc, "likes");
   const left = useDocument(doc, (state) => state.items.toArray().filter((item) => !item.done).length);
-  const { status, push } = useSyncStatus(sync);
+  const { status, push, readOnly } = useSyncStatus(sync);
   const { canUndo, canRedo } = useUndoState(history);
   const peers = usePeers(sync);
   const [offline, setOffline] = useState(network.offline);

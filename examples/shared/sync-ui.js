@@ -11,6 +11,7 @@ export function describeSync(status, push, offline) {
   if (status === "closed") return { state: "closed", text: "Closed" };
   if (status === "gap") return { state: "failed", text: "History gap: preserve the checkpoint" };
   if (status === "blocked") return { state: "blocked", text: "Blocked by a rejected edit" };
+  if (status === "read-only") return { state: "blocked", text: "Read only: your unsent edits are kept" };
   if (offline || status === "retrying") return { state: "offline", text: offline ? "Offline" : "Reconnecting" };
   if (status === "syncing") return { state: "syncing", text: "Syncing" };
   return push === "open" ? { state: "live", text: "Live" } : { state: "polling", text: "Polling" };

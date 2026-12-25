@@ -5,6 +5,7 @@ import { Window } from "happy-dom";
 import {
   createClient, createServer, createUndoManager, type ClientBatch, type ClientDocument, type DocumentOperation, type UndoManager,
 } from "@articollab/core";
+import { setReadOnly } from "@articollab/core/adapter";
 
 // A DOM for Tiptap's editor view, which reads it when it is first imported.
 const window = new Window();
@@ -142,6 +143,20 @@ describe("Tiptap", () => {
     assert.equal(a.editor.state.doc.textContent, "hello big world!");
     a.history.clear();
     assert.equal(a.editor.commands.undo(), false, "nothing to undo");
+  });
+
+  it("refuses typing and undo while the writer may only read", () => {
+    const { writer } = network();
+    const a = writer();
+    a.editor.commands.insertContent("x");
+    a.outbox.length = 0;
+    setReadOnly(a.doc, true);
+    a.editor.commands.insertContent("y");
+    assert.equal(a.editor.commands.undo(), false);
+    assert.deepEqual([a.doc.state.body.toString(), a.editor.getText(), a.outbox], ["x", "x", []]);
+    setReadOnly(a.doc, false);
+    assert.equal(a.editor.commands.undo(), true);
+    assert.equal(a.doc.state.body.toString(), "");
   });
 
   it("shares selections and draws other writers' carets", () => {

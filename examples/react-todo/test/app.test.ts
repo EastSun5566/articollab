@@ -192,7 +192,9 @@ describe("React todo example", { timeout: 30_000 }, () => {
 
     // Cy can follow the list but not change it.
     const cyWriter = await register("groceries", cy);
-    assert.equal((await post("groceries", "batches", rename(cyWriter), cy)).status, 403);
+    const refused = await post("groceries", "batches", rename(cyWriter), cy);
+    assert.equal(refused.status, 403);
+    assert.equal((await refused.json() as { code: string }).code, "read_only"); // oxlint-disable-line typescript/no-unsafe-type-assertion -- The handler's refusal.
     assert.equal((await fetch(`${host.url}/sync/groceries/commits?since=0`, { headers: { Authorization: `Bearer ${cy}` } })).status, 200);
     assert.equal((await post("groceries", "resume", { clientId: cyWriter }, cy)).status, 200, "a reader resumes its own writer");
 
@@ -248,6 +250,8 @@ describe("React todo example", { timeout: 30_000 }, () => {
     type(a.querySelector(".add input"), "Milk");
     act(() => { a.querySelector(".add")?.dispatchEvent(new dom.Event("submit", { bubbles: true, cancelable: true })); });
     await until(() => [...b.querySelectorAll<HTMLInputElement>(".item .title")].map((input) => input.value).join() === "Milk", "Cy to see Milk");
+    // The controls are off, and the document refuses the edit too.
+    assert.throws(() => { mounted.writers[1]?.sync.doc.state.likes.add(1); }, /may only read/);
   });
 
   it("imports without DOM, fetch or listening side effects", async () => {

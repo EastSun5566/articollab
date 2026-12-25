@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { createSyncHost, openServer } from "@articollab/sync";
 import { openFileServerStore, toNodeListener } from "@articollab/sync/node";
 import { createBrowserAssetHandler } from "../shared/assets.ts";
-import { canDo, canOpen, createSessions, isUser, openWriters, USERS, type Sessions } from "./auth.ts";
+import { access, canOpen, createSessions, isUser, openWriters, USERS, type Sessions } from "./auth.ts";
 import { editingSchema, Todos } from "./schema.js";
 
 /** The request body as JSON, or `undefined` when it is not JSON or larger than 1 KiB. */
@@ -52,7 +52,7 @@ export async function startTodoServer(options: { directory?: string; idleTimeout
       await writers.record(document, clientId, user);
     },
     authorize: (request, { document, action, clientId }) =>
-      canDo(sessions.userOf(request), action, clientId === undefined ? undefined : writers.ownerOf(document, clientId), clientId),
+      access(sessions.userOf(request), action, clientId === undefined ? undefined : writers.ownerOf(document, clientId)),
     idleTimeout: options.idleTimeout ?? 10_000,
     onError: (error, list) => { console.error(`List ${list}:`, error); },
   });

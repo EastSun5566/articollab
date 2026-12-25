@@ -102,21 +102,22 @@ For a Text with [marks or paragraph attributes](collections.md#format-text):
 import { usePeers, useSyncStatus, useUndoState } from "@articollab/react";
 
 function Toolbar() {
-  const { status, push } = useSyncStatus(sync);
+  const { status, push, readOnly } = useSyncStatus(sync);
   const peers = usePeers(sync);
   const { canUndo, canRedo } = useUndoState(history);
   return (
     <div>
       <span>{status === "idle" && push === "open" ? "Live" : status}</span>
       <span>{peers.size} others here</span>
-      <button disabled={!canUndo} onClick={() => history.undo()}>Undo</button>
-      <button disabled={!canRedo} onClick={() => history.redo()}>Redo</button>
+      {readOnly && <span>Read only</span>}
+      <button disabled={readOnly || !canUndo} onClick={() => history.undo()}>Undo</button>
+      <button disabled={readOnly || !canRedo} onClick={() => history.redo()}>Redo</button>
     </div>
   );
 }
 ```
 
-- `useSyncStatus(sync)` returns `{ status, push, error }`.
+- `useSyncStatus(sync)` returns `{ status, push, error, readOnly }`. Turn editing controls off while `readOnly` is `true`: editing the document throws then. See [Let some people only read](sync.md#let-some-people-only-read).
 - `usePeers(sync)` returns the other writers' [presence](sync.md#share-presence) by client ID. Set your own with `sync.presence.set()`.
 - `useUndoState(history)` returns `{ canUndo, canRedo }`.
 

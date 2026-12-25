@@ -91,6 +91,13 @@ export interface SyncHost<S extends SchemaShape> {
    */
   restore(id: string, snapshot: unknown, options?: { readonly user?: unknown }): Promise<{ readonly commit: ServerCommit<DocumentOperation<S>> } | undefined>;
   /**
+   * Asks `authorizeDocument` and `authorize` again about every open event stream and socket
+   * subscription of a document, or of all documents without `id`, as the handler's `reauthorize()`
+   * does: call it after permissions changed. Nothing is opened for it, and with several hosts each
+   * asks only about its own connections.
+   */
+  reauthorize(id?: string): Promise<void>;
+  /**
    * Where the document a request names is served: `undefined` when it is served here, or for an
    * unknown or refused document, which `accept` then refuses; otherwise the address of the host that
    * holds it, to forward a WebSocket upgrade to, as `forwardUpgrade` does. It opens the document
@@ -258,6 +265,7 @@ export function createSyncHost<S extends SchemaShape, U = unknown>(schema: Docum
         // Its handler now refuses everything; the next request opens the document again from its store.
         failure: (cause) => { report(new Error(`Checkpoint storage failed: ${id}`, { cause }), id); void unload(entry); },
         error: (cause) => { report(cause, id); },
+        ...(authorizeDocument === undefined ? {} : { admits: (request: Request) => authorizeDocument(request, id) }),
       });
       if (entry.state === "opening") entry.state = "open";
       if (closing !== undefined) void unload(entry);
@@ -437,6 +445,16 @@ export function createSyncHost<S extends SchemaShape, U = unknown>(schema: Docum
         // The change and its save share one turn of the queue, so an unload waits for both.
         return await handlerInternals(handler).apply(() => work(document.server));
       } finally { held.release(); }
+    },
+    async reauthorize(id?: string): Promise<void> {
+      const chosen = id === undefined ? [...entries.values()] : [entries.get(id)].filter((entry) => entry !== undefined);
+      const answers = await Promise.allSettled(chosen.map(async (entry) => {
+        // One that is opening may already have let a request in; one that cannot open has none.
+        const loaded = await entry.ready.catch(() => undefined);
+        await loaded?.handler.reauthorize();
+      }));
+      const failure = answers.find((answer) => answer.status === "rejected");
+      if (failure !== undefined) throw failure.reason;
     },
     async holderOf(request: Request): Promise<string | undefined> {
       if (closing !== undefined || request.headers.has(FORWARDED_HEADER)) return undefined;

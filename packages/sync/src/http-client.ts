@@ -2,7 +2,7 @@ import type { ClientBatch, JsonValue } from "@articollab/core";
 import { isJsonObject } from "@articollab/core/adapter";
 import type { SyncSubscription, SyncTransport } from "./client.ts";
 import { syncRequestError, SyncResponseError } from "./errors.ts";
-import { BASE_PROTOCOL, PROTOCOL_PARAMETER, SYNC_PROTOCOL } from "./protocol.ts";
+import { ACCESS_PARAMETER, BASE_PROTOCOL, PROTOCOL_PARAMETER, SYNC_PROTOCOL } from "./protocol.ts";
 import { readServerSentEvents } from "./sse.ts";
 
 export interface HttpTransportOptions {
@@ -23,11 +23,11 @@ export function readResume(input: unknown): { readonly snapshot: unknown; readon
 }
 
 /** Checks a registration answer, from either transport. */
-export function readRegistration(input: unknown): { readonly clientId: string; readonly snapshot: unknown } {
+export function readRegistration(input: unknown): { readonly clientId: string; readonly snapshot: unknown; readonly readOnly: boolean } {
   if (!isJsonObject(input) || typeof input.clientId !== "string" || !("snapshot" in input)) {
     throw new SyncResponseError("Invalid registration response");
   }
-  return { clientId: input.clientId, snapshot: input.snapshot };
+  return { clientId: input.clientId, snapshot: input.snapshot, readOnly: input.readOnly === true };
 }
 
 function parse(message: string, what: string): unknown {
@@ -38,7 +38,7 @@ function parse(message: string, what: string): unknown {
 /** A proxy can return an empty or non-JSON error body. Keep its status in either case. */
 function readRequestError(status: number, message: string) {
   let body: unknown;
-  if (status === 409) {
+  if (status === 409 || status === 403) {
     try { body = JSON.parse(message); } catch { /* No structured diagnostic. */ }
   }
   return syncRequestError(status, body);
@@ -77,7 +77,7 @@ export function createHttpTransport(options: HttpTransportOptions): SyncTranspor
     async reject(batch: ClientBatch) { await post("rejections", 204, batch); },
     async publishPresence(clientId: string, state: JsonValue | null) { await post("presence", 204, { clientId, state }); },
     async commitsSince(watermark: number) {
-      return parse(await request(`commits?since=${watermark}`, 200), "catch-up");
+      return parse(await request(`commits?since=${watermark}&${ACCESS_PARAMETER}=1`, 200), "catch-up");
     },
     async resume(clientId: string) { return readResume(parse(await post("resume", 200, { clientId }), "resume")); },
     subscribe(watermark: number, handlers: SyncSubscription) {
@@ -85,7 +85,7 @@ export function createHttpTransport(options: HttpTransportOptions): SyncTranspor
       void (async () => {
         const headers = new Headers(await options.headers?.());
         headers.set("Accept", "text/event-stream");
-        const response = await fetch(address(`events?since=${watermark}`), { headers, signal: abort.signal });
+        const response = await fetch(address(`events?since=${watermark}&${ACCESS_PARAMETER}=1`), { headers, signal: abort.signal });
         if (response.status !== 200 || response.body === null) {
           throw readRequestError(response.status, await response.text());
         }
@@ -93,6 +93,7 @@ export function createHttpTransport(options: HttpTransportOptions): SyncTranspor
         await readServerSentEvents(response.body, (event) => {
           if (event.type === "commits") handlers.onCommits(parse(event.data, "pushed commit"));
           else if (event.type === "presence") handlers.onPresence?.(parse(event.data, "presence"));
+          else if (event.type === "access") handlers.onAccess?.(parse(event.data, "access"));
           else if (event.type === "gap") handlers.onGap();
         }, () => { if (!abort.signal.aborted) handlers.onActivity(); });
         if (!abort.signal.aborted) handlers.onEnd();

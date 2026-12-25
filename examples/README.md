@@ -50,7 +50,7 @@ Two writers share a todo list, each a React tree over its own sync client. Every
 - Turn one writer **Offline**, press 👍 in both and rename an item there, then go back online. Every like counts.
 - Press **Undo**: each button press is its own step, and only your own edits come back.
 - Switch to **work** or open a new list: each is a separate document. Ten seconds after the last writer leaves a list, the server unloads it, and the page shows which lists are loaded. Come back and it opens again from its directory.
-- Add `?b=cy` to the address: Writer B signs in as Cy, who can only read. Cy follows every edit, but the server refuses Cy's changes. A list named `private-ana-…` opens only for Ana.
+- Add `?b=cy` to the address: Writer B signs in as Cy, who can only read. Cy follows every edit, but the server refuses Cy's changes, and tells the page so that it turns the controls off. A list named `private-ana-…` opens only for Ana.
 
 Each writer signs in as one of the example's users, Ana and Ben by default, with no password. The server signs a session token and checks it on every sync request. It [records who opened each writer session](../docs/sync.md#authenticate-writers) and refuses a request that names another user's session. The two writers share one page, so they send their tokens as headers rather than relying on its cookie.
 
