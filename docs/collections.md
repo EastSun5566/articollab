@@ -84,7 +84,7 @@ The element keeps its identity:
 - Moving an element that a peer already deleted changes nothing, and is reported through `discard` like a lost `set()`.
 - A cursor bound to a moved element stays at the element's old gap, as it would after a deletion.
 
-Moves stay within one List. To move an item between Lists, delete and insert it, or keep one List and record each item's group in a [Map](#map-keyed-values), as the [Kanban board example](https://github.com/EastSun5566/articollab/blob/main/examples/README.md#kanban-board) does.
+Moves stay within one List. To move an item between Lists, delete and insert it, or keep the items in one Map and [give each a rank](#let-people-order-a-group), as the [Kanban board example](https://github.com/EastSun5566/articollab/blob/main/examples/README.md#kanban-board) does.
 
 Delete + insert inside a transaction still creates a new element identity. If two writers concurrently do this for the same old element, both new insertions can remain: the second deletion targets an already-deleted ID. For trees and other moves, see [Concurrent edits](concurrency.md#what-happens).
 

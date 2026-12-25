@@ -1,344 +1,231 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { counterMap, createClient, createUndoManager, decodeClientBatch, decodeClientCheckpoint, defineDocument, list, map, PayloadValidationError, type DocumentOperation, type ServerCommit, type ServerDocument } from "@articollab/core";
 import {
-  addCard, Board, cardsIn, COLUMNS, deleteCard, describeDropped, findCard, moveCard, onDroppedEdits, renameCard, voteCard, type Shape,
-} from "../board.js";
-import { resolveBoard } from "../policy.ts";
+  counterMap, createClient, createUndoManager, decodeClientBatch, decodeClientCheckpoint, defineDocument, map, PayloadValidationError,
+  type ServerDocument,
+} from "@articollab/core";
+import { actions, Board, cardsIn, COLUMNS, describeRefusal, type Column, type Shape } from "../board.js";
 import { createBoardServer } from "../server.ts";
 
 /** Explicit, ordered delivery: tests decide when each writer sends and receives. */
 function network(server: ServerDocument<Shape> = createBoardServer()) {
-  const log: ServerCommit<DocumentOperation<Shape>>[] = [];
   function writer() {
-    let sent = 0, received = server.snapshot().serverSeq;
+    let sent = 0;
     const notices: string[] = [];
-    const discarded: string[] = [];
     const doc = createClient(Board, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch() {} });
-    doc.on("discard", ({ operations }) => { for (const { type } of operations) discarded.push(type); });
-    // As the page does: notices from document events, except for edits this writer cancels itself.
-    let cancelling = false;
-    const stop = onDroppedEdits(doc, (message) => { if (!cancelling) notices.push(message); });
+    // As the page does.
+    doc.on("transform", (event) => { const notice = describeRefusal(event); if (notice !== undefined) notices.push(notice); });
     return {
-      doc, notices, discarded, stop,
-      /** Renames, tracked so a test can also check the outcome. */
-      rename: (cardId: string, title: string) => doc.track(() => renameCard(doc, cardId, title)),
-      /** Votes, tracked so a test can also check the outcome. */
-      vote: (cardId: string, delta: 1 | -1 = 1) => doc.track(() => voteCard(doc, cardId, delta)),
-      /** Runs this writer's own cancellation, as the page's Discard button does. */
-      async cancel(work: () => Promise<void>) {
-        cancelling = true;
-        try { await work(); } finally { cancelling = false; }
-      },
-      /** Sends the next unsent pending batch, as the sync engine does: never past a replay conflict. */
+      doc, notices,
+      add: (id: string, column: Column, title = id) => doc.act(actions.addCard, { id, title, column }),
+      move: (id: string, column: Column, before: string | null = null) => doc.act(actions.moveCard, { id, column, before }),
+      rename: (id: string, title: string) => doc.act(actions.renameCard, { id, title }),
+      vote: (id: string) => doc.act(actions.voteCard, { id }),
+      remove: (id: string) => doc.act(actions.deleteCard, { id }),
+      title: (id: string) => doc.state.cards.get(id)?.title,
+      /** Sends every unsent batch. */
       send() {
-        const batch = doc.checkpoint().pendingBatches.find(({ seq }) => seq > sent);
-        assert.ok(batch !== undefined, "a batch to send");
-        assert.equal(doc.replayConflict, null);
-        sent = batch.seq;
-        const { commit } = server.receive(batch);
-        log.push(commit);
-        return commit;
+        for (const batch of doc.checkpoint().pendingBatches) if (batch.seq > sent) { sent = batch.seq; server.receive(batch); }
       },
-      /** Sends every unsent pending batch. */
-      sendAll() {
-        while (doc.checkpoint().pendingBatches.some(({ seq }) => seq > sent)) this.send();
-      },
-      /** Receives every commit it has not seen yet, in order. */
+      /** Receives every commit it has not seen yet. */
       receive() {
-        for (const commit of log) {
-          if (commit.serverSeq <= received) continue;
-          doc.receive(commit);
-          received = commit.serverSeq;
-        }
+        for (const commit of server.commitsSince(doc.checkpoint().snapshot.serverSeq)!) doc.receive(commit);
       },
-      board: () => [doc.state.order.toArray(), doc.state.columns.toObject(), doc.state.titles.toObject()],
-      columns: () => COLUMNS.map((column) => cardsIn(doc, column)),
+      columns: () => COLUMNS.map((column) => [...cardsIn(doc.state, column)]),
     };
   }
-  return { server, writer };
-}
-
-function serverBoard(server: ServerDocument<Shape>) {
-  const { data } = server.snapshot();
-  return [data.order.values, data.columns, data.titles];
+  /** Sends the writers' edits in this order, until none has more to send, and checks that all see the same. */
+  function sync(...writers: ReturnType<typeof writer>[]) {
+    do {
+      for (const each of writers) each.send();
+      for (const each of writers) each.receive();
+    } while (writers.some(({ doc }) => doc.checkpoint().pendingBatches.length > 0));
+    const { data } = server.snapshot();
+    for (const { doc } of writers) assert.deepEqual([doc.state.cards.toObject(), doc.state.votes.toObject()], [data.cards, data.votes]);
+  }
+  return { server, writer, sync };
 }
 
 describe("Kanban board under concurrent edits", () => {
-  it("keeps one copy of a card two writers move at once, without any policy", () => {
-    const n = network(), first = n.writer(), second = n.writer();
-    assert.ok(moveCard(first.doc, "seed-drag", "done", 0));
-    assert.ok(moveCard(second.doc, "seed-drag", "todo", 0));
-    const commits = [first.send(), second.send()];
-    for (const commit of commits) assert.notEqual(commit.operations.length, 0, "nothing was dropped");
-    first.receive(); second.receive();
-    for (const writer of [first, second]) {
-      assert.deepEqual(writer.columns(), [["seed-drag", "seed-sketch", "seed-tests"], [], ["seed-ship"]], "the later move wins");
-      assert.deepEqual(writer.board(), serverBoard(n.server));
-    }
-    assert.equal(n.server.snapshot().data.order.values.filter((id) => id === "seed-drag").length, 1);
-  });
-
-  it("applies a rename and a concurrent move to the same card", () => {
+  it("keeps one copy of a card two writers move at once: the later move wins whole", () => {
     const n = network(), a = n.writer(), b = n.writer();
-    assert.ok(moveCard(a.doc, "seed-tests", "done", 1));
-    assert.ok(renameCard(b.doc, "seed-tests", "Write policy tests"));
-    a.send(); b.send();
-    a.receive(); b.receive();
-    for (const writer of [a, b]) {
-      assert.deepEqual(findCard(writer.doc, "seed-tests")?.card, { id: "seed-tests", title: "Write policy tests" });
-      assert.equal(findCard(writer.doc, "seed-tests")?.column, "done");
-      assert.deepEqual(writer.board(), serverBoard(n.server));
-    }
+    a.move("seed-drag", "done", "seed-ship");
+    b.move("seed-drag", "todo", "seed-tests");
+    n.sync(a, b);
+    assert.deepEqual(a.columns(), [["seed-sketch", "seed-drag", "seed-tests"], [], ["seed-ship"]]);
     assert.deepEqual([a.notices, b.notices], [[], []]);
   });
 
-  it("drops a rename of a card another writer deleted, leaves no orphan data, and reports it on acknowledgement", async () => {
+  it("puts a card before the one its writer chose, wherever that is by then", () => {
     const n = network(), a = n.writer(), b = n.writer();
-    assert.ok(deleteCard(a.doc, "seed-sketch"));
-    const renamed = b.rename("seed-sketch", "Too late");
-    assert.ok(renamed.value);
+    a.move("seed-ship", "todo", "seed-sketch");
+    a.add("new", "todo");
+    b.move("seed-drag", "todo", "seed-tests");
+    n.sync(a, b);
+    assert.deepEqual(b.columns()[0], ["seed-ship", "seed-sketch", "seed-drag", "seed-tests", "new"]);
+    // The chosen card has left the column: last.
+    a.move("seed-tests", "done");
+    b.move("seed-ship", "todo", "seed-tests");
+    n.sync(a, b);
+    assert.deepEqual(b.columns()[0], ["seed-sketch", "seed-drag", "new", "seed-ship"]);
+  });
+
+  it("keeps cards that two writers put in one place apart, so another still fits between them", () => {
+    const n = network(), a = n.writer(), b = n.writer();
+    a.move("seed-drag", "todo", "seed-tests");
+    b.move("seed-ship", "todo", "seed-tests");
+    n.sync(a, b);
+    assert.deepEqual(a.columns()[0], ["seed-sketch", "seed-drag", "seed-ship", "seed-tests"]);
+    a.add("new", "doing");
+    a.move("new", "todo", "seed-ship");
+    n.sync(a, b);
+    assert.deepEqual(b.columns()[0], ["seed-sketch", "seed-drag", "new", "seed-ship", "seed-tests"]);
+  });
+
+  it("applies a rename and a concurrent move to the same card, in either order", () => {
+    for (const first of [0, 1]) {
+      const n = network(), a = n.writer(), b = n.writer();
+      a.move("seed-tests", "done");
+      b.rename("seed-tests", "Write policy tests");
+      n.sync(...(first === 0 ? [a, b] : [b, a]));
+      assert.deepEqual([a.title("seed-tests"), a.columns()[2]], ["Write policy tests", ["seed-ship", "seed-tests"]]);
+      assert.deepEqual([a.notices, b.notices], [[], []]);
+    }
+  });
+
+  it("refuses edits of a card another writer deleted, and tells their writer once the server decides", async () => {
+    const n = network(), a = n.writer(), b = n.writer();
+    a.vote("seed-sketch");
+    n.sync(a, b);
+    a.remove("seed-sketch");
+    const late = [b.rename("seed-sketch", "Too late"), b.move("seed-sketch", "done"), b.vote("seed-sketch"), b.remove("seed-sketch")];
+    b.rename("seed-ship", "Kept");
     a.send();
     b.receive();
     assert.deepEqual(b.notices, [], "nothing is reported before the server decides");
-    assert.deepEqual(b.send().operations, []);
-    a.receive(); b.receive();
-    assert.equal((await renamed.settled)?.status, "rejected");
-    assert.deepEqual([a.notices, b.notices], [[], ["Not saved: “Too late”. Another writer deleted this card."]]);
-    for (const writer of [a, b]) {
-      assert.equal(findCard(writer.doc, "seed-sketch"), undefined);
-      assert.equal(writer.doc.state.titles.has("seed-sketch"), false);
-      assert.deepEqual(writer.board(), serverBoard(n.server));
-    }
+    n.sync(b, a);
+    for (const { settled } of late) assert.equal((await settled)?.status, "rejected");
+    assert.deepEqual([a.notices, b.notices], [[], [
+      "Not saved: “Too late”. Another writer deleted this card.",
+      "Not moved: another writer deleted that card.",
+      "Vote not counted: another writer deleted this card.",
+    ]]);
+    assert.deepEqual([a.doc.state.votes.toObject(), a.title("seed-ship")], [{}, "Kept"]);
   });
 
-  it("reports a column-only move of a deleted card, which only the transform shows", () => {
+  it("reports a lost rename restored from a checkpoint, through the same event", () => {
     const n = network(), a = n.writer(), b = n.writer();
-    assert.ok(deleteCard(a.doc, "seed-tests"));
-    // seed-tests already sits right before seed-drag in order: moving it to the top of doing changes only its column.
-    assert.ok(moveCard(b.doc, "seed-tests", "doing", 0));
-    assert.deepEqual(b.doc.checkpoint().pendingBatches[0]?.operations.map(({ type }) => type), ["map/set"]);
-    a.send(); b.send();
-    a.receive(); b.receive();
-    assert.deepEqual([b.discarded, b.notices], [[], ["Not moved: another writer deleted that card."]]);
-  });
-
-  it("reports a lost rename restored from a checkpoint, through the same events", () => {
-    const n = network(), a = n.writer(), b = n.writer();
-    assert.ok(deleteCard(a.doc, "seed-tests"));
-    renameCard(b.doc, "seed-tests", "Typed before the reload");
+    a.remove("seed-tests");
     a.send();
-    // The page reloads: a new client from B's checkpoint listens as before; nothing follows each batch.
+    b.rename("seed-tests", "Typed before the reload");
+    // The page reloads: a new client from B's checkpoint listens as before.
     const saved = decodeClientCheckpoint(Board, JSON.parse(JSON.stringify(b.doc.checkpoint())));
     const restored = createClient(Board, { clientId: saved.clientId, checkpoint: saved, onBatch() {} });
-    const notices: string[] = [];
-    const stop = onDroppedEdits(restored, (message) => notices.push(message));
-    for (const commit of [n.server.commitsSince(saved.snapshot.serverSeq)!, [n.server.receive(saved.pendingBatches[0]!).commit]].flat()) {
-      restored.receive(commit);
-    }
+    const notices: (string | undefined)[] = [];
+    restored.on("transform", (event) => notices.push(describeRefusal(event)));
+    n.server.receive(saved.pendingBatches[0]!);
+    for (const commit of n.server.commitsSince(saved.snapshot.serverSeq)!) restored.receive(commit);
     assert.deepEqual(notices, ["Not saved: “Typed before the reload”. Another writer deleted this card."]);
-    stop();
   });
 
-  it("reports a rename an undo wrote back after another writer deleted the card", () => {
+  it("counts every concurrent vote, where a number in the card would keep only the last", () => {
     const n = network(), a = n.writer(), b = n.writer();
-    const history = createUndoManager(a.doc, { captureTimeout: 0 });
-    const before = findCard(a.doc, "seed-tests")?.card.title;
-    assert.ok(renameCard(a.doc, "seed-tests", "Renamed"));
-    a.sendAll(); a.receive(); b.receive();
-    assert.ok(deleteCard(b.doc, "seed-tests"));
-    b.sendAll();
-    assert.ok(history.undo(), "the undo writes the old title back before A hears of the delete");
-    a.sendAll(); a.receive();
-    assert.deepEqual(a.notices, [`Not saved: “${before}”. Another writer deleted this card.`]);
-    assert.equal(findCard(a.doc, "seed-tests"), undefined);
-  });
-
-  it("reports a move of a card another writer deleted through discard, with no orphan column", () => {
-    const n = network(), a = n.writer(), b = n.writer();
-    assert.ok(deleteCard(a.doc, "seed-drag"));
-    assert.ok(moveCard(b.doc, "seed-drag", "done", 1)); // After seed-ship: a List move and a column change.
-    a.send();
-    const late = b.send();
-    assert.deepEqual(late.operations.map(({ type }) => type), ["list/move"], "the column change was dropped");
-    a.receive(); b.receive();
-    assert.deepEqual(b.discarded, ["list/move"]);
-    assert.deepEqual(b.notices, ["Not moved: another writer deleted that card."], "transformed and discarded, reported once");
-    for (const writer of [a, b]) {
-      assert.equal(findCard(writer.doc, "seed-drag"), undefined);
-      assert.equal(writer.doc.state.columns.has("seed-drag"), false);
-      assert.deepEqual(writer.board(), serverBoard(n.server));
-    }
-  });
-
-  it("reports a same-column move of a deleted card through discard alone, and nothing a writer cancels itself", async () => {
-    const n = network(), a = n.writer(), b = n.writer();
-    assert.ok(deleteCard(a.doc, "seed-sketch"));
-    assert.ok(moveCard(b.doc, "seed-sketch", "todo", 2)); // A List move only: seed-sketch is already in todo.
-    const renamed = b.rename("seed-drag", "Cancelled rename");
-    a.send();
-    b.send();
-    b.receive();
-    assert.deepEqual(b.notices, ["Not moved: another writer deleted that card."]);
-    b.notices.length = 0;
-    const pending = b.doc.checkpoint().pendingBatches[0]!;
-    await b.cancel(async () => { b.doc.receive(n.server.reject(pending).commit); });
-    assert.equal((await renamed.settled)?.status, "rejected");
-    assert.deepEqual(b.notices, [], "the writer's own cancellation is not reported");
-    assert.equal(findCard(b.doc, "seed-drag")?.card.title, "Drag cards between columns");
-    b.stop();
-  });
-
-  it("accepts ordinary batches unchanged", () => {
-    const server = createBoardServer();
-    const batches: Parameters<typeof resolveBoard>[0]["batch"][] = [];
-    const doc = createClient(Board, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { batches.push(batch); } });
-    const snapshot = server.snapshot();
-    addCard(doc, "todo", "New", "new-card");
-    moveCard(doc, "seed-drag", "done", 1);
-    moveCard(doc, "seed-tests", "todo", 0);
-    renameCard(doc, "seed-ship", "Shipped");
-    deleteCard(doc, "seed-sketch");
-    assert.equal(batches.length, 5);
-    const state = createClient(Board, { clientId: "reader", snapshot, onBatch() {} }).state;
-    for (const batch of batches) assert.equal(resolveBoard({ batch, user: undefined, snapshot, state, concurrent: null, explain() {} }), batch.operations);
+    a.vote("seed-ship"); a.vote("seed-ship");
+    b.vote("seed-ship");
+    assert.equal(b.doc.state.votes.get("seed-ship"), 1, "each writer sees its own votes at once");
+    n.sync(a, b);
+    assert.deepEqual(n.server.snapshot().data.votes, { "seed-ship": 3 });
   });
 });
 
-describe("Board payload schemas", () => {
-  it("rejects a bad column or title locally, and on the server from a writer that skips the check", () => {
-    const n = network(), a = n.writer();
-    assert.throws(() => a.doc.state.columns.set("seed-ship", "trash" as never), PayloadValidationError); // oxlint-disable-line typescript/no-unsafe-type-assertion -- Writes an invalid column on purpose.
-    assert.throws(() => a.doc.state.titles.set("seed-ship", " padded "), /without surrounding spaces/);
-    assert.throws(() => a.doc.state.titles.set("seed-ship", "x".repeat(201)), PayloadValidationError);
-    assert.deepEqual(a.doc.checkpoint().pendingBatches, [], "nothing was recorded");
-    // A writer without the schemas sends the same edit; the server refuses it before the policy runs.
-    const Unchecked = defineDocument({ order: list<string>(), columns: map<string>(), titles: map<string>(), votes: counterMap() });
-    const rogue = createClient(Unchecked, { clientId: n.server.openClient(), snapshot: n.server.snapshot(), onBatch() {} });
-    rogue.state.columns.set("seed-ship", "trash");
-    const batch = decodeClientBatch(Board, JSON.parse(JSON.stringify(rogue.checkpoint().pendingBatches[0])));
-    const before = n.server.snapshot();
-    assert.throws(() => n.server.receive(batch), (error) => error instanceof PayloadValidationError &&
-      error.message === "Invalid payload at /columns/seed-ship: A column is one of todo, doing, done");
-    assert.deepEqual(n.server.snapshot(), before);
+describe("Server checks", () => {
+  it("refuses a page that skips the actions and the schemas", () => {
+    const n = network();
+    const Unchecked = defineDocument({ cards: map<{ title: string; column: string; rank: string }>(), votes: counterMap() });
+    const attempt = (edit: (state: ReturnType<typeof createClient<typeof Unchecked.definition>>["state"]) => void) => {
+      const rogue = createClient(Unchecked, { clientId: n.server.openClient(), snapshot: n.server.snapshot(), onBatch() {} });
+      rogue.transact(() => { edit(rogue.state); });
+      return n.server.receive(decodeClientBatch(Board, JSON.parse(JSON.stringify(rogue.checkpoint().pendingBatches[0])))).commit;
+    };
+    const before = n.server.snapshot().data;
+    assert.throws(() => attempt(({ cards }) => { cards.set("x", { title: "x", column: "trash", rank: "a0" }); }),
+      (error) => error instanceof PayloadValidationError && error.message.startsWith("Invalid payload at /cards/x: A card has a title"));
+    assert.deepEqual(attempt(({ votes }) => { votes.add("missing", 5); }).reason, { code: "cardGone", detail: { id: "missing" } });
+    n.server.write(({ votes }) => { votes.add("seed-ship", 1); });
+    assert.deepEqual(attempt(({ cards }) => { cards.delete("seed-ship"); }).reason, { code: "cardHasVotes", detail: { id: "seed-ship" } });
+    assert.deepEqual(attempt(({ cards, votes }) => { cards.delete("seed-ship"); votes.delete("seed-ship"); }).reason, undefined);
+    assert.equal(Object.keys(n.server.snapshot().data.cards).length, Object.keys(before.cards).length - 1);
   });
 });
 
 describe("Undo on the board", () => {
-  it("undoes and redoes adding, moving, renaming and deleting cards through the policy", () => {
+  it("undoes and redoes adding, moving, renaming and deleting cards", () => {
     const n = network(), a = n.writer(), b = n.writer();
     const history = createUndoManager(a.doc, { captureTimeout: 0 });
-    const views = [a.columns()];
-    const edits = [
-      () => addCard(a.doc, "todo", "New card", "new-card"),
-      () => moveCard(a.doc, "new-card", "done", 0),
-      () => renameCard(a.doc, "new-card", "Renamed"),
-      () => moveCard(a.doc, "seed-tests", "todo", 0),
-      () => deleteCard(a.doc, "seed-drag"),
-    ];
-    for (const edit of edits) { edit(); views.push(a.columns()); }
-    const titles = () => [findCard(a.doc, "new-card")?.card.title, findCard(a.doc, "seed-drag")?.card.title];
-    assert.deepEqual(titles(), ["Renamed", undefined]);
-    const sync = () => { a.sendAll(); a.receive(); b.receive(); };
-    sync();
+    b.vote("seed-drag"); b.vote("seed-drag");
+    n.sync(a, b);
+    const view = () => [a.columns(), a.title("new"), a.title("seed-drag"), a.doc.state.votes.toObject()];
+    const views = [view()];
+    for (const edit of [
+      () => a.add("new", "todo"), () => a.move("new", "done", "seed-ship"), () => a.rename("new", "Renamed"),
+      () => a.move("seed-tests", "todo", "seed-sketch"), () => a.vote("seed-drag"), () => a.remove("seed-drag"),
+    ]) { edit(); n.sync(a, b); views.push(view()); }
     for (let index = views.length - 1; index > 0; index--) {
       assert.equal(history.undo(), true);
-      sync();
-      assert.deepEqual(a.columns(), views[index - 1], `undo to ${index - 1}`);
-      assert.deepEqual(b.board(), a.board());
+      n.sync(a, b);
+      assert.deepEqual(view(), views[index - 1], `undo to ${index - 1}`);
     }
-    assert.equal(findCard(a.doc, "seed-drag")?.card.title, "Drag cards between columns", "the deleted card and its title are back");
-    assert.equal(findCard(a.doc, "new-card"), undefined);
     for (let index = 1; index < views.length; index++) {
       assert.equal(history.redo(), true);
-      sync();
-      assert.deepEqual(a.columns(), views[index], `redo to ${index}`);
+      n.sync(a, b);
+      assert.deepEqual(view(), views[index], `redo to ${index}`);
     }
-    assert.deepEqual(titles(), ["Renamed", undefined]);
-    assert.deepEqual(a.board(), serverBoard(n.server));
+    assert.deepEqual([a.notices, b.notices], [[], []]);
   });
 
   it("leaves another writer's later rename and a deleted card alone", () => {
     const n = network(), a = n.writer(), b = n.writer();
     const history = createUndoManager(a.doc, { captureTimeout: 0 });
-    renameCard(a.doc, "seed-tests", "Mine");
-    renameCard(a.doc, "seed-ship", "Mine too");
-    a.sendAll(); b.receive();
-    renameCard(b.doc, "seed-ship", "Theirs");
-    deleteCard(b.doc, "seed-tests");
-    b.sendAll(); a.receive();
+    a.rename("seed-tests", "Mine");
+    a.rename("seed-ship", "Mine too");
+    n.sync(a, b);
+    b.rename("seed-ship", "Theirs");
+    b.remove("seed-tests");
+    n.sync(b, a);
     assert.equal(history.undo(), false, "both renames were superseded");
-    assert.equal(findCard(a.doc, "seed-ship")?.card.title, "Theirs");
-    assert.equal(a.doc.state.titles.has("seed-tests"), false, "no orphan title");
-  });
-});
-
-describe("Dropped edits", () => {
-  it("tells each card's dropped rename, with its last title, and a dropped move once, in batch order", () => {
-    const dropped = [
-      { type: "map/set", path: "titles", key: "x", value: "first" },
-      { type: "map/set", path: "columns", key: "y", value: "done" },
-      { type: "list/delete", path: "order", id: { bunchId: "b", counter: 0 } },
-      { type: "map/set", path: "titles", key: "x", value: "last" },
-      { type: "map/set", path: "columns", key: "y", value: "todo" },
-      { type: "map/delete", path: "titles", key: "z" },
-    ] as const;
-    assert.deepEqual(describeDropped(dropped), [
-      "Not saved: “last”. Another writer deleted this card.", "Not moved: another writer deleted that card.",
-    ]);
-    assert.deepEqual(describeDropped([]), []);
-  });
-});
-
-describe("Votes on the board", () => {
-  it("counts every concurrent vote, where a Map of numbers would keep only the last", async () => {
-    const n = network(), a = n.writer(), b = n.writer();
-    a.vote("seed-ship"); a.vote("seed-ship");
-    b.vote("seed-ship");
-    assert.equal(b.doc.state.votes.get("seed-ship"), 1, "each writer sees its own votes at once");
-    a.sendAll(); b.sendAll();
-    a.receive(); b.receive();
-    assert.deepEqual([a.doc.state.votes.get("seed-ship"), b.doc.state.votes.get("seed-ship")], [3, 3]);
-    assert.deepEqual(n.server.snapshot().data.votes, { "seed-ship": 3 });
-    await Promise.resolve();
-    assert.deepEqual([a.notices, b.notices], [[], []]);
+    assert.deepEqual([a.title("seed-ship"), a.title("seed-tests")], ["Theirs", undefined]);
   });
 
-  it("drops a vote for a card another writer deleted first, and tells the voter", async () => {
-    const n = network(), a = n.writer(), b = n.writer();
-    a.vote("seed-ship");
-    a.sendAll(); b.receive();
-    assert.ok(deleteCard(b.doc, "seed-ship"));
-    const late = a.vote("seed-ship");
-    assert.equal(voteCard(a.doc, "missing"), false, "a card this writer does not know gets no vote");
-    b.sendAll(); a.sendAll();
-    a.receive(); b.receive();
-    assert.equal((await late.settled)?.status, "rejected");
-    assert.deepEqual(a.notices, ["Vote not counted: another writer deleted this card."]);
-    assert.deepEqual(n.server.snapshot().data.votes, {}, "no votes remain for the deleted card");
-    assert.deepEqual(describeDropped([{ type: "counterMap/add", path: "votes", key: "seed-ship", delta: 1 }]),
-      ["Vote not counted: another writer deleted this card."]);
-  });
-
-  it("undoes only this writer's vote, and undoing a delete brings the card's votes back", () => {
+  it("keeps another writer's move when a rename is undone", () => {
     const n = network(), a = n.writer(), b = n.writer();
     const history = createUndoManager(a.doc, { captureTimeout: 0 });
-    a.vote("seed-ship");
-    b.vote("seed-ship"); b.vote("seed-ship");
-    b.sendAll(); a.receive();
-    assert.equal(a.doc.state.votes.get("seed-ship"), 3);
-    assert.ok(history.undo());
-    assert.equal(a.doc.state.votes.get("seed-ship"), 2, "B's votes stay");
-    assert.ok(history.redo());
-    a.sendAll(); b.receive();
-    assert.equal(b.doc.state.votes.get("seed-ship"), 3);
+    a.rename("seed-tests", "Mine");
+    n.sync(a, b);
+    b.move("seed-tests", "done");
+    n.sync(b, a);
+    assert.equal(history.undo(), true);
+    n.sync(a, b);
+    assert.deepEqual([b.title("seed-tests"), b.columns()[2]], ["Write board tests", ["seed-ship", "seed-tests"]]);
+  });
 
-    deleteCard(a.doc, "seed-ship");
-    a.sendAll(); b.receive();
-    assert.equal(b.doc.state.votes.get("seed-ship"), 0);
-    assert.ok(history.undo());
-    a.sendAll(); b.receive();
-    assert.deepEqual([findCard(b.doc, "seed-ship")?.card.title, b.doc.state.votes.get("seed-ship")], ["Ship articollab 0.7", 3],
-      "the policy accepts the votes because the same batch adds the card back");
+  it("tells a writer whose undo came after the card was deleted, or got a vote", () => {
+    const n = network(), a = n.writer(), b = n.writer();
+    const history = createUndoManager(a.doc, { captureTimeout: 0 });
+    a.add("new", "todo");
+    a.vote("seed-ship");
+    a.rename("seed-tests", "Renamed");
+    n.sync(a, b);
+    b.vote("new");
+    b.remove("seed-ship");
+    b.remove("seed-tests");
+    b.send();
+    for (let step = 0; step < 3; step++) assert.ok(history.undo(), "before A hears of B's edits");
+    n.sync(a, b);
+    assert.deepEqual(a.notices, [
+      "Not undone: another writer deleted this card.",
+      "Not undone: another writer deleted this card.",
+      "Not undone: another writer has voted for this card.",
+    ]);
+    assert.deepEqual([a.title("new"), a.doc.state.votes.toObject()], ["new", { new: 1 }]);
   });
 });

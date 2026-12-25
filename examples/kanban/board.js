@@ -1,242 +1,161 @@
 // @ts-check
 // Shared by the page, the server and the tests: no DOM and no network.
-import { counterMap, defineDocument, list, map } from "@articollab/core";
-
-/** A card as the page shows it: its ID, which never changes, and its title. @typedef {{ id: string, title: string }} Card */
+import { counterMap, defineActions, defineDocument, defineIndex, map } from "@articollab/core";
 
 export const COLUMNS = /** @type {const} */ (["todo", "doing", "done"]);
 /** @typedef {(typeof COLUMNS)[number]} Column */
+/** `rank` is the card's place in its column. @typedef {{ title: string, column: Column, rank: string }} Card */
 
 export const MAX_TITLE_LENGTH = 200;
 
+/** @returns {value is string} @param {unknown} value */
+const isId = (value) => typeof value === "string" && value.length > 0 && value.length <= 100;
+/** @returns {value is Column} @param {unknown} value */
+export const isColumn = (value) => COLUMNS.some((column) => column === value);
+/** @returns {value is string} @param {unknown} value */
+const isTitle = (value) => typeof value === "string" && value === value.trim() &&
+  value.length > 0 && value.length <= MAX_TITLE_LENGTH;
+/** @returns {value is string} @param {unknown} value */
+const isString = (value) => typeof value === "string";
+/** @returns {value is string | null} @param {unknown} value */
+const isIdOrNull = (value) => value === null || isId(value);
+
+const TITLE_RULE = `a title needs 1–${MAX_TITLE_LENGTH} characters, without surrounding spaces`;
+
 /**
- * A hand-written Standard Schema; Zod, Valibot or ArkType schemas work the same way.
- * @template {import("@articollab/core").JsonValue} T
- * @param {(input: unknown) => input is T} accepts @param {string} message
+ * A hand-written Standard Schema for an object with exactly these fields; Zod, Valibot or ArkType
+ * schemas work the same way.
+ * @template {Record<string, import("@articollab/core").JsonValue>} T
+ * @param {{ [K in keyof T]: (value: unknown) => value is T[K] }} fields @param {string} message
  * @returns {import("@articollab/core").StandardSchemaV1<T>}
  */
-function standardSchema(accepts, message) {
+function object(fields, message) {
+  /** @type {ReadonlyMap<string, (value: unknown) => boolean>} */
+  const checks = new Map(Object.entries(fields));
+  /** @returns {input is T} @param {unknown} input */
+  const accepts = (input) => {
+    if (typeof input !== "object" || input === null) return false;
+    const given = new Map(Object.entries(input));
+    return given.size === checks.size && [...given].every(([name, value]) => checks.get(name)?.(value) === true);
+  };
   return { "~standard": { version: 1, vendor: "articollab-kanban",
     validate: (input) => accepts(input) ? { value: input } : { issues: [{ message }] } } };
 }
 
-/** A card ID: a non-empty string of up to 100 characters. */
-const cardIdSchema = standardSchema(
-  /** @returns {input is string} */ (input) => typeof input === "string" && input.length > 0 && input.length <= 100,
-  "A card ID needs 1–100 characters");
-/** One of the board's columns. */
-const columnSchema = standardSchema(
-  /** @returns {input is Column} */ (input) => COLUMNS.some((column) => column === input),
-  `A column is one of ${COLUMNS.join(", ")}`);
-/** A title as `normalizeTitle()` produces it: trimmed, 1–200 characters. */
-const titleSchema = standardSchema(
-  /** @returns {input is string} */ (input) => typeof input === "string" && input === input.trim() &&
-    input.length > 0 && input.length <= MAX_TITLE_LENGTH,
-  `A card title needs 1–${MAX_TITLE_LENGTH} characters, without surrounding spaces`);
-
-/**
- * `order` lists every card; each column shows its cards in that order. Moves, column changes and
- * renames touch different collections, so concurrent edits never conflict or duplicate a card.
- */
+/** One record holds all of a card, so a move writes its column and its place in one update. */
 export const Board = defineDocument({
-  order: list(cardIdSchema),
-  columns: map(columnSchema),
-  titles: map(titleSchema),
-  // Votes by card ID: concurrent votes all count, where a `map` of numbers would keep only the last.
+  cards: map(object({ title: isTitle, column: isColumn, rank: isString },
+    `A card has a title, a column (${COLUMNS.join(", ")}) and a rank; ${TITLE_RULE}`)),
+  // Votes by card ID: concurrent votes all count, where a number in the card would keep only the last.
   votes: counterMap(),
 });
 /** @typedef {typeof Board.definition} Shape */
-/** @typedef {import("@articollab/core").ClientDocument<Shape>} BoardDocument */
+/** A writer's `doc.state`, or the state in an action, a check or `server.write()`. @typedef {import("@articollab/core").DocumentState<Shape>} State */
 
-/** @param {string} title */
-export function normalizeTitle(title) {
-  const trimmed = title.trim();
-  if (trimmed.length === 0 || trimmed.length > MAX_TITLE_LENGTH) {
-    throw new RangeError(`A card title needs 1–${MAX_TITLE_LENGTH} characters`);
-  }
-  return trimmed;
+/** @type {import("@articollab/core").MapIndex<Card>} */
+const byColumn = defineIndex({ by: (card) => card.column, order: (card) => card.rank });
+
+/** The IDs of a column's cards, in order: the same array until the column changes.
+ * @param {State} state @param {Column} column */
+export function cardsIn(state, column) {
+  return state.cards.group(byColumn, column);
 }
 
-/** The card shown for an ID; the title is empty if its data has not arrived.
- * @param {BoardDocument} doc @param {string} cardId @returns {Card} */
-export function cardFor(doc, cardId) {
-  return { id: cardId, title: doc.state.titles.get(cardId) ?? "" };
-}
-
-/** The card IDs a column shows, in board order. @param {BoardDocument} doc @param {Column} column */
-export function cardsIn(doc, column) {
-  return doc.state.order.toArray().filter((id) => doc.state.columns.get(id) === column);
-}
-
-/** Where a card is now: its column, its index there and its index in `order`. O(cards).
- * @param {BoardDocument} doc @param {string} cardId
- * @returns {{column: Column, index: number, position: number, card: Card} | undefined} */
-export function findCard(doc, cardId) {
-  const column = doc.state.columns.get(cardId);
-  if (column === undefined) return undefined;
-  let index = 0, position = 0;
-  for (const id of doc.state.order) {
-    if (id === cardId) return { column, index, position, card: cardFor(doc, cardId) };
-    if (doc.state.columns.get(id) === column) index++;
-    position++;
-  }
-  return undefined;
-}
-
-/** Writes the card's position, column and title in one batch.
- * @param {BoardDocument} doc @param {Column} column @param {string} title @param {string} [id] */
-export function addCard(doc, column, title, id = crypto.randomUUID()) {
-  const card = { id, title: normalizeTitle(title) };
-  doc.transact(() => {
-    doc.state.titles.set(id, card.title);
-    doc.state.columns.set(id, column);
-    doc.state.order.push(id);
-  });
-  return card;
-}
-
-/** Writes only `titles`, so a concurrent move cannot affect it. Returns false if the card is gone.
- * @param {BoardDocument} doc @param {string} cardId @param {string} title */
-export function renameCard(doc, cardId, title) {
-  const next = normalizeTitle(title);
-  if (findCard(doc, cardId) === undefined) return false;
-  if (doc.state.titles.get(cardId) !== next) doc.state.titles.set(cardId, next);
-  return true;
-}
-
-/** Removes the card's position, column, title and votes in one batch.
- * @param {BoardDocument} doc @param {string} cardId */
-export function deleteCard(doc, cardId) {
-  const found = findCard(doc, cardId);
-  if (found === undefined) return false;
-  doc.transact(() => {
-    doc.state.order.delete(found.position);
-    doc.state.columns.delete(cardId);
-    doc.state.titles.delete(cardId);
-    doc.state.votes.delete(cardId);
-  });
-  return true;
-}
-
-/** Adds one vote, or takes one back with -1. Returns false if the card is gone.
- * @param {BoardDocument} doc @param {string} cardId @param {1 | -1} [delta] */
-export function voteCard(doc, cardId, delta = 1) {
-  if (doc.state.columns.get(cardId) === undefined) return false;
-  doc.state.votes.add(cardId, delta);
-  return true;
+/** The fields that put a card in a column right before the card `before`, or last with `null`.
+ * @param {State} state @param {string} id @param {Column} column @param {string | null} before */
+export function place(state, id, column, before) {
+  return { column, rank: state.cards.rankIn(byColumn, column, id, before) };
 }
 
 /**
- * Moves a card to gap `toIndex` of `toColumn`, counted before the move: a List move, plus a column
- * change between columns. Returns false if the card is gone or would not move.
- * @param {BoardDocument} doc @param {string} cardId @param {Column} toColumn @param {number} toIndex
+ * What writers do to the board. The page runs an action at once, and the server runs it again on the
+ * board as it has it then: `before` names a card, so a card that others added in between does not
+ * shift the place. `describeRefusal()` puts the codes into words.
  */
-export function moveCard(doc, cardId, toColumn, toIndex) {
-  const found = findCard(doc, cardId);
-  if (found === undefined) return false;
-  const target = cardsIn(doc, toColumn);
-  if (!Number.isSafeInteger(toIndex) || toIndex < 0 || toIndex > target.length) {
-    throw new RangeError(`Gap ${toIndex} is outside ${toColumn}`);
-  }
-  const sameColumn = found.column === toColumn;
-  if (sameColumn && (toIndex === found.index || toIndex === found.index + 1)) return false;
-  // Positions in `order` once the card is taken out of it.
-  const rest = doc.state.order.toArray().filter((id) => id !== cardId);
-  const remaining = target.filter((id) => id !== cardId);
-  const slot = sameColumn && toIndex > found.index ? toIndex - 1 : toIndex;
-  const anchor = remaining[slot], last = remaining.at(-1);
-  // Before the card now at the gap, else after the column's last card, else at the end.
-  const to = anchor !== undefined ? rest.indexOf(anchor) : last !== undefined ? rest.indexOf(last) + 1 : rest.length;
-  doc.transact(() => {
-    if (to !== found.position) doc.state.order.move(found.position, to);
-    if (!sameColumn) doc.state.columns.set(cardId, toColumn);
-  });
-  return true;
-}
+export const actions = defineActions(Board, {
+  /** Adds a card at the end of a column. The page makes the ID: a random one made here would differ on the server. */
+  addCard: {
+    args: object({ id: isId, title: isTitle, column: isColumn }, `Not a new card: ${TITLE_RULE}`),
+    run(state, { id, title, column }, { refuse }) {
+      if (state.cards.has(id)) refuse("cardExists");
+      state.cards.set(id, { title, ...place(state, id, column, null) });
+    },
+  },
+  moveCard: {
+    args: object({ id: isId, column: isColumn, before: isIdOrNull }, "Not a move"),
+    run(state, { id, column, before }, { refuse }) {
+      const card = state.cards.get(id) ?? refuse("cardGone"), to = place(state, id, column, before);
+      // A write of what is there already would be sent, and be a step to undo.
+      if (card.column !== to.column || card.rank !== to.rank) state.cards.update(id, to);
+    },
+  },
+  /** Writes the title alone, so a move at the same time is kept. */
+  renameCard: {
+    args: object({ id: isId, title: isTitle }, `Not a new title: ${TITLE_RULE}`),
+    run(state, { id, title }, { refuse }) {
+      const card = state.cards.get(id) ?? refuse("cardGone");
+      if (card.title !== title) state.cards.update(id, { title });
+    },
+  },
+  voteCard: {
+    args: object({ id: isId }, "Not a vote"),
+    run(state, { id }, { refuse }) {
+      if (!state.cards.has(id)) refuse("cardGone");
+      state.votes.add(id, 1);
+    },
+  },
+  deleteCard: {
+    args: object({ id: isId }, "Not a card to delete"),
+    run(state, { id }) {
+      if (!state.cards.has(id)) return;
+      state.cards.delete(id);
+      state.votes.delete(id);
+    },
+  },
+});
 
 /**
- * What to tell this writer about its edits the server did not apply because another writer deleted
- * the card first: a `transform` event's `dropped` or a `discard` event's `operations`. One message
- * per card and kind, in batch order.
- * @param {readonly import("@articollab/core").DocumentOperation<Shape>[]} operations
- * @returns {string[]}
+ * What to tell this writer about an edit of its own that the server refused, or undefined.
+ * @param {import("@articollab/core").TransformEvent<import("@articollab/core").DocumentOperation<Shape>>} event
+ * @returns {string | undefined}
  */
-export function describeDropped(operations) {
-  /** @type {Map<string, string>} */
-  const messages = new Map();
-  for (const operation of operations) {
-    if (operation.type === "map/set" && operation.path === "titles") {
-      messages.set(`rename:${operation.key}`, `Not saved: “${operation.value}”. Another writer deleted this card.`);
-    } else if (operation.type === "counterMap/add") {
-      messages.set(`vote:${operation.key}`, "Vote not counted: another writer deleted this card.");
-    } else if ((operation.type === "map/set" && operation.path === "columns") || operation.type === "list/move") {
-      // A List move names the card's element ID, not its card ID: one move notice per batch is enough.
-      messages.set("move", "Not moved: another writer deleted that card.");
+export function describeRefusal({ batch, commit, reason }) {
+  const { action } = batch;
+  if (reason?.code === "cardGone") {
+    if (action?.name === "renameCard" && typeof action.args === "object" && action.args !== null &&
+        "title" in action.args && isTitle(action.args.title)) {
+      return `Not saved: “${action.args.title}”. Another writer deleted this card.`;
     }
+    if (action?.name === "moveCard") return "Not moved: another writer deleted that card.";
+    if (action?.name === "voteCard") return "Vote not counted: another writer deleted this card.";
+    return "Not undone: another writer deleted this card.";
   }
-  return [...messages.values()];
+  if (reason?.code === "cardHasVotes") return "Not undone: another writer has voted for this card.";
+  if (reason !== undefined) return "Your edit was undone: the server refused it.";
+  // An undo is a plain edit. The server refuses an update of a card that is gone without a reason.
+  return action === undefined && commit.operations.length === 0
+    ? "Not undone: another writer deleted this card." : undefined;
 }
 
-/**
- * Calls `listener` with each message about this writer's edits the server dropped, from undo and
- * restored batches too. A dropped move can show up in both events of one commit; it is told once.
- * @param {BoardDocument} doc @param {(message: string) => void} listener
- * @returns {() => void} Stops listening.
- */
-export function onDroppedEdits(doc, listener) {
-  let commit = -1;
-  /** @type {Set<string>} */
-  let told = new Set();
-  /** @param {number} serverSeq @param {readonly import("@articollab/core").DocumentOperation<Shape>[]} operations */
-  const tell = (serverSeq, operations) => {
-    if (serverSeq !== commit) { commit = serverSeq; told = new Set(); }
-    for (const message of describeDropped(operations)) {
-      if (told.has(message)) continue;
-      told.add(message);
-      listener(message);
-    }
-  };
-  const stopTransform = doc.on("transform", (event) => { tell(event.commit.serverSeq, event.dropped); });
-  // A List move of a deleted card changes nothing, so the commit still matches the batch: `discard` reports it.
-  const stopDiscard = doc.on("discard", (event) => { tell(event.commit.serverSeq, event.operations); });
-  return () => { stopTransform(); stopDiscard(); };
-}
-
-/**
- * The selected card, followed by ID; once it is deleted, a cursor at its old place picks the
- * nearest card of the same column.
- * @param {BoardDocument} doc
- */
-export function createSelection(doc) {
-  /** @type {{cardId: string, column: Column, cursor: import("@articollab/core").Cursor} | undefined} */
+/** The selected card, followed by ID; once it is deleted, the nearest card of its column.
+ * @param {State} state */
+export function createSelection(state) {
+  /** @type {{ id: string, column: Column, rank: string } | undefined} */
   let selected;
-  /** @param {string} cardId */
-  function remember(cardId) {
-    const found = findCard(doc, cardId);
-    if (found === undefined) return undefined;
-    selected = { cardId, column: found.column, cursor: doc.state.order.cursorAt(found.position, "right") };
-    return { column: found.column, index: found.index, card: found.card };
+  /** @param {string | undefined} id */
+  function select(id) {
+    const card = id === undefined ? undefined : state.cards.get(id);
+    selected = id === undefined || card === undefined ? undefined : { id, column: card.column, rank: card.rank };
+    return selected?.id;
   }
   return {
-    get cardId() { return selected?.cardId; },
-    /** @param {string} cardId */
-    select(cardId) { return remember(cardId); },
-    clear() { selected = undefined; },
-    /** Re-reads the selection after any change. */
-    resolve() {
-      if (selected === undefined) return undefined;
-      const current = remember(selected.cardId);
-      if (current !== undefined) return current;
-      const order = doc.state.order.toArray();
-      const gap = doc.state.order.cursorIndex(selected.cursor);
-      const column = selected.column;
-      selected = undefined;
-      if (gap === undefined) return undefined;
-      // The next card of the same column, otherwise the previous one.
-      const after = order.slice(gap).find((id) => doc.state.columns.get(id) === column);
-      const before = order.slice(0, gap).findLast((id) => doc.state.columns.get(id) === column);
-      const next = after ?? before;
-      return next === undefined ? undefined : remember(next);
+    select,
+    /** The selected card's ID after any change. */
+    current() {
+      if (selected === undefined || state.cards.has(selected.id)) return select(selected?.id);
+      const { column, rank } = selected, cards = cardsIn(state, column);
+      // The rank it had still tells its place: the next card, or the last one.
+      return select(cards.find((id) => (state.cards.get(id)?.rank ?? "") >= rank) ?? cards.at(-1));
     },
   };
 }

@@ -14,7 +14,7 @@ For your own app, copy the [Tiptap and React starter](../templates/tiptap-react/
 | [Sync adapter](#sync-adapter) | Two writers, recovery after a lost response, and live updates over HTTP |
 | [Server store](#server-store) | A server that saves each change to files and restarts without losing a writer's edits |
 | [React todo list](#react-todo-list) | The [React hooks](../docs/react.md): collections, a derived count, sync status, presence and undo; signed-in writers |
-| [Kanban board](#kanban-board) | List moves, Maps, Counters, undo, IndexedDB checkpoints and several tabs |
+| [Kanban board](#kanban-board) | Cards ordered by hand in one Map, actions, server checks, votes, undo, IndexedDB checkpoints and several tabs |
 | [Text editor](#text-editor) | Text in CodeMirror through `@articollab/codemirror`: marks, headings and lists as decorations, cursors and presence over WebSocket, input methods |
 | [Rich text editor](#rich-text-editor) | Text marks and paragraph attributes in ProseMirror: headings, lists, task lists, quotes, code |
 | [Tiptap in React](#tiptap-in-react) | Tiptap with StarterKit in React, images and comment threads on text |
@@ -62,13 +62,14 @@ Each writer signs in as one of the example's users, Ana and Ben by default, with
 pnpm --dir examples/kanban start
 ```
 
-Two writers share a three-column board. Cards live in one `order` List; `columns` and `titles` are Maps and `votes` is a Counter map. Try:
+Two writers share a three-column board. One Map holds the cards, each with its title, its column and a [rank](../docs/collections.md#let-people-order-a-group) for its place there; `votes` is a Counter map. Try:
 
-- Turn one writer **Offline**, move or rename a card, change the same card in the other writer, then go back online. Moves never duplicate a card; an edit to a card someone deleted is dropped and you are told.
+- Turn one writer **Offline**, move or rename a card, change the same card in the other writer, then go back online. Moves never duplicate a card, and a rename and a move both apply. An edit to a card someone deleted is refused and you are told.
+- Go **Offline** in both writers, drop different cards between the same two, then go back online: both are there, and another card still fits between them.
 - Press 👍 in both writers at once: every vote counts. **Undo** takes back only your own edits.
 - Go **Offline**, edit, then reload or open a second tab: unsent edits are kept, and each tab runs its own writers.
 
-The server policy is in [`policy.ts`](kanban/policy.ts) and the board helpers in [`board.js`](kanban/board.js).
+[`board.js`](kanban/board.js) has the document and its [actions](../docs/actions.md), which the page and the server both run. A move names the card to go before, so cards that others add do not shift the place. [`policy.ts`](kanban/policy.ts) has the server's [checks](../docs/server-wire.md#check-the-result), which also cover undo and pages that skip the actions.
 
 ### Review a card move
 

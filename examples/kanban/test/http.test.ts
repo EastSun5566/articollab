@@ -4,9 +4,10 @@ import { readFileSync } from "node:fs";
 import { describe, it, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import { IDBFactory } from "fake-indexeddb";
+import type { ClientDocument } from "@articollab/core";
 import { CheckpointLockedError, connectSync, createHttpTransport, openIndexedDbStore } from "@articollab/sync";
 import { createOfflineSwitch } from "../../shared/sync-ui.js";
-import { addCard, Board, cardsIn, COLUMNS, deleteCard, findCard, moveCard, onDroppedEdits, renameCard } from "../board.js";
+import { actions, Board, cardsIn, COLUMNS, describeRefusal, type Column, type Shape } from "../board.js";
 import { createBoardServer, SEED_CARDS, startKanbanServer } from "../server.ts";
 
 /** Waits for `condition` with real timers: writers synchronize on their own. */
@@ -44,6 +45,18 @@ async function readProposalResponse(response: Response, expected: number) {
   return { ...proposal, id: proposal.id };
 }
 
+/** A writer's edits and what it sees. */
+function edits(doc: ClientDocument<Shape>) {
+  return {
+    add: (id: string, column: Column, title: string) => { doc.act(actions.addCard, { id, title, column }); },
+    move: (id: string, column: Column, before: string | null = null) => { doc.act(actions.moveCard, { id, column, before }); },
+    rename: (id: string, title: string) => { doc.act(actions.renameCard, { id, title }); },
+    remove: (id: string) => { doc.act(actions.deleteCard, { id }); },
+    ids: (column: Column) => [...cardsIn(doc.state, column)],
+    title: (id: string) => doc.state.cards.get(id)?.title,
+  };
+}
+
 async function fixture(t: TestContext) {
   const server = createBoardServer();
   const host = await startKanbanServer(server);
@@ -53,19 +66,18 @@ async function fixture(t: TestContext) {
     const network = createOfflineSwitch();
     const sync = await connectSync(Board, { pollInterval: 0, retry: { initialDelay: 20, maxDelay: 100 },
       transport: createHttpTransport({ url: host.url + "/sync/", fetch: network.fetch }) });
-    // What the page tells this writer: edits the server dropped because a peer deleted the card first.
+    // What the page tells this writer: edits the server refused.
     const notices: string[] = [];
-    const stopNotices = onDroppedEdits(sync.doc, (message) => notices.push(message));
-    const rename = (cardId: string, title: string) => renameCard(sync.doc, cardId, title);
-    stops.push(() => { stopNotices(); sync.close(); });
+    sync.doc.on("transform", (event) => { const notice = describeRefusal(event); if (notice !== undefined) notices.push(notice); });
+    stops.push(() => { sync.close(); });
     await sync.sync();
     await until(() => sync.push === "open", "the push channel");
-    return { sync, network, notices, rename,
-      board: () => [sync.doc.state.order.toArray(), sync.doc.state.columns.toObject(), sync.doc.state.titles.toObject()],
+    return { sync, network, notices, ...edits(sync.doc),
+      board: () => sync.doc.state.cards.toObject(),
       settled: () => sync.doc.checkpoint().pendingBatches.length === 0 && sync.doc.checkpoint().snapshot.serverSeq === server.snapshot().serverSeq,
     };
   }
-  const serverBoard = () => { const { data } = server.snapshot(); return [data.order.values, data.columns, data.titles]; };
+  const serverBoard = () => server.snapshot().data.cards;
   return { host, server, connect, serverBoard };
 }
 
@@ -87,10 +99,8 @@ describe("Kanban board over HTTP", { timeout: 30_000 }, () => {
     assert.deepEqual(f.server.checkpoint(), before);
 
     // Neither a rename nor a reorder within the source column invalidates a cross-column move.
-    a.sync.doc.transact(() => {
-      renameCard(a.sync.doc, "seed-sketch", "Renamed draft");
-      moveCard(a.sync.doc, "seed-sketch", "todo", 2);
-    });
+    a.rename("seed-sketch", "Renamed draft");
+    a.move("seed-sketch", "todo");
     await until(() => a.settled() && b.settled(), "rename and reorder");
     const snapshot = f.server.snapshot();
     const [first, concurrent] = await Promise.all([approve(proposal.id), approve(proposal.id)]);
@@ -99,12 +109,12 @@ describe("Kanban board over HTTP", { timeout: 30_000 }, () => {
     assert.deepEqual(await approve(proposal.id), first);
     const commit = f.server.commitsSince(snapshot.serverSeq);
     assert.equal(commit?.length, 1);
-    assert.deepEqual(commit?.[0]?.operations.map(({ type }) => type), ["list/move", "map/set"]);
+    assert.deepEqual(commit?.[0]?.operations.map(({ type }) => type), ["map/update"]);
     assert.deepEqual(f.server.checkpoint().clients.map(({ clientId }) => clientId), before.clients.map(({ clientId }) => clientId));
     await until(() => a.settled() && b.settled(), "approved move on both SSE readers");
     for (const writer of [a, b]) {
-      assert.deepEqual(cardsIn(writer.sync.doc, "doing"), ["seed-drag", "seed-sketch"]);
-      assert.equal(findCard(writer.sync.doc, "seed-sketch")?.card.title, "Renamed draft");
+      assert.deepEqual(writer.ids("doing"), ["seed-drag", "seed-sketch"]);
+      assert.equal(writer.title("seed-sketch"), "Renamed draft");
       assert.deepEqual(writer.board(), f.serverBoard());
     }
   });
@@ -117,20 +127,20 @@ describe("Kanban board over HTTP", { timeout: 30_000 }, () => {
       proposalRequest(f.host.url, status, { documentId, id }, "/proposal/approve");
     const proposal = await proposalRequest(f.host.url, 201, move);
     assert.ok(proposal);
-    addCard(b.sync.doc, "doing", "Fills the second slot", "filler");
+    b.add("filler", "doing", "Fills the second slot");
     await until(() => a.settled() && b.settled(), "ordinary addition to Doing");
-    assert.deepEqual(cardsIn(a.sync.doc, "doing"), ["seed-drag", "filler"]);
-    const full = f.server.checkpoint();
+    assert.deepEqual(a.ids("doing"), ["seed-drag", "filler"]);
+    const full = f.server.snapshot();
 
     const conflict = await submit(proposal.id, 409);
     assert.deepEqual(conflict, { ...proposal, status: "conflict", currentColumn: "todo", reason: "Doing already has two or more cards." });
     assert.deepEqual(await submit(proposal.id, 409), conflict);
-    assert.deepEqual(f.server.checkpoint(), full);
+    assert.deepEqual(f.server.snapshot(), full);
 
-    addCard(b.sync.doc, "doing", "Ordinary additions can exceed the review limit", "extra");
+    b.add("extra", "doing", "Ordinary additions can exceed the review limit");
     await until(() => a.settled() && b.settled(), "ordinary addition beyond the review limit");
-    assert.deepEqual(cardsIn(a.sync.doc, "doing"), ["seed-drag", "filler", "extra"]);
-    const beforeRevision = f.server.checkpoint();
+    assert.deepEqual(a.ids("doing"), ["seed-drag", "filler", "extra"]);
+    const beforeRevision = f.server.snapshot();
     assert.deepEqual(await proposalRequest(f.host.url, 409, move), conflict);
     assert.deepEqual(await proposalRequest(f.host.url, 409, { ...move, replaces: proposal.id, fromColumn: "done" }), conflict);
     const revised = await proposalRequest(f.host.url, 201, { ...move, replaces: proposal.id, toColumn: "done" });
@@ -138,12 +148,12 @@ describe("Kanban board over HTTP", { timeout: 30_000 }, () => {
     assert.notEqual(revised.id, proposal.id);
     assert.equal(revised.status, "pending");
     assert.deepEqual(await submit(proposal.id, 409), revised);
-    assert.deepEqual(f.server.checkpoint(), beforeRevision);
+    assert.deepEqual(f.server.snapshot(), beforeRevision);
     assert.deepEqual(await submit(revised.id, 200), { ...revised, status: "applied" });
-    assert.equal(f.server.snapshot().serverSeq, beforeRevision.snapshot.serverSeq + 1);
+    assert.equal(f.server.snapshot().serverSeq, beforeRevision.serverSeq + 1);
     await until(() => a.settled() && b.settled(), "revised move on both SSE readers");
     for (const writer of [a, b]) {
-      assert.deepEqual(cardsIn(writer.sync.doc, "done"), ["seed-ship", "seed-sketch"]);
+      assert.deepEqual(writer.ids("done"), ["seed-ship", "seed-sketch"]);
       assert.deepEqual(writer.board(), f.serverBoard());
     }
   });
@@ -156,16 +166,16 @@ describe("Kanban board over HTTP", { timeout: 30_000 }, () => {
         documentId, cardId: "seed-sketch", fromColumn: "todo", toColumn: "doing",
       });
       assert.ok(proposal);
-      if (change === "move") moveCard(b.sync.doc, "seed-sketch", "done", 1);
-      else deleteCard(b.sync.doc, "seed-sketch");
+      if (change === "move") b.move("seed-sketch", "done");
+      else b.remove("seed-sketch");
       await until(() => b.settled(), "B's edit settled");
-      const before = f.server.checkpoint();
+      const before = f.server.snapshot();
       assert.deepEqual(
         await proposalRequest(f.host.url, 409, { documentId, id: proposal.id }, "/proposal/approve"),
         { ...proposal, status: "conflict", currentColumn: change === "move" ? "done" : null,
           reason: change === "move" ? "The card has moved to another column." : "The card is no longer on the board." },
       );
-      assert.deepEqual(f.server.checkpoint(), before);
+      assert.deepEqual(f.server.snapshot(), before);
     });
   }
 
@@ -200,15 +210,15 @@ describe("Kanban board over HTTP", { timeout: 30_000 }, () => {
 
   it("starts from the seeded cards and converges both writers without explicit syncs", async (t) => {
     const f = await fixture(t), a = await f.connect(), b = await f.connect();
-    assert.deepEqual(COLUMNS.flatMap((column) => cardsIn(a.sync.doc, column)), SEED_CARDS.map(({ id }) => id));
-    assert.deepEqual(a.sync.doc.state.titles.toObject(), Object.fromEntries(SEED_CARDS.map(({ id, title }) => [id, title])));
-    assert.deepEqual(COLUMNS.map((column) => cardsIn(a.sync.doc, column).length), [2, 1, 1]);
-    moveCard(a.sync.doc, "seed-drag", "done", 0);
-    addCard(b.sync.doc, "doing", "From B", "from-b");
-    await until(() => a.settled() && b.settled() && f.server.snapshot().serverSeq === 6, "convergence");
+    assert.deepEqual(COLUMNS.flatMap((column) => a.ids(column)), SEED_CARDS.map(({ id }) => id));
+    assert.deepEqual(SEED_CARDS.map(({ id }) => a.title(id)), SEED_CARDS.map(({ title }) => title));
+    assert.deepEqual(COLUMNS.map((column) => a.ids(column).length), [2, 1, 1]);
+    a.move("seed-drag", "done", "seed-ship");
+    b.add("from-b", "doing", "From B");
+    await until(() => a.settled() && b.settled() && f.server.snapshot().serverSeq === 3, "convergence");
     assert.deepEqual(a.board(), f.serverBoard());
     assert.deepEqual(b.board(), f.serverBoard());
-    assert.equal(findCard(b.sync.doc, "seed-drag")?.column, "done");
+    assert.deepEqual([b.ids("doing"), b.ids("done")], [["from-b"], ["seed-drag", "seed-ship"]]);
   });
 
   it("applies an offline rename to a card another writer moved meanwhile", async (t) => {
@@ -216,32 +226,30 @@ describe("Kanban board over HTTP", { timeout: 30_000 }, () => {
     a.network.set(true);
     a.rename("seed-tests", "Renamed offline");
     await until(() => a.sync.status === "retrying", "A to notice it is offline");
-    moveCard(b.sync.doc, "seed-tests", "done", 1);
+    b.move("seed-tests", "done");
     await until(() => b.settled(), "B's move");
     a.network.set(false);
     void a.sync.sync().catch(() => {});
     await until(() => a.settled() && b.settled(), "convergence");
     for (const writer of [a, b]) {
-      const found = findCard(writer.sync.doc, "seed-tests");
-      assert.deepEqual([found?.column, found?.index, found?.card], ["done", 1, { id: "seed-tests", title: "Renamed offline" }]);
+      assert.deepEqual([writer.ids("done"), writer.title("seed-tests")], [["seed-ship", "seed-tests"], "Renamed offline"]);
       assert.deepEqual(writer.board(), f.serverBoard());
     }
     assert.deepEqual(a.notices, []);
   });
 
-  it("reports an offline rename of a card another writer deleted meanwhile, leaving no orphan data", async (t) => {
+  it("reports an offline rename of a card another writer deleted meanwhile", async (t) => {
     const f = await fixture(t), a = await f.connect(), b = await f.connect();
     a.network.set(true);
     a.rename("seed-sketch", "Lost rename");
-    deleteCard(b.sync.doc, "seed-sketch");
+    b.remove("seed-sketch");
     await until(() => b.settled(), "B's delete");
     a.network.set(false);
     void a.sync.sync().catch(() => {});
     await until(() => a.settled() && b.settled() && a.notices.length === 1, "the lost rename");
     assert.deepEqual(a.notices, ["Not saved: “Lost rename”. Another writer deleted this card."]);
     for (const writer of [a, b]) {
-      assert.equal(findCard(writer.sync.doc, "seed-sketch"), undefined);
-      assert.equal(writer.sync.doc.state.titles.has("seed-sketch"), false);
+      assert.equal(writer.title("seed-sketch"), undefined);
       assert.deepEqual(writer.board(), f.serverBoard());
     }
   });
@@ -271,13 +279,13 @@ describe("Kanban board over HTTP", { timeout: 30_000 }, () => {
     t.after(() => tab.close());
     assert.notEqual(tab.doc.checkpoint().clientId, before.doc.checkpoint().clientId, "each tab is its own writer");
     await assert.rejects(open(), CheckpointLockedError, "every slot is held");
-    addCard(tab.doc, "todo", "From the second tab", "tab-card");
+    edits(tab.doc).add("tab-card", "todo", "From the second tab");
     assert.equal(await tab.sync(), true);
     await before.sync();
-    assert.equal(findCard(before.doc, "tab-card")?.card.title, "From the second tab", "tabs see each other's edits through the server");
+    assert.equal(edits(before.doc).title("tab-card"), "From the second tab", "tabs see each other's edits through the server");
     network.set(true);
-    addCard(before.doc, "todo", "Typed offline", "offline-card");
-    renameCard(before.doc, "seed-ship", "Renamed offline");
+    edits(before.doc).add("offline-card", "todo", "Typed offline");
+    edits(before.doc).rename("seed-ship", "Renamed offline");
     await until(() => before.status === "retrying", "the offline writer to retry");
     before.close(); // The page unloads.
 
@@ -287,13 +295,13 @@ describe("Kanban board over HTTP", { timeout: 30_000 }, () => {
     t.after(() => after.close());
     assert.equal(after.doc.checkpoint().clientId, before.doc.checkpoint().clientId, "the same writer resumes");
     assert.equal(after.doc.checkpoint().pendingBatches.length, 2, "both offline edits were restored");
-    assert.equal(findCard(after.doc, "offline-card")?.card.title, "Typed offline");
+    assert.equal(edits(after.doc).title("offline-card"), "Typed offline");
     assert.equal(await after.sync(), true);
-    await until(() => b.settled() && findCard(b.sync.doc, "offline-card") !== undefined, "B to receive the restored edits");
-    assert.equal(findCard(b.sync.doc, "seed-ship")?.card.title, "Renamed offline");
+    await until(() => b.settled() && b.title("offline-card") !== undefined, "B to receive the restored edits");
+    assert.equal(b.title("seed-ship"), "Renamed offline");
     assert.deepEqual(b.board(), f.serverBoard());
     await tab.sync();
-    assert.equal(findCard(tab.doc, "offline-card")?.card.title, "Typed offline", "the second tab receives them too");
+    assert.equal(edits(tab.doc).title("offline-card"), "Typed offline", "the second tab receives them too");
   });
 
   it("serves fixed ESM assets and the sync routes, and closes idempotently", async (t) => {
@@ -319,7 +327,7 @@ describe("Kanban board over HTTP", { timeout: 30_000 }, () => {
     const commits = await fetch(f.host.url + "/sync/commits?since=0");
     assert.equal(commits.status, 200);
     const seeded: unknown = await commits.json();
-    assert.ok(Array.isArray(seeded) && seeded.length === SEED_CARDS.length);
+    assert.ok(Array.isArray(seeded) && seeded.length === 1, "the seed is one server write");
     await f.host.close(); await f.host.close();
   });
 

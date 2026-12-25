@@ -1,19 +1,14 @@
 // @ts-check
-import { COLUMNS } from "./board.js";
+import { COLUMNS, isColumn } from "./board.js";
 
 /** @typedef {import("./board.js").Column} Column */
 /** @typedef {{
  *   fetch: typeof fetch,
- *   selected: () => { column: Column, card: import("./board.js").Card } | undefined,
+ *   selected: () => { id: string, column: Column } | undefined,
  * }} Writer */
 /** @typedef {{id: string, title: string, fromColumn: Column, toColumn: Column} & (
  *   {status: "pending" | "applied"} | {status: "conflict", currentColumn: Column | null, reason: string}
  * )} MoveProposal */
-
-/** @param {unknown} value @returns {value is Column} */
-function isColumn(value) {
-  return COLUMNS.some((column) => column === value);
-}
 
 /** @param {unknown} value @returns {MoveProposal | null} */
 function readProposal(value) {
@@ -141,7 +136,7 @@ export function mountMoveProposal(root, url, documentId, writers, columnNames) {
       return;
     }
     void request("/proposal", { writer, body: {
-      cardId: selected.card.id, fromColumn: selected.column, toColumn,
+      cardId: selected.id, fromColumn: selected.column, toColumn,
       ...(revising === undefined ? {} : { replaces: revising.id }),
     } });
   });

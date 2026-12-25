@@ -1,16 +1,23 @@
-import type { DocumentOperation, ServerResolveContext } from "@articollab/core";
+import type { ServerCheck } from "@articollab/core";
 import type { Shape } from "./board.js";
 
-type Operation = DocumentOperation<Shape>;
-
 /**
- * Drops a title, column or vote for a card that is no longer on the board, unless the same batch
- * adds the card back; otherwise a late edit would recreate data for a deleted card. Not authorization.
+ * Votes belong to a card. The actions keep to this, but an undo is a plain edit, and a modified page
+ * can send any. Each check reads only the keys that changed. Not authorization.
  */
-export function resolveBoard({ batch, snapshot }: ServerResolveContext<Shape>): readonly Operation[] {
-  const present = new Set(snapshot.data.order.values);
-  for (const operation of batch.operations) if (operation.type === "list/insert") present.add(operation.value);
-  const kept = batch.operations.filter((operation) =>
-    (operation.type !== "map/set" && operation.type !== "counterMap/add") || present.has(operation.key));
-  return kept.length === batch.operations.length ? batch.operations : kept;
-}
+export const checks = {
+  /** A vote for a card that is gone; the same code as the actions'. */
+  cardGone: {
+    paths: ["votes"],
+    test({ after, changedKeys, reject }) {
+      for (const id of changedKeys("votes")) if (after.votes.get(id) !== 0 && !after.cards.has(id)) reject({ id });
+    },
+  },
+  /** A deletion that leaves votes behind, such as undoing the addition of a card others voted for. */
+  cardHasVotes: {
+    paths: ["cards"],
+    test({ after, changedKeys, reject }) {
+      for (const id of changedKeys("cards")) if (after.votes.get(id) !== 0 && !after.cards.has(id)) reject({ id });
+    },
+  },
+} satisfies Record<string, ServerCheck<Shape>>;

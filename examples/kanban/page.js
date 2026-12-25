@@ -4,17 +4,13 @@ import { connectSync, createHttpTransport } from "@articollab/sync";
 import { createOfflineSwitch, describeSync } from "../shared/sync-ui.js";
 import { clearWriterStores, openWriterStore, readDocumentId } from "../shared/writer-store.js";
 import { mountMoveProposal } from "./proposal-panel.js";
-import {
-  addCard, Board, cardFor, cardsIn, COLUMNS, createSelection, deleteCard, findCard, moveCard, onDroppedEdits, renameCard,
-  voteCard,
-} from "./board.js";
+import { actions, Board, cardsIn, COLUMNS, createSelection, describeRefusal } from "./board.js";
 
-/** @typedef {import("./board.js").Card} Card */
 /** @typedef {import("./board.js").Column} Column */
 /** @typedef {import("@articollab/sync").SyncClient<import("./board.js").Shape>} BoardSync */
 
 const COLUMN_NAMES = { todo: "To do", doing: "Doing", done: "Done" };
-const ACTIONS = /** @type {const} */ ([
+const BUTTONS = /** @type {const} */ ([
   ["left", "←", "Move to the previous column"], ["up", "↑", "Move up"], ["down", "↓", "Move down"],
   ["right", "→", "Move to the next column"], ["delete", "✕", "Delete"],
 ]);
@@ -30,54 +26,44 @@ function element(tag, className, text) {
   return node;
 }
 
-/** @param {Card} card @param {number} votes */
-function renderCard(card, votes) {
+/** An empty row for a card; `updateRow()` fills it in. @param {string} id */
+function createRow(id) {
   const item = element("li", "card");
   item.draggable = true;
-  const actions = element("span", "actions");
+  item.dataset.cardId = id;
+  const buttons = element("span", "actions");
   const vote = element("button", "vote");
   vote.type = "button";
   vote.dataset.action = "vote";
-  for (const [action, symbol] of ACTIONS) {
+  for (const [action, symbol] of BUTTONS) {
     const button = element("button", undefined, symbol);
     button.type = "button";
     button.dataset.action = action;
-    actions.append(button);
+    buttons.append(button);
   }
   const head = element("span", "head");
   const select = element("button", "title");
   select.type = "button";
   head.append(select, vote);
-  item.append(head, actions);
-  updateCard(item, card);
-  updateVotes(item, votes);
+  item.append(head, buttons);
   return item;
 }
 
-/** Shows a card's vote count. @param {Element} item @param {number} votes */
-function updateVotes(item, votes) {
-  const button = item.querySelector("button.vote");
-  if (!(item instanceof HTMLLIElement) || !(button instanceof HTMLButtonElement)) return;
+/** Shows a card in its row, in place, so a focused button survives.
+ * @param {HTMLLIElement} item @param {string} title @param {number} votes */
+function updateRow(item, title, votes) {
+  if (item.dataset.title === title && item.dataset.votes === String(votes)) return;
+  item.dataset.title = title;
   item.dataset.votes = String(votes);
-  button.textContent = `👍 ${votes}`;
-  button.setAttribute("aria-label", `Vote for ${item.getAttribute("data-title") ?? "this card"}: ${votes} ${votes === 1 ? "vote" : "votes"}`);
-}
-
-/** Updates a card in place, so a focused button survives. An acknowledgement that adopts a decoded
- * copy of this writer's own card is reported as a set; an equal card changes nothing.
- * @param {Element} item @param {Card} card */
-function updateCard(item, card) {
-  if (!(item instanceof HTMLLIElement) || (item.dataset.cardId === card.id && item.dataset.title === card.title)) return;
-  item.dataset.cardId = card.id;
-  item.dataset.title = card.title;
-  const title = item.querySelector(".title");
-  if (title !== null) title.textContent = card.title;
-  for (const button of item.querySelectorAll("button[data-action]")) {
-    const label = ACTIONS.find(([action]) => action === button.getAttribute("data-action"))?.[2];
-    if (label !== undefined) button.setAttribute("aria-label", `${label}: ${card.title}`);
+  const name = item.querySelector(".title"), vote = item.querySelector(".vote");
+  if (name !== null) name.textContent = title;
+  if (vote !== null) {
+    vote.textContent = `👍 ${votes}`;
+    vote.setAttribute("aria-label", `Vote for ${title}: ${votes} ${votes === 1 ? "vote" : "votes"}`);
   }
-  // The vote button's label names the title too.
-  updateVotes(item, Number(item.dataset.votes ?? 0));
+  for (const [action, , label] of BUTTONS) {
+    item.querySelector(`button[data-action="${action}"]`)?.setAttribute("aria-label", `${label}: ${title}`);
+  }
 }
 
 /** The drop gap: before the first card whose middle is below the pointer.
@@ -192,8 +178,6 @@ function mountWriter(parent, name, sync, network, slot, restored = 0) {
 
   /** @type {Map<Column, HTMLOListElement>} */
   const lists = new Map();
-  /** @type {(() => void)[]} */
-  const cleanups = [];
   for (const column of COLUMNS) {
     const container = element("section", "column");
     container.dataset.column = column;
@@ -206,7 +190,12 @@ function mountWriter(parent, name, sync, network, slot, restored = 0) {
     form.append(input, add);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      act(() => { const card = addCard(doc, column, input.value); input.value = ""; selection.select(card.id); });
+      act(() => {
+        const id = crypto.randomUUID();
+        doc.act(actions.addCard, { id, title: input.value.trim(), column });
+        input.value = "";
+        selection.select(id);
+      });
     });
     const list = element("ol", "cards");
     list.dataset.column = column;
@@ -225,12 +214,10 @@ function mountWriter(parent, name, sync, network, slot, restored = 0) {
     for (const column of COLUMNS) {
       const list = lists.get(column);
       if (list === undefined) continue;
-      const ids = cardsIn(doc, column);
+      const ids = cardsIn(doc.state, column);
       ids.forEach((id, index) => {
-        const existing = rows.get(id);
-        rows.delete(id);
-        const item = existing ?? renderCard(cardFor(doc, id), doc.state.votes.get(id));
-        if (existing !== undefined) updateCard(item, cardFor(doc, id));
+        const item = rows.get(id) ?? createRow(id);
+        updateRow(item, doc.state.cards.get(id)?.title ?? "", doc.state.votes.get(id));
         if (list.children[index] !== item) list.insertBefore(item, list.children[index] ?? null);
       });
       // Rows past the column's cards belong to another column, which re-attaches them, or were deleted.
@@ -258,9 +245,7 @@ function mountWriter(parent, name, sync, network, slot, restored = 0) {
   undoButton.type = "button"; redoButton.type = "button";
   undoButton.setAttribute("aria-keyshortcuts", "Control+Z Meta+Z");
   redoButton.setAttribute("aria-keyshortcuts", "Control+Shift+Z Meta+Shift+Z Control+Y");
-  const discard = element("button", undefined, "Discard blocked edits");
-  discard.type = "button"; discard.hidden = true;
-  controls.append(undoButton, redoButton, offlineLabel, discard);
+  controls.append(undoButton, redoButton, offlineLabel);
   const message = element("p", "message");
   message.setAttribute("aria-live", "polite");
   const notices = element("ul", "notices");
@@ -268,7 +253,7 @@ function mountWriter(parent, name, sync, network, slot, restored = 0) {
   section.append(heading, identity, board, controls, message, notices);
   parent.append(section);
 
-  const selection = createSelection(doc);
+  const selection = createSelection(doc.state);
   // This writer's own edits only: undo never reverts what the other writer changed since.
   const history = createUndoManager(doc);
   let stopped = false, scheduled = false;
@@ -293,17 +278,17 @@ function mountWriter(parent, name, sync, network, slot, restored = 0) {
     scheduled = false;
     if (stopped) return;
     renderColumns();
-    const current = selection.resolve();
+    const current = selection.current();
     for (const item of columns.querySelectorAll("li.card")) {
       if (!(item instanceof HTMLLIElement)) continue;
-      if (item.dataset.cardId === current?.card.id) item.setAttribute("aria-current", "true");
+      if (item.dataset.cardId === current) item.setAttribute("aria-current", "true");
       else item.removeAttribute("aria-current");
     }
     editor.hidden = current === undefined;
-    if (current !== undefined && (editing !== current.card.id || document.activeElement !== titleInput)) {
-      titleInput.value = current.card.title;
+    if (current !== undefined && (editing !== current || document.activeElement !== titleInput)) {
+      titleInput.value = doc.state.cards.get(current)?.title ?? "";
     }
-    editing = current?.card.id;
+    editing = current;
     if (refocus !== undefined) {
       const item = columns.querySelector(`li[data-card-id="${CSS.escape(refocus.cardId)}"]`);
       const button = item?.querySelector(`button[data-action="${refocus.action}"]`);
@@ -312,27 +297,23 @@ function mountWriter(parent, name, sync, network, slot, restored = 0) {
     }
   }
 
-  /** @param {string} action @param {string} cardId */
-  function runAction(action, cardId) {
+  /** @param {string} action @param {string} id */
+  function runAction(action, id) {
+    const card = doc.state.cards.get(id);
+    if (card === undefined) return;
+    const { column } = card, cards = cardsIn(doc.state, column), index = cards.indexOf(id);
     act(() => {
-      const found = findCard(doc, cardId);
-      if (found === undefined) return;
-      const position = COLUMNS.indexOf(found.column);
-      const length = cardsIn(doc, found.column).length;
-      if (action === "delete") { selection.select(cardId); deleteCard(doc, cardId); return; }
-      if (action === "vote") {
-        voteCard(doc, cardId);
-        refocus = { cardId, action };
-        return;
+      refocus = { cardId: id, action };
+      if (action === "vote") { doc.act(actions.voteCard, { id }); return; }
+      selection.select(id);
+      if (action === "delete") { doc.act(actions.deleteCard, { id }); return; }
+      // A move names the card to go before, which stays right when others add cards.
+      if (action === "up" && index > 0) doc.act(actions.moveCard, { id, column, before: cards[index - 1] ?? null });
+      if (action === "down" && index < cards.length - 1) doc.act(actions.moveCard, { id, column, before: cards[index + 2] ?? null });
+      const next = COLUMNS[COLUMNS.indexOf(column) + (action === "left" ? -1 : action === "right" ? 1 : 0)];
+      if (next !== undefined && next !== column) {
+        doc.act(actions.moveCard, { id, column: next, before: cardsIn(doc.state, next)[index] ?? null });
       }
-      if (action === "up" && found.index > 0) moveCard(doc, cardId, found.column, found.index - 1);
-      if (action === "down" && found.index < length - 1) moveCard(doc, cardId, found.column, found.index + 2);
-      const next = COLUMNS[position + (action === "left" ? -1 : action === "right" ? 1 : 0)];
-      if (next !== undefined && next !== found.column) {
-        moveCard(doc, cardId, next, Math.min(found.index, cardsIn(doc, next).length));
-      }
-      selection.select(cardId);
-      refocus = { cardId, action };
     });
   }
 
@@ -348,11 +329,8 @@ function mountWriter(parent, name, sync, network, slot, restored = 0) {
   /** @param {SubmitEvent} event */
   function onRename(event) {
     event.preventDefault();
-    const cardId = selection.cardId;
-    if (cardId === undefined) return;
-    act(() => {
-      if (!renameCard(doc, cardId, titleInput.value)) message.textContent = "That card no longer exists.";
-    });
+    const id = selection.current();
+    if (id !== undefined) act(() => { doc.act(actions.renameCard, { id, title: titleInput.value.trim() }); });
   }
 
   // Native drag and drop within this writer's board.
@@ -390,9 +368,10 @@ function mountWriter(parent, name, sync, network, slot, restored = 0) {
     const column = COLUMNS.find((candidate) => candidate === list?.dataset.column);
     if (list === undefined || cardId === undefined || column === undefined) return;
     event.preventDefault();
-    const index = dropIndex(list, event.clientY);
+    const row = list.children[dropIndex(list, event.clientY)];
     clearDrop();
-    act(() => { moveCard(doc, cardId, column, index); selection.select(cardId); });
+    const before = row instanceof HTMLLIElement ? row.dataset.cardId ?? null : null;
+    act(() => { doc.act(actions.moveCard, { id: cardId, column, before }); selection.select(cardId); });
   }
   function onDragEnd() {
     dragging = undefined;
@@ -407,8 +386,7 @@ function mountWriter(parent, name, sync, network, slot, restored = 0) {
     const shown = describeSync(sync.status, sync.push, network.offline);
     badge.textContent = shown.text;
     badge.dataset.state = shown.state;
-    discard.hidden = sync.status !== "blocked";
-    board.disabled = ["blocked", "gap", "failed", "closed"].includes(sync.status);
+    board.disabled = ["gap", "failed", "closed"].includes(sync.status);
     undoButton.disabled = board.disabled || !history.canUndo;
     redoButton.disabled = board.disabled || !history.canRedo;
     if (sync.status === "failed") {
@@ -433,25 +411,11 @@ function mountWriter(parent, name, sync, network, slot, restored = 0) {
   }
 
   const stopChange = doc.on("change", () => { refresh(); schedule(); });
-  // Edits the server dropped because another writer deleted the card first; not the ones this writer cancels.
-  let cancelling = false;
-  const stopDropped = onDroppedEdits(doc, (text) => { if (!cancelling) notify(text); });
-  cleanups.push(doc.state.order.observe(schedule), doc.state.columns.observe(schedule));
-  // Titles live in `titles`: update the card's row in place, wherever it is.
-  cleanups.push(doc.state.titles.observe(({ changes }) => {
-    for (const change of changes) {
-      if (change.type !== "set") continue;
-      const item = columns.querySelector(`li[data-card-id="${CSS.escape(change.key)}"]`);
-      if (item !== null) updateCard(item, { id: change.key, title: change.value });
-    }
-  }));
-  // Votes live in `votes`: update the count in place; a concurrent vote adds to it rather than replacing it.
-  cleanups.push(doc.state.votes.observe(({ changes }) => {
-    for (const change of changes) {
-      const item = columns.querySelector(`li[data-card-id="${CSS.escape(change.key)}"]`);
-      if (item !== null) updateVotes(item, change.value);
-    }
-  }));
+  // Edits the server refused, from undo and from before a reload too.
+  const stopTransform = doc.on("transform", (event) => {
+    const refusal = describeRefusal(event);
+    if (refusal !== undefined) notify(refusal);
+  });
   renderColumns();
   const stopStatus = sync.on("status", refresh), stopPush = sync.on("push", refresh);
   const onUndo = () => { act(() => { history.undo(); }); };
@@ -472,10 +436,6 @@ function mountWriter(parent, name, sync, network, slot, restored = 0) {
     refresh();
     if (!offline.checked) sync.sync().catch(() => {}); // Like the browser's online event.
   };
-  const onDiscard = () => {
-    cancelling = true;
-    sync.rejectPending().catch(() => {}).finally(() => { cancelling = false; refresh(); });
-  };
   columns.addEventListener("click", onClick);
   undoButton.addEventListener("click", onUndo);
   redoButton.addEventListener("click", onRedo);
@@ -486,18 +446,19 @@ function mountWriter(parent, name, sync, network, slot, restored = 0) {
   columns.addEventListener("dragend", onDragEnd);
   editor.addEventListener("submit", onRename);
   offline.addEventListener("change", onOffline);
-  discard.addEventListener("click", onDiscard);
   refresh();
   if (restored > 0) notify(`Restored ${restored} unsent ${restored === 1 ? "edit" : "edits"} from before a reload or from a closed tab; they are sent once this writer is online.`);
 
   return {
     fetch: network.fetch,
-    selected: () => selection.cardId === undefined ? undefined : findCard(doc, selection.cardId),
+    selected() {
+      const id = selection.current(), card = id === undefined ? undefined : doc.state.cards.get(id);
+      return id === undefined || card === undefined ? undefined : { id, column: card.column };
+    },
     close() {
       stopped = true;
       sync.close();
-      for (const cleanup of cleanups) cleanup();
-      stopChange(); stopDropped(); stopHistory(); history.destroy(); stopStatus(); stopPush();
+      stopChange(); stopTransform(); stopHistory(); history.destroy(); stopStatus(); stopPush();
       clearTimeout(refreshing);
       columns.removeEventListener("click", onClick);
       undoButton.removeEventListener("click", onUndo);
@@ -509,7 +470,6 @@ function mountWriter(parent, name, sync, network, slot, restored = 0) {
       columns.removeEventListener("dragend", onDragEnd);
       editor.removeEventListener("submit", onRename);
       offline.removeEventListener("change", onOffline);
-      discard.removeEventListener("click", onDiscard);
     },
   };
 }
