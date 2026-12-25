@@ -5,7 +5,7 @@
  *
  * Adaptations: typed string-key ESM subset; no custom hash; unordered entry traversal only;
  * undefined represents empty nodes/array slots; native array copy/splice;
- * Object.is value equality; unique object edit tokens; finally-scoped transients.
+ * Object.is value equality; unique object edit tokens; finally-scoped transients; changedKeys().
  *
  * The MIT License (MIT)
  * Copyright (C) 2016 Matt Bierner
@@ -262,6 +262,48 @@ function modify<V>(
   throw new Error("Unknown HAMT node");
 }
 
+function* leaves<V>(root: Node<V> | undefined): IterableIterator<Leaf<V>> {
+  const stack = root === undefined ? [] : [root];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    switch (node.type) {
+      case 1: yield node; break;
+      case 2: yield* node.children; break;
+      case 3: stack.push(...node.children); break;
+      case 4: for (const child of node.children) if (child !== undefined) stack.push(child); break;
+    }
+  }
+}
+
+function isBranch<V>(node: Node<V> | undefined): node is IndexedNode<V> | ArrayNode<V> {
+  return node?.type === 3 || node?.type === 4;
+}
+
+function childAt<V>(node: IndexedNode<V> | ArrayNode<V>, slot: number): Node<V> | undefined {
+  if (node.type === 4) return node.children[slot];
+  const bit = 1 << slot;
+  return node.mask & bit ? node.children[bitmapIndex(node.mask, bit)] : undefined;
+}
+
+/** Adds the keys that differ to `changed`; false once there are more than `limit`. */
+function compareNodes<V>(left: Node<V> | undefined, right: Node<V> | undefined, limit: number, changed: string[]): boolean {
+  if (left === right) return true;
+  if (isBranch(left) && isBranch(right)) {
+    for (let slot = 0; slot <= MASK; slot++) {
+      if (!compareNodes(childAt(left, slot), childAt(right, slot), limit, changed)) return false;
+    }
+    return true;
+  }
+  const before = new Map<string, V>();
+  for (const { key, value } of leaves(left)) before.set(key, value);
+  for (const { key, value } of leaves(right)) {
+    if (!before.has(key) || !Object.is(before.get(key), value)) changed.push(key);
+    before.delete(key);
+  }
+  for (const key of before.keys()) changed.push(key);
+  return changed.length <= limit;
+}
+
 /** Internal string-key persistent map. Callers own ordering: IdList for List/Text, sorted keys for Map. */
 export class HamtMap<V> {
   private root: Node<V> | undefined;
@@ -317,17 +359,16 @@ export class HamtMap<V> {
 
   /** Every entry once, in no particular order. */
   *entries(): IterableIterator<[string, V]> {
-    if (this.root === undefined) return;
-    const stack: Node<V>[] = [this.root];
-    while (stack.length > 0) {
-      const node = stack.pop()!;
-      switch (node.type) {
-        case 1: yield [node.key, node.value]; break;
-        case 2: for (const child of node.children) yield [child.key, child.value]; break;
-        case 3: stack.push(...node.children); break;
-        case 4: for (const child of node.children) if (child !== undefined) stack.push(child); break;
-      }
-    }
+    for (const { key, value } of leaves(this.root)) yield [key, value];
+  }
+
+  /**
+   * The keys that `other` adds, removes or gives another value, or undefined for more than `limit`.
+   * It skips the nodes that two versions of one map share, so a few edits apart is fast at any size.
+   */
+  changedKeys(other: HamtMap<V>, limit: number): readonly string[] | undefined {
+    const changed: string[] = [];
+    return compareNodes(this.root, other.root, limit, changed) ? changed : undefined;
   }
 
   /** Draft updates are scoped to this callback; async/nested mutation is unsupported. */

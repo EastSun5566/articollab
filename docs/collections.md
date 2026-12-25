@@ -150,6 +150,33 @@ A rejected batch can leave a later pending batch that built on it, such as a Lis
 
 Map updates have no `discard` event: a `set` is never a no-op, because it recreates a deleted key. If an application should not recreate a key, for example a deleted record's field, its server policy must drop that `set`; the writer learns of it through [`transform`](server-wire.md#accept-transform-or-reject). To follow changes, subscribe with `observe()`; see [Update a view from a Map](transactions.md#update-a-view-from-a-map).
 
+### Group and order the keys
+
+To show the cards of one column, you could go through the whole Map. An index finds them without that, however large the Map is. Say what to group by and, optionally, what to order by:
+
+```ts
+import { defineDocument, defineIndex, map } from "@articollab/core";
+
+type Card = { title: string; column: string; rank: number };
+const Board = defineDocument({ cards: map<Card>() });
+const byColumn = defineIndex<Card>({ by: (card) => card.column, order: (card) => card.rank });
+
+doc.state.cards.set("c1", { title: "Draft", column: "todo", rank: 2 });
+doc.state.cards.set("c2", { title: "Review", column: "todo", rank: 1 });
+console.log(doc.state.cards.group(byColumn, "todo")); // ["c2", "c1"]
+
+doc.state.cards.update("c2", { column: "done" });
+console.log(doc.state.cards.group(byColumn, "todo")); // ["c1"]
+```
+
+`group()` returns keys; read a value with `get(key)`. It reads the document as it is at that moment, so it works the same on the page, inside a transaction, in an [action](actions.md), and in a server [policy or check](server-wire.md).
+
+- `by` returns one group, an array of groups, such as a card's tags, or `undefined` to leave the value out.
+- `order` returns a number or a string. For any other order, pass `compare: (left, right) => number` instead. Where values are equal, their keys decide, so every replica lists them in the same order.
+- Both must depend only on the value they are given.
+- Define an index once, outside the function that reads it. A new index has to go through the whole Map; the same one only looks at what changed since it was last read.
+- An index is not sent or saved. You can add or change one at any time, and data already stored needs no migration.
+
 ## Counter: additions that all count
 
 A Value records the number a writer set, so two writers who each turn 1 into 2 leave 2: one increment is lost. A Counter records what each writer added, and the server adds every addition in order, so pending additions replay on top of everyone else's. `counter(initialValue = 0)` holds one integer; `counterMap()` holds one integer per string key, such as votes per card:

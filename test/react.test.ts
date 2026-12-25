@@ -5,7 +5,7 @@ import { act, createElement, StrictMode, useLayoutEffect, type ReactNode } from 
 import { createRoot } from "react-dom/client";
 
 import {
-  counter, counterMap, createClient, createServer, createUndoManager, defineDocument, list, map, text, value,
+  counter, counterMap, createClient, createServer, createUndoManager, defineDocument, defineIndex, list, map, text, value,
   type ClientBatch, type ClientDocument, type DocumentOperation,
 } from "@articollab/core";
 import {
@@ -218,6 +218,21 @@ describe("useDocument", () => {
     assert.equal(titles.last, before, "equal titles keep their identity");
     act(() => { doc.state.likes.add(1); });
     assert.equal(done.seen.length, 2);
+  });
+
+  it("re-renders a component for its own group of a Map only", (t) => {
+    const { writer, sync } = network();
+    const doc = writer().doc, other = writer().doc;
+    const byList = defineIndex<string>({ by: (tag) => tag.split(":")[0], order: (tag) => tag });
+    const home = probe(() => useDocument(doc, (state) => state.tags.group(byList, "home")));
+    const work = probe(() => useDocument(doc, (state) => state.tags.group(byList, "work")));
+    render(t, [createElement(home.Probe, { key: 1 }), createElement(work.Probe, { key: 2 })]);
+    act(() => { doc.state.tags.set("a", "home:b"); });
+    act(() => { other.state.tags.set("b", "home:a"); sync(); });
+    assert.deepEqual(home.seen, [[], ["a"], ["b", "a"]]);
+    assert.deepEqual(work.seen, [[]], "the other group did not change");
+    act(() => { doc.state.tags.set("a", "work:b"); });
+    assert.deepEqual([home.last, work.last], [["b"], ["a"]]);
   });
 
   it("keeps a nested result stable between reads, so React never sees an uncached snapshot", (t) => {

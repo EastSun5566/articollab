@@ -165,4 +165,24 @@ describe("vendored HAMT", () => {
     const single = HamtMap.empty<number>().set("only", 1);
     assert.deepEqual([...single.entries()], [["only", 1]]);
   });
+
+  it("finds the keys that differ between two versions, up to a limit", () => {
+    const keys = ["AaAa", "AaBB", "BBAa", "BBBB", ...Array.from({ length: 300 }, (_, index) => `key-${index}`)];
+    let seed = 7;
+    const pick = (n: number) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return (seed >>> 8) % n; };
+    const versions = [HamtMap.empty<number>()];
+    // Sizes from empty to full and back pass through every node type, and versions share some nodes or none.
+    for (let step = 0; step < 1_500; step++) {
+      const key = keys[pick(step % 300 < 100 ? 6 : keys.length)]!, last = versions.at(-1)!;
+      versions.push(pick(5) < (step % 600 < 300 ? 4 : 1) ? last.set(key, pick(3)) : last.delete(key));
+    }
+    for (let step = 0; step < 1_500; step++) {
+      const left = versions[pick(versions.length)]!;
+      const right = step % 2 === 0 ? versions[pick(versions.length)]! : versions[Math.min(versions.length - 1, versions.indexOf(left) + pick(20))]!;
+      const expected = keys.filter((key) => left.get(key) !== right.get(key)).toSorted();
+      assert.deepEqual(left.changedKeys(right, Infinity)?.toSorted(), expected);
+      assert.deepEqual(left.changedKeys(right, expected.length)?.toSorted(), expected);
+      if (expected.length > 0) assert.equal(left.changedKeys(right, expected.length - 1), undefined);
+    }
+  });
 });
