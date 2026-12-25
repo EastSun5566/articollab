@@ -4,6 +4,7 @@ import { isJsonObject, jsonEquals, validateJsonValue } from "./json.ts";
 import { checkPayload, PayloadValidationError, type PayloadSchema } from "./payload.ts";
 import { CollectionObservers, type ObserverTargets } from "./observe.ts";
 import { compareKeys, MapIndex, MapIndexes } from "./map-index.ts";
+import { isRank, rankBetween } from "./rank.ts";
 
 export interface MapSetOperation<
   Path extends string = string,
@@ -113,6 +114,12 @@ export interface MapCollection<T extends JsonValue> extends Iterable<[string, T]
    * key where that is equal. The array is frozen, and stays the same one while the group does.
    */
   group(index: MapIndex<T>, name: string): readonly string[];
+  /**
+   * A rank that puts `key` in a group right before the key `before`, or last if `before` is absent
+   * or not in the group. Write it, with the group, to the field the index's `order` reads. `key`
+   * keeps its rank if it is there already. Ranks of other keys never change.
+   */
+  rankIn(index: MapIndex<T>, name: string, key: string, before?: string | null): string;
   /** A new plain object with the visible entries. */
   toObject(): Record<string, T>;
   /** Subscribes from the current view; changes are sorted by key. */
@@ -473,6 +480,23 @@ export class RuntimeMap<T extends JsonValue> implements MapCollection<T> {
     if (!(index instanceof MapIndex)) throw new TypeError("group() needs an index from defineIndex()");
     if (typeof name !== "string") throw new TypeError(`Group names must be strings: ${String(name)}`);
     return this.current.group(index, name);
+  }
+
+  rankIn(index: MapIndex<T>, name: string, key: string, before: string | null = null): string {
+    requireKey(key);
+    const keys = this.group(index, name), here = keys.indexOf(key);
+    const target = before === null ? -1 : keys.indexOf(before), end = target === -1 ? keys.length : target;
+    // Any writer can store any string: skip what is not a rank, and keep equal ones on one side.
+    const rankAt = (at: number, below: string | null): string | null => {
+      const rank = index.orderOf(this.current.get(keys[at]!)!);
+      if (typeof rank !== "string") throw new TypeError("rankIn() needs an index whose order is a string");
+      return isRank(rank) && (below === null || rank < below) ? rank : null;
+    };
+    let high: string | null = null, low: string | null = null;
+    for (let at = end; high === null && at < keys.length; at++) if (at !== here) high = rankAt(at, null);
+    for (let at = end - 1; low === null && at >= 0; at--) if (at !== here) low = rankAt(at, high);
+    const current = here === -1 ? null : rankAt(here, high);
+    return current !== null && (low === null || low < current) ? current : rankBetween(low, high, key);
   }
 
   toObject(): Record<string, T> {

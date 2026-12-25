@@ -60,6 +60,7 @@ export {
   type MapUpdateOperation,
   type MapUpdateOptions,
 } from "./map.ts";
+export { rankBetween } from "./rank.ts";
 export { defineIndex, type MapIndex, type MapIndexDefinition } from "./map-index.ts";
 
 export {

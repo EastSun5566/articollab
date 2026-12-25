@@ -49,6 +49,7 @@ Import from `"@articollab/core"`; internal modules and example helpers are not p
 | `moveBlocks(index, count, to)` on Text | Move paragraphs, with their marks, embeds and attributes, to right before another paragraph or to the end. |
 | `doc.state.items.observe(listener)` | Opt-in visible List moves, splices and in-place sets; returns an unsubscribe function. |
 | `defineIndex({ by, order? })`, `defineIndex({ by, compare })` | Describes how to group and order a Map's keys for its `group()`; see [Map](#map). |
+| `rankBetween(low, high, key)` | A string that sorts between two others, for ordering by hand; see [Map](#map). |
 | `doc.state.settings.observe(listener)` | Opt-in visible Map sets and deletes, with previous values; returns an unsubscribe function. |
 | `doc.state.votes.observe(listener)` | Opt-in visible `counterMap()` changes, each key's new and previous count; returns an unsubscribe function. |
 | `cursorAt(index, bind?)`, `cursorIndex(cursor)` on Text and List | Stable gap positions: create a frozen cursor, then resolve its current index or `undefined`. |
@@ -111,7 +112,7 @@ The entrypoint also exports these types, grouped by role rather than implementat
 | `Value<T>` | `.value` | `.value = next` or `.set(next)`; replace the whole JSON value. |
 | `List<T>` | `.length`, `.get(index)`, `.values()`, `.toArray()`, iteration | `.insert(index, value)`, `.push(value)`, `.delete(index)`; `.set(index, value)` updates one element and `.move(from, to)` repositions it, both without changing its ID. |
 | `Text` | `.length`, `.values()`, `.toString()`, iteration, `.attributesAt(index)`, `.toDelta(index?, count?)`, `.blockAt(index)`, `.blocks(index?, count?)` | `.insert(index, string)`, `.delete(index, count = 1)`, `.format(index, count, key, value)`, `.formatBlocks(index, count, key, value)`, `.moveBlocks(index, count, to)`; Unicode code points. |
-| `MapCollection<T>` | `.size`, `.get(key)`, `.has(key)`, `.keys()`, `.values()`, `.entries()`, `.group(index, name)`, `.toObject()`, iteration of `[key, value]` | `.set(key, value)`, `.update(key, fields, { expect })`, `.delete(key)`, `.clear()`; each key holds one JSON value, and `update` changes some top-level fields of an object value. |
+| `MapCollection<T>` | `.size`, `.get(key)`, `.has(key)`, `.keys()`, `.values()`, `.entries()`, `.group(index, name)`, `.rankIn(index, name, key, before?)`, `.toObject()`, iteration of `[key, value]` | `.set(key, value)`, `.update(key, fields, { expect })`, `.delete(key)`, `.clear()`; each key holds one JSON value, and `update` changes some top-level fields of an object value. |
 | `Counter` | `.value` | `.add(delta)`; a safe integer. |
 | `CounterMap` | `.size`, `.get(key)`, `.has(key)`, `.keys()`, `.values()`, `.entries()`, `.toObject()`, iteration of `[key, count]` | `.add(key, delta)`, `.delete(key)`, `.clear()`; one safe integer per key, 0 when absent. |
 
@@ -257,6 +258,9 @@ The entrypoint also exports these types, grouped by role rather than implementat
 - `group(index, name)` returns the frozen array of keys whose values `index.by` puts in the group `name`, empty if there are none. `order` sorts numbers ascending before strings by UTF-16 code unit, `compare` like `Array.prototype.sort()`; equal values, or an index with neither, sort by key. The array keeps its identity from one read to the next while the group stays the same.
 - An index is built on its first read. A later read, on any version of the same document, calls `by` and `order` or `compare` only for values that changed since the last read, and for the ones they are compared with. After many changes at once it is built again.
 - `group()` throws `TypeError` for an index that `defineIndex()` did not make, a name that is not a string, and a wrong result of `by` or `order`. An error thrown by the index's own functions reaches the caller of `group()` and never affects an edit or a commit.
+- `rankIn(index, name, key, before?)` returns a rank that puts `key` in the group `name` right before the key `before`, or last if `before` is `null`, left out or not in the group. It writes nothing. `key` need not exist yet. If it is in the group and already there, or `before` is `key` itself, it returns the rank `key` has. It looks past values whose `order` is not a rank, and places `key` before all neighbors that share one. It throws `TypeError` for an index without `order`, or whose `order` is not a string.
+- `rankBetween(low, high, key)` returns a rank after `low` and before `high`, each a rank or `null` for no limit. It depends only on its arguments. `key` decides the last 4 characters. `low >= high` throws `RangeError`, and a string that is not a rank `TypeError`.
+- A rank is a letter that gives the length of an integer, its digits in base 62, and a fraction that does not end in 0. This is the format of [`fractional-indexing`](https://github.com/rocicorp/fractional-indexing), whose keys are valid ranks. Compare ranks by UTF-16 code unit, as `<` and `order` do, not with `localeCompare()`.
 - A Map snapshot is a frozen own-property object from key to value.
 
 #### Counter and `counterMap()`

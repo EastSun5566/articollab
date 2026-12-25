@@ -157,12 +157,12 @@ To show the cards of one column, you could go through the whole Map. An index fi
 ```ts
 import { defineDocument, defineIndex, map } from "@articollab/core";
 
-type Card = { title: string; column: string; rank: number };
+type Card = { title: string; column: string; due: number };
 const Board = defineDocument({ cards: map<Card>() });
-const byColumn = defineIndex<Card>({ by: (card) => card.column, order: (card) => card.rank });
+const byColumn = defineIndex<Card>({ by: (card) => card.column, order: (card) => card.due });
 
-doc.state.cards.set("c1", { title: "Draft", column: "todo", rank: 2 });
-doc.state.cards.set("c2", { title: "Review", column: "todo", rank: 1 });
+doc.state.cards.set("c1", { title: "Draft", column: "todo", due: 20 });
+doc.state.cards.set("c2", { title: "Review", column: "todo", due: 10 });
 console.log(doc.state.cards.group(byColumn, "todo")); // ["c2", "c1"]
 
 doc.state.cards.update("c2", { column: "done" });
@@ -176,6 +176,43 @@ console.log(doc.state.cards.group(byColumn, "todo")); // ["c1"]
 - Both must depend only on the value they are given.
 - Define an index once, outside the function that reads it. A new index has to go through the whole Map; the same one only looks at what changed since it was last read.
 - An index is not sent or saved. You can add or change one at any time, and data already stored needs no migration.
+
+### Let people order a group
+
+To let people drag a card to any place in a column, give each card a rank: a string that sorts between those of its neighbors. A move then writes only the card that moved. `rankIn()` makes the rank, for an index whose `order` reads it:
+
+```ts
+type Card = { title: string; column: string; rank: string };
+const Board = defineDocument({ cards: map<Card>() });
+const byColumn = defineIndex<Card>({ by: (card) => card.column, order: (card) => card.rank });
+
+const { cards } = doc.state;
+const place = (id: string, column: string, before: string | null) =>
+  ({ column, rank: cards.rankIn(byColumn, column, id, before) });
+
+cards.set("c1", { title: "Draft", ...place("c1", "todo", null) }); // Last.
+cards.set("c2", { title: "Review", ...place("c2", "todo", "c1") }); // Right before c1.
+cards.update("c1", place("c1", "done", null));
+```
+
+Write the group and the rank together, as here. Then another writer never sees a card in its new column at its old place.
+
+- **Say which card to go before, not a position.** Position 3 is another place once someone else has inserted a card. If the card to go before has left the column, the moved card goes last.
+- **Move cards in an [action](actions.md).** The server then finds the place in the column as it is by then.
+- **Ranks do not repeat.** Each holds a few characters made from the card's key, so two writers who drop different cards in one place, or an undo, do not leave two cards with the same rank. Only about 1 in 14 million pairs of keys share those characters. If two cards do have equal ranks, their keys decide the order, and a card placed between them goes before both.
+- **Ranks are short, but can grow.** A rank usually has 6 to 14 characters. Placing 1,000 cards one after another at the same spot between two others makes one of about 200.
+
+A rank that is not one, such as text a modified page wrote, does not stop anyone: `rankIn()` looks past it. To add many cards at once, for example in an import, pass each rank on to the next with `rankBetween(low, high, key)`, where `null` means no limit:
+
+```ts
+import { rankBetween } from "@articollab/core";
+
+let rank: string | null = null;
+for (const [id, title] of imported) {
+  rank = rankBetween(rank, null, id);
+  cards.set(id, { title, column: "todo", rank });
+}
+```
 
 ## Counter: additions that all count
 
