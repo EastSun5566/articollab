@@ -60,6 +60,8 @@ function statusText(status: SyncStatus): string {
     case "idle": return "Saved";
     case "syncing": return "Saving…";
     case "retrying": return "Offline: your edits are kept and sent when the connection returns";
+    // Only once authorize() in server/ returns readOnly for someone.
+    case "read-only": return "You can only read now: your unsent edits are kept";
     case "blocked": return "An edit could not be applied after a change from elsewhere";
     default: return `Stopped (${status}): reload the page`;
   }
