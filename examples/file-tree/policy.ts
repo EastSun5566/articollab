@@ -1,88 +1,72 @@
-import type { ServerResolveContext } from "@articollab/core";
-import { isWithin, ROOT, uniqueName, type Shape, type TreeOperation } from "./tree.js";
+import type { ServerCheck, ServerResolveContext } from "@articollab/core";
+import { childrenOf, isFolder, isName, isWithin, uniqueName, type Shape, type TreeNode, type TreeOperation } from "./tree.js";
 
 /**
- * Keeps the tree valid whatever writers send at the same time, by walking the batch in order
- * against the tree as the server has it:
- * - a move or create into a missing folder, a file or the node itself is dropped, with the new
- *   node's name and kind;
- * - a node's kind is set once: a change, such as a folder with children turning into a file, is dropped;
- * - a name taken in the folder becomes `name (2)`;
- * - a name or kind is deleted only with its node, so no node is left without one;
- * - deleting a folder also deletes whatever the server has below it.
+ * What keeps the tree a tree. The actions keep to it, but an undo is a plain edit, and a modified
+ * page can send any. The tree was valid before the batch, so only the nodes it changed can break it.
  * Not authorization.
  */
-export function resolveTree({ batch, snapshot }: ServerResolveContext<Shape>): readonly TreeOperation[] {
-  const parents = new Map(Object.entries(snapshot.data.parents));
-  const names = new Map(Object.entries(snapshot.data.names));
-  const kinds = new Map(Object.entries(snapshot.data.kinds));
-  const deletedByBatch = new Set(batch.operations.flatMap((operation) =>
-    operation.path === "parents" && operation.type === "map/delete" ? [operation.key] : []));
-  const kept: TreeOperation[] = [];
-  let changed = false;
+export const checks = {
+  /** A node in a folder that is gone, or in a file; the same code as the actions'. */
+  folderGone: {
+    paths: ["nodes"],
+    test({ after, changedKeys, reject }) {
+      for (const id of changedKeys("nodes")) {
+        const node = after.nodes.get(id);
+        if (node !== undefined && !isFolder(after, node.parent)) reject({ name: node.name });
+      }
+    },
+  },
+  /** A folder moved below itself; the same code as the actions'. */
+  insideItself: {
+    paths: ["nodes"],
+    test({ after, changedKeys, reject }) {
+      for (const id of changedKeys("nodes")) {
+        const node = after.nodes.get(id);
+        if (node !== undefined && isWithin(after, node.parent, id)) reject({ name: node.name });
+      }
+    },
+  },
+  /** A deletion that leaves nodes behind, such as undoing a folder that others have put files in. */
+  folderNotEmpty: {
+    paths: ["nodes"],
+    test({ after, before, changedKeys, reject }) {
+      for (const id of changedKeys("nodes")) {
+        if (!isFolder(after, id) && childrenOf(after, id).length > 0) reject({ name: before.nodes.get(id)?.name ?? id });
+      }
+    },
+  },
+} satisfies Record<string, ServerCheck<Shape>>;
 
-  const takenBeside = (id: string, parent: string) => {
-    const taken = new Set<string>();
-    for (const [other, of] of parents) if (of === parent && other !== id) taken.add(names.get(other) ?? "");
-    return taken;
-  };
-  /** Renames `id` if its name is taken where it now is. */
-  const keepUnique = (id: string) => {
-    const parent = parents.get(id), name = names.get(id);
-    if (parent === undefined || name === undefined) return;
-    const unique = uniqueName(takenBeside(id, parent), name);
-    if (unique === name) return;
-    names.set(id, unique);
-    kept.push({ type: "map/set", path: "names", key: id, value: unique });
-    changed = true;
-  };
-  const below = (id: string) => {
-    const found: string[] = [];
-    for (let queue = [id]; queue.length > 0;) {
-      const next = queue.shift()!;
-      for (const [child, of] of parents) if (of === next) { found.push(child); queue.push(child); }
-    }
-    return found;
-  };
-
+/**
+ * Gives a node a number where a plain edit leaves its name taken, as the actions do. A check would
+ * refuse the edit, and a refused undo cannot be repeated: a deleted folder could not come back once
+ * another has its name.
+ */
+export function resolveNames({ batch, state }: ServerResolveContext<Shape>): readonly TreeOperation[] {
+  /** The nodes the batch writes, as it leaves them. */
+  const written = new Map<string, TreeNode | undefined>();
   for (const operation of batch.operations) {
-    if (operation.path === "parents" && operation.type === "map/set") {
-      const target = operation.value;
-      const valid = (target === ROOT || (parents.has(target) && kinds.get(target) !== "file")) &&
-        !isWithin((node) => parents.get(node), target, operation.key);
-      if (!valid) { changed = true; continue; }
-      parents.set(operation.key, target);
-      kept.push(operation);
-      keepUnique(operation.key);
-    } else if (operation.type === "map/set") {
-      // A name or kind for a node that does not exist, including one whose create was just dropped.
-      if (!parents.has(operation.key)) { changed = true; continue; }
-      if (operation.path === "kinds") {
-        if (kinds.has(operation.key) && kinds.get(operation.key) !== operation.value) { changed = true; continue; }
-        kinds.set(operation.key, operation.value);
-        kept.push(operation);
-        continue;
-      }
-      const unique = uniqueName(takenBeside(operation.key, parents.get(operation.key)!), operation.value);
-      names.set(operation.key, unique);
-      kept.push(unique === operation.value ? operation : { ...operation, value: unique });
-      if (unique !== operation.value) changed = true;
-    } else if (operation.path === "parents") {
-      // Whatever other writers put below the folder goes with it.
-      const orphans = below(operation.key).filter((id) => !deletedByBatch.has(id));
-      for (const id of [operation.key, ...orphans]) { parents.delete(id); names.delete(id); kinds.delete(id); }
-      kept.push(operation);
-      for (const id of orphans) {
-        kept.push({ type: "map/delete", path: "parents", key: id }, { type: "map/delete", path: "names", key: id },
-          { type: "map/delete", path: "kinds", key: id });
-        changed = true;
-      }
-    } else {
-      // An undone create whose node another writer has since moved keeps its parent, so it keeps these too.
-      if (parents.has(operation.key)) { changed = true; continue; }
-      (operation.path === "names" ? names : kinds).delete(operation.key);
-      kept.push(operation);
-    }
+    const { key } = operation, node = written.has(key) ? written.get(key) : state.nodes.get(key);
+    written.set(key, operation.type === "map/set" ? operation.value : operation.type === "map/delete" || node === undefined
+      ? undefined : { ...node, ...operation.fields });
   }
-  return changed ? kept : batch.operations;
+  for (const [id, node] of written) {
+    const was = state.nodes.get(id);
+    if (was !== undefined && was.parent === node?.parent && was.name === node.name) written.delete(id); // Stays as it is.
+  }
+  const taken = new Map<string, Set<string>>();
+  const renames: TreeOperation[] = [];
+  for (const [id, node] of written) {
+    if (node === undefined || !isName(node.name)) continue; // Deleted, or refused by the schema.
+    let names = taken.get(node.parent);
+    if (names === undefined) {
+      const others = childrenOf(state, node.parent).filter((other) => !written.has(other));
+      taken.set(node.parent, names = new Set(others.map((other) => state.nodes.get(other)!.name)));
+    }
+    const name = uniqueName(names, node.name);
+    names.add(name);
+    if (name !== node.name) renames.push({ type: "map/update", path: "nodes", key: id, fields: { name } });
+  }
+  return renames.length === 0 ? batch.operations : [...batch.operations, ...renames];
 }

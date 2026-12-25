@@ -6,6 +6,7 @@
 - [Transactions and events](transactions.md)
 - [Server policy and wire data](server-wire.md)
 - [Actions](actions.md)
+- [Boards and file trees](boards-and-trees.md)
 - [Recovery](recovery.md)
 - [Sync adapter](sync.md)
 - [React](react.md)

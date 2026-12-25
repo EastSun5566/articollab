@@ -3,30 +3,30 @@ import { createServer as createHttpServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createClient, createServer, type ServerDocument } from "@articollab/core";
+import { createServer, type ServerDocument } from "@articollab/core";
 import { createSyncHandler } from "@articollab/sync";
 import { toNodeListener } from "@articollab/sync/node";
 import { createBrowserAssetHandler } from "../shared/assets.ts";
-import { addCard, Board, type Column, type Shape } from "./board.js";
-import { resolveBoard } from "./policy.ts";
+import { actions, Board, place, type Column, type Shape } from "./board.js";
+import { checks } from "./policy.ts";
 import { createMoveProposalHandler } from "./proposal.ts";
 
 export const SEED_CARDS: readonly { id: string; column: Column; title: string }[] = [
   { id: "seed-sketch", column: "todo", title: "Sketch the release notes" },
-  { id: "seed-tests", column: "todo", title: "Write resolver tests" },
+  { id: "seed-tests", column: "todo", title: "Write board tests" },
   { id: "seed-drag", column: "doing", title: "Drag cards between columns" },
   { id: "seed-ship", column: "done", title: "Ship articollab 0.7" },
 ];
 
-/** An authoritative board with the example move policy and a few cards, written by an ordinary writer session. */
+/** An authoritative board with the example's actions, checks and a few cards. */
 export function createBoardServer(cards = SEED_CARDS): ServerDocument<Shape> {
-  const server = createServer(Board, { resolve: resolveBoard });
-  const clientId = server.openClient();
-  const doc = createClient(Board, { clientId, snapshot: server.snapshot(),
-    onBatch(batch) { doc.receive(server.receive(batch).commit); } });
-  for (const card of cards) addCard(doc, card.column, card.title, card.id);
-  assert.equal(doc.checkpoint().pendingBatches.length, 0);
-  server.closeClient(clientId);
+  const server = createServer(Board, {
+    actions, checks,
+    onActionError: (error, batch) => { console.error(`Action ${batch.action?.name} failed`, error); },
+  });
+  server.write((state) => {
+    for (const { id, column, title } of cards) state.cards.set(id, { title, ...place(state, id, column, null) });
+  });
   return server;
 }
 
@@ -41,8 +41,7 @@ export async function startKanbanServer(server = createBoardServer()) {
     ...["page", "board", "proposal-panel"].map((name) => [`/kanban/${name}.js`,
       { file: join(directory, `${name}.js`), type: "text/javascript; charset=utf-8" }] as const),
   ]));
-  // Rejections let a writer discard pending work that the server can no longer apply.
-  const handler = createSyncHandler(Board, server, { allowRejections: true });
+  const handler = createSyncHandler(Board, server);
   const sync = toNodeListener(handler);
   const proposals = toNodeListener(createMoveProposalHandler(server, documentId, () => handler.notify()));
 

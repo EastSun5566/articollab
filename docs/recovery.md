@@ -194,4 +194,4 @@ Your storage and subscription handoff are application responsibilities. Same URL
 
 The repository's browser recovery demo uses document-ID envelopes/headers and IndexedDB stores. Those are application examples, not core wire fields or authentication. Neither ordinary checkpoint containers nor these examples promise power-loss durability or cross-file transactions.
 
-[Previous: Actions](actions.md) · [Next: Sync adapter](sync.md)
+[Previous: Boards and file trees](boards-and-trees.md) · [Next: Sync adapter](sync.md)

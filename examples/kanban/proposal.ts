@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
-import { createClient, type ServerDocument } from "@articollab/core";
-import { Board, cardsIn, COLUMNS, moveCard, type Column, type Shape } from "./board.js";
+import type { ServerDocument } from "@articollab/core";
+import { cardsIn, isColumn, place, type Column, type Shape } from "./board.js";
 
 const MAX_BODY = 16 * 1024;
 const DOING_LIMIT = 2;
@@ -16,10 +15,6 @@ type MoveProposal = Move & { readonly id: string; readonly title: string } & (
   { readonly status: "pending" | "applied" } |
   { readonly status: "conflict"; readonly currentColumn: Column | null; readonly reason: string }
 );
-
-function isColumn(value: unknown): value is Column {
-  return COLUMNS.some((column) => column === value);
-}
 
 function readMove(input: object): Move | undefined {
   if (Object.keys(input).some((key) => !["documentId", "cardId", "fromColumn", "toColumn", "replaces"].includes(key)) ||
@@ -68,36 +63,22 @@ export function createMoveProposalHandler(
     if (selected.status === "applied") return reply(200, selected);
     if (selected.status === "conflict") return reply(409, selected, "Revise this proposal before approving it.");
 
-    // Read and apply synchronously so another writer cannot change the board between these steps.
-    const snapshot = server.snapshot();
-    const { order, columns } = snapshot.data;
-    const currentColumn = order.values.includes(selected.cardId) ? columns[selected.cardId] ?? null : null;
-    const destinationCount = order.values.filter((cardId) => columns[cardId] === selected.toColumn).length;
-    const reason = currentColumn === null ? "The card is no longer on the board."
-      : currentColumn !== selected.fromColumn ? "The card has moved to another column."
-      : selected.toColumn === "doing" && destinationCount >= DOING_LIMIT ? "Doing already has two or more cards."
-      : undefined;
-    if (reason !== undefined) {
-      proposal = { ...selected, status: "conflict", currentColumn, reason };
-      return reply(409);
-    }
-
-    const clientId = server.openClient();
-    try {
-      const writer = createClient(Board, { clientId, snapshot, onBatch() {} });
-      const { batch } = writer.track(() => moveCard(writer, selected.cardId, selected.toColumn,
-        cardsIn(writer, selected.toColumn).length));
-      if (batch === undefined) throw new Error("The move produced no batch.");
-      const { commit } = server.receive(batch);
-      proposal = isDeepStrictEqual(commit.operations, batch.operations)
-        ? { ...selected, status: "applied" }
-        : { ...selected, status: "conflict", currentColumn: null, reason: "The board policy did not accept the move as proposed." };
-    } finally {
-      server.closeClient(clientId);
-    }
-    const result = proposal;
+    // `write()` runs without a pause, so no writer changes the board between the test and the move.
+    const { value: result } = server.write((state): MoveProposal => {
+      const { cardId, fromColumn, toColumn } = selected;
+      const currentColumn = state.cards.get(cardId)?.column ?? null;
+      const reason = currentColumn === null ? "The card is no longer on the board."
+        : currentColumn !== fromColumn ? "The card has moved to another column."
+        : toColumn === "doing" && cardsIn(state, toColumn).length >= DOING_LIMIT ? "Doing already has two or more cards."
+        : undefined;
+      if (reason !== undefined) return { ...selected, status: "conflict", currentColumn, reason };
+      state.cards.update(cardId, place(state, cardId, toColumn, null));
+      return { ...selected, status: "applied" };
+    });
+    proposal = result;
+    if (result.status !== "applied") return reply(409, result);
     await notify();
-    return reply(result.status === "applied" ? 200 : 409, result);
+    return reply(200, result);
   }
 
   return async function handleProposal(request: Request): Promise<Response> {
@@ -142,11 +123,9 @@ export function createMoveProposalHandler(
       return reply(409, proposal, "Finish reviewing the current proposal first.");
     }
 
-    const { order, columns, titles } = server.snapshot().data;
-    if (!order.values.includes(move.cardId) || columns[move.cardId] !== move.fromColumn) {
-      return reply(409, proposal, "Select a card in its current column.");
-    }
-    proposal = { ...move, id: randomUUID(), title: titles[move.cardId] ?? "", status: "pending" };
+    const card = server.snapshot().data.cards[move.cardId];
+    if (card?.column !== move.fromColumn) return reply(409, proposal, "Select a card in its current column.");
+    proposal = { ...move, id: randomUUID(), title: card.title, status: "pending" };
     return reply(201);
   };
 }
