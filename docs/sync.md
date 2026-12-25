@@ -275,7 +275,7 @@ export const handleSync = createSyncHandler(Board, server, {
 - If `registered` throws or rejects, the handler closes the session and answers 500, so no session without an owner can be used.
 - It runs outside the write queue: a slow database delays only that registration.
 - A host's `registered` also receives the `document`, as its `authorize` does.
-- Over WebSocket, `authorize` sees the upgrade request for every message on the socket. Browsers cannot set headers on a WebSocket, so rely on a cookie, and pass the upgrade request with [`toFetchRequest`](#use-websocket) to keep it.
+- Over WebSocket, `authorize` sees the upgrade request for every message on the socket. Browsers cannot set headers on a WebSocket, so rely on a cookie, and pass the upgrade request with [`toFetchRequest`](#use-websocket) to keep it. An edit on a socket whose token has expired is refused with 403, which stops the client, so name a session you can look up rather than a token that lives for minutes.
 
 ### Tell the rules who the user is
 

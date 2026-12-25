@@ -1220,7 +1220,7 @@ Messages are JSON objects. Each request has a non-negative integer `id`. Its rep
 
 - `createWebSocketTransport({ url, WebSocket? })` opens a socket on first use, with the global `WebSocket` unless you pass one. It adds `articollab-access=1&articollab-protocol=2` to the URL's query and keeps the rest of the URL as written. A batch with an `action` goes as an `act` message on the same socket. A server from before protocol 3 answers that with 404, which the transport reports as `SyncRequestError` with status 409 and `code: "protocol_version"`.
 - `url` is a `string`, a `URL` or a function returning either, read before each connection. A fixed URL that is not valid throws `TypeError`.
-- When the socket closes, waiting requests reject as retryable and the subscription ends. The next request opens a new socket.
+- When the socket closes, waiting requests reject as retryable and the subscription ends. The next request opens a new socket. If a host refuses that one with `authorizeDocument`, closing it with 1008 `"Forbidden"` before any answer, they reject with `SyncRequestError` and status 403, which stops the client.
 - A status other than the expected one throws `SyncRequestError`. An invalid message from the server fails the client.
 
 ### Presence

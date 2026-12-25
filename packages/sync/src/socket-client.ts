@@ -44,6 +44,12 @@ function expect(answer: Answer, status: number): Answer {
   return answer;
 }
 
+/** Whether a close event says that the server lets this request in nowhere. */
+function isRefusal(event: unknown): boolean {
+  return typeof event === "object" && event !== null && "code" in event && event.code === 1008 &&
+    "reason" in event && event.reason === "Forbidden";
+}
+
 /**
  * WebSocket transport for `connectSync`, served by `SyncHandler.accept`. Requests and pushes share
  * one socket, opened on first use and again after it closes. `sync.close()` closes it.
@@ -55,6 +61,8 @@ export function createWebSocketTransport(options: WebSocketTransportOptions): Sy
   const Socket = options.WebSocket ?? globalThis.WebSocket;
   let connecting: Promise<WebSocketLike> | undefined;
   let current: WebSocketLike | undefined;
+  /** Why each socket ended, for a request that was still to be sent on it. */
+  const causes = new WeakMap<WebSocketLike, unknown>();
   let closed = false;
   let nextId = 0;
   const waiting = new Map<number, { resolve(answer: Answer): void; reject(error: unknown): void }>();
@@ -64,6 +72,7 @@ export function createWebSocketTransport(options: WebSocketTransportOptions): Sy
   /** Ends everything the socket carried, with `cause` as the reason. */
   function lost(socket: WebSocketLike, cause: unknown): void {
     if (socket !== current) return;
+    causes.set(socket, cause);
     current = undefined;
     connecting = undefined;
     for (const waiter of waiting.values()) waiter.reject(cause);
@@ -113,17 +122,22 @@ export function createWebSocketTransport(options: WebSocketTransportOptions): Sy
     const socket = new Socket(address);
     current = socket;
     return new Promise((resolve, reject) => {
-      let opened = false;
+      let opened = false, answered = false;
       socket.addEventListener("open", () => {
         opened = true;
         if (closed) socket.close(1000, "Client closed");
         resolve(socket);
       });
       socket.addEventListener("message", (event) => {
+        answered = true;
         received(socket, typeof event === "object" && event !== null && "data" in event ? event.data : undefined);
       });
-      socket.addEventListener("close", () => {
-        const cause = new SyncConnectionError(opened ? "WebSocket closed" : "WebSocket could not connect");
+      socket.addEventListener("close", (event) => {
+        // A host refuses a socket by closing it, before any answer. One that was in use and is refused
+        // now may only have an old token, so the next one tries again with the address it gets then.
+        const refused = !answered && isRefusal(event);
+        const cause = refused ? new SyncRequestError(403)
+          : new SyncConnectionError(opened ? "WebSocket closed" : "WebSocket could not connect");
         lost(socket, cause);
         if (!opened) reject(cause);
       });
@@ -145,7 +159,7 @@ export function createWebSocketTransport(options: WebSocketTransportOptions): Sy
   async function send(message: Record<string, unknown>, waiter: { resolve(answer: Answer): void; reject(error: unknown): void }) {
     const socket = await connect();
     // It may have closed meanwhile; a closed WebSocket drops sends without an error.
-    if (socket !== current) throw new SyncConnectionError("WebSocket closed");
+    if (socket !== current) throw causes.get(socket) ?? new SyncConnectionError("WebSocket closed");
     const id = nextId++;
     waiting.set(id, waiter);
     try { socket.send(JSON.stringify({ id, ...message })); }
