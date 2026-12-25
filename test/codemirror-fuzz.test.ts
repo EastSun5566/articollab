@@ -3,6 +3,7 @@ import { after, describe, it } from "node:test";
 import { Window } from "happy-dom";
 
 import { createClient, createServer, defineDocument, text, type ClientBatch, type DocumentOperation } from "@articollab/core";
+import { seededRandom } from "./random.ts";
 
 // A DOM for @codemirror/view: it reads it when it is first imported.
 const window = new Window();
@@ -59,8 +60,7 @@ after(() => { for (const view of views) view.destroy(); });
  * and the Text's formatting; at the end both converge.
  */
 async function run(seed: number, steps: number, drops = false) {
-  let state = seed >>> 0;
-  const pick = (n: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state % n; };
+  const pick = seededRandom(seed);
   const server = createServer(Note, { resolve: ({ batch, concurrent }) => concurrent?.followMoves("body", batch.operations) ?? batch.operations });
   const outbox: Batch[] = [];
   const writers = [0, 1].map((index) => {
@@ -228,9 +228,7 @@ async function run(seed: number, steps: number, drops = false) {
   assert.deepEqual(textFormatting(a!.view.state), textFormatting(b!.view.state), `seed ${seed}`);
 }
 
-// More seeds locally with CODEMIRROR_FUZZ_SEEDS=300. Seed 3 marks typing the server placed in the
-// writer's own copy. Seeds 128, 272, 545 and 557 move a line past lines with the same text, with
-// formatting or images in them.
+// More seeds locally with CODEMIRROR_FUZZ_SEEDS=300.
 const count = Number(process.env.CODEMIRROR_FUZZ_SEEDS ?? 0);
 const seeds = count > 0 ? Array.from({ length: count }, (_, index) => index + 1) : [1, 3, 7, 42, 128, 272, 545, 557, 2026];
 

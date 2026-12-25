@@ -18,6 +18,7 @@ import {
   type DocumentOperation,
   type ServerLogEntry,
 } from "@articollab/core";
+import { seededRandom } from "./random.ts";
 
 const Board = defineDocument({
   count: value(0),
@@ -128,8 +129,7 @@ describe("Server log entries", () => {
  * compares the result with the live server.
  */
 function restoreEverywhere(seed: number, steps: number): void {
-  let state = seed >>> 0;
-  const pick = (n: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state % n; };
+  const pick = seededRandom(seed);
   const maxHistory = 5;
   const server = createServer(Board, { resolve, maxHistory });
   const log: unknown[] = [];

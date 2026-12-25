@@ -5,6 +5,7 @@ import {
   createClient, createServer, defineDocument, list, text, value,
   type ClientBatch, type ClientDocument, type DocumentOperation,
 } from "@articollab/core";
+import { seededRandom } from "./random.ts";
 
 const Note = defineDocument({ title: value(""), items: list<string>(), body: text({ marks: { bold: { expand: "after" } } }) });
 type Shape = typeof Note.definition;
@@ -13,8 +14,7 @@ type Doc = ClientDocument<Shape>;
 const visible = (doc: Doc) => JSON.stringify([doc.state.title.value, doc.state.items.toArray(), doc.state.body.toDelta()]);
 
 async function run(seed: number, steps: number) {
-  let state = seed >>> 0;
-  const pick = (n: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state % n; };
+  const pick = seededRandom(seed);
   // Short history, so writers that are away often come back past it.
   const server = createServer(Note, { maxHistory: 1 + pick(4) });
   let rebases = 0;
@@ -79,8 +79,8 @@ async function run(seed: number, steps: number) {
 }
 
 // More seeds locally with REBASE_FUZZ_SEEDS=200.
-const count = Number(process.env.REBASE_FUZZ_SEEDS ?? 0);
-const seeds = count > 0 ? Array.from({ length: count }, (_, index) => index + 1) : [1, 7, 42, 2026];
+const count = Number(process.env.REBASE_FUZZ_SEEDS ?? 20);
+const seeds = Array.from({ length: count }, (_, index) => index + 1);
 
 describe("rebasing after history gaps under random edits", () => {
   it("converges every writer to the server, with every batch applied once and settled", async () => {

@@ -5,16 +5,12 @@ import {
   createClient, createServer, createUndoManager, defineActions, defineDocument, defineIndex, map, rankBetween,
   type ClientBatch, type DocumentOperation, type PayloadSchema,
 } from "@articollab/core";
+import { seededRandom } from "./random.ts";
 
 type Card = { column: string; rank: string };
 const Board = defineDocument({ cards: map<Card>() });
 type Shape = typeof Board.definition;
 const byColumn = defineIndex<Card>({ by: (card) => card.column, order: (card) => card.rank });
-
-function random(seed: number) {
-  let state = seed >>> 0;
-  return (below: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return (state >>> 8) % below; };
-}
 
 function board() {
   const server = createServer(Board);
@@ -37,7 +33,7 @@ function board() {
 describe("rankBetween()", () => {
   it("always finds room, whichever two neighbours it goes between", () => {
     for (let seed = 1; seed <= 20; seed++) {
-      const pick = random(seed), ranks: string[] = [];
+      const pick = seededRandom(seed), ranks: string[] = [];
       for (let step = 0; step < 400; step++) {
         // Anywhere, or near the start, the end or the last place, which makes the longest ranks.
         const at = [pick(ranks.length + 1), 0, ranks.length, ranks.length >> 1][seed % 4 === 0 ? 0 : pick(4)]!;
@@ -116,7 +112,7 @@ describe("Map rankIn()", () => {
 
   it("matches an array under random moves, and changes only the key it places", () => {
     for (let seed = 1; seed <= 15; seed++) {
-      const { cards, put, todo } = board().writer(), pick = random(seed);
+      const { cards, put, todo } = board().writer(), pick = seededRandom(seed);
       let expected: string[] = [];
       for (let step = 0; step < 250; step++) {
         const id = `c${pick(25)}`, before = pick(5) === 0 ? null : expected[pick(expected.length || 1)] ?? null;
@@ -199,7 +195,7 @@ describe("ranks with actions and undo", () => {
   it("never leaves two equal ranks, whatever three writers do offline", () => {
     let undone = 0;
     for (let seed = 1; seed <= 120; seed++) {
-      const pick = random(seed), server = createServer(Board, { actions });
+      const pick = seededRandom(seed), server = createServer(Board, { actions });
       const writers = [0, 1, 2].map(() => {
         const outbox: ClientBatch<DocumentOperation<Shape>>[] = [];
         const doc = createClient(Board, { clientId: server.openClient(), onBatch: (batch) => { outbox.push(batch); } });

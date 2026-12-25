@@ -7,6 +7,7 @@ import {
   type ClientBatch, type ClientDocument, type Cursor, type DocumentOperation, type ServerCommit,
 } from "@articollab/core";
 import type { RuntimeList, SavedIdRange } from "../packages/core/dist/list.js";
+import { seededRandom } from "./random.ts";
 
 const Board = defineDocument({ items: list<string>(), body: text(), title: text() });
 type Shape = typeof Board.definition;
@@ -225,8 +226,7 @@ describe("Cursors", () => {
     const net = setup();
     const clients = [net.client(), net.client(), net.client()];
     const cursors: Cursor[] = [];
-    let state = seed;
-    const random = (limit: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state % limit; };
+    const random = seededRandom(seed);
     let resolved = 0, unknown = 0;
     for (let step = 0; step < 250; step++) {
       const index = random(clients.length), target = clients[index]!, action = random(6);
