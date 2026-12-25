@@ -86,7 +86,7 @@ The element keeps its identity:
 
 Moves stay within one List. To move an item between Lists, delete and insert it, or keep the items in one Map and [give each a rank](#let-people-order-a-group), as the [Kanban board example](https://github.com/EastSun5566/articollab/blob/main/examples/README.md#kanban-board) does.
 
-Delete + insert inside a transaction still creates a new element identity. If two writers concurrently do this for the same old element, both new insertions can remain: the second deletion targets an already-deleted ID. For trees and other moves, see [Concurrent edits](concurrency.md#what-happens).
+Delete + insert inside a transaction still creates a new element identity. If two writers concurrently do this for the same old element, both new insertions can remain: the second deletion targets an already-deleted ID. See [Boards and file trees](boards-and-trees.md) for a complete one, and [Concurrent edits](concurrency.md#what-happens) for other moves.
 
 ## Map: keyed values
 
@@ -194,6 +194,8 @@ cards.set("c1", { title: "Draft", ...place("c1", "todo", null) }); // Last.
 cards.set("c2", { title: "Review", ...place("c2", "todo", "c1") }); // Right before c1.
 cards.update("c1", place("c1", "done", null));
 ```
+
+[Boards and file trees](boards-and-trees.md) builds a whole board this way.
 
 Write the group and the rank together, as here. Then another writer never sees a card in its new column at its old place.
 

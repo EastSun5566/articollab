@@ -164,4 +164,4 @@ So the server must understand actions from old pages:
 
 See the [exact contract](reference.md#actions). The [Review starter](https://github.com/EastSun5566/articollab/tree/main/templates/review-react) uses actions for its board.
 
-[Previous: Server policy and wire](server-wire.md) · [Next: Recovery](recovery.md)
+[Previous: Server policy and wire](server-wire.md) · [Next: Boards and file trees](boards-and-trees.md)

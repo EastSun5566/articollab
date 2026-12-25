@@ -11,6 +11,7 @@ On a task board, you can show a card move as soon as someone drags it. The serve
 - Use the [sync adapter](sync.md) to send edits over HTTP or WebSocket and [save server data](sync.md#persist-the-server) to files or Postgres.
 - Read document state with the [React hooks](react.md).
 - Give edits such as "add a ticket" a name with [actions](actions.md), so the server can work them out again on the latest document.
+- Build a [board or a file tree](boards-and-trees.md) whose items people move and put in order.
 - Connect an editor with [ProseMirror](prosemirror.md), [Tiptap](tiptap.md) or [CodeMirror](codemirror.md). Use [comment threads](comments.md) to attach a discussion to text.
 
 Your app authenticates users, grants access and ties each saved writer to the right document. Use the [upgrade guide](upgrading.md) when changing versions with saved data.
