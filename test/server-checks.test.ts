@@ -4,9 +4,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  createClient, createServer, defineDocument, list, map, text,
+  counterMap, createClient, createServer, defineActions, defineDocument, defineIndex, list, map, text,
   type ClientBatch, type ClientDocument, type CreateServerOptions, type DocumentOperation, type DocumentState,
-  type ServerCheck, type ServerDocument, type ServerLogEntry,
+  type PayloadSchema, type ServerCheck, type ServerDocument, type ServerLogEntry,
 } from "@articollab/core";
 import { openServer, type ServerStore } from "@articollab/sync";
 
@@ -233,6 +233,93 @@ describe("checks", () => {
     const { server } = await openServer(Board, store, { checks });
     server.write((state) => { for (const id of ["a", "b", "c"]) { state.order.push(id); state.cards.set(id, { title: id, column: id === "c" ? "todo" : "doing" }); } });
     assert.equal(await writer(server).send((state) => { state.cards.update("c", { column: "doing" }); }), "rejected");
+  });
+
+  it("gives the keys whose values the batch changes, after the resolver or the server's run of an action", () => {
+    const Doc = defineDocument({ cards: map<Card>(), votes: counterMap(), order: list<string>() });
+    const seen: unknown[] = [];
+    const none: PayloadSchema<null> = { "~standard": { version: 1, vendor: "test", validate: () => ({ value: null }) } };
+    const actions = defineActions(Doc, { next: { args: none, run({ cards }) { cards.set(`n${cards.size}`, { title: "", column: "todo" }); } } });
+    const server = createServer(Doc, {
+      actions,
+      resolve: ({ batch }) => batch.operations.filter((operation) => !("key" in operation) || operation.key !== "dropped"),
+      checks: { look: { paths: ["cards", "votes", "order"], test({ changedKeys }) {
+        seen.push([[...changedKeys("cards")], [...changedKeys("votes")]]);
+        // @ts-expect-error -- A List has no keys.
+        assert.throws(() => changedKeys("order"), /path of a Map or counterMap\(\): order/);
+        // @ts-expect-error -- Not a path.
+        assert.throws(() => changedKeys("other"), TypeError);
+      } } },
+    });
+    server.write(({ cards }) => { for (const id of ["a", "b", "c"]) cards.set(id, { title: id, column: "todo" }); });
+    const batches: ClientBatch<DocumentOperation<typeof Doc.definition>>[] = [];
+    const doc = createClient(Doc, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch: (batch) => { batches.push(batch); } });
+    const { cards, votes, order } = doc.state;
+    doc.transact(() => {
+      cards.update("c", { column: "done" });
+      cards.update("c", { title: "C" });
+      cards.delete("a");
+      cards.set("new", { title: "", column: "todo" });
+      cards.set("dropped", { title: "", column: "todo" });
+      cards.set("gone", { title: "", column: "todo" });
+      cards.delete("gone");
+      cards.delete("absent");
+      votes.add("b", 1);
+      votes.add("c", 1);
+      votes.add("c", -1);
+    });
+    order.push("a");
+    // The page's run adds n4. The server has more cards by then, so its run adds n5.
+    doc.act(actions.next, null);
+    for (const batch of batches.slice(0, 2)) server.receive(batch);
+    server.write((state) => { for (const id of ["late", "later"]) state.cards.set(id, { title: "", column: "todo" }); });
+    assert.ok(cards.has("n4"));
+    server.receive(batches[2]!);
+    assert.deepEqual(seen, [[["c", "a", "new"], ["b"]], [[], []], [["n5"], []]]);
+  });
+
+  it("lets a rule on a tree look only at the changed nodes", () => {
+    type Page = { title: string; parent: string };
+    const Wiki = defineDocument({ pages: map<Page>() });
+    const byParent = defineIndex<Page>({ by: (page) => page.parent });
+    type State = DocumentState<typeof Wiki.definition>;
+    const reachesRoot = ({ pages }: State, id: string) => {
+      const seen = new Set<string>();
+      for (let at = id; at !== "root"; at = pages.get(at)!.parent) {
+        if (seen.has(at) || !pages.has(at)) return false;
+        seen.add(at);
+      }
+      return true;
+    };
+    let looked = 0, accepted = 0, refused = 0;
+    const server = createServer(Wiki, { checks: { tree: { paths: ["pages"], test({ after, changedKeys, reject }) {
+      const broken = [...changedKeys("pages")].some((id) => {
+        looked++;
+        return after.pages.has(id) ? !reachesRoot(after, id) : after.pages.group(byParent, id).length > 0;
+      });
+      // The rule on the changed pages agrees with one on every page.
+      assert.equal(broken, [...after.pages.keys()].some((id) => !reachesRoot(after, id)));
+      if (broken) { refused++; reject(); }
+      accepted++;
+    } } } });
+    server.write(({ pages }) => { for (let at = 0; at < 40; at++) pages.set(`p${at}`, { title: "", parent: at < 4 ? "root" : `p${at >> 2}` }); });
+    let seed = 5;
+    const random = (below: number) => { seed = (seed * 48_271) % 2_147_483_647; return seed % below; };
+    for (let step = 0; step < 1_500; step++) {
+      // One session per batch: a refused batch does not hold back the next.
+      const clientId = server.openClient();
+      const doc = createClient(Wiki, { clientId, snapshot: server.snapshot(), onBatch: (batch) => { server.receive(batch); } });
+      doc.transact(() => {
+        for (let edits = 1 + random(3); edits > 0; edits--) {
+          const id = `p${random(44)}`, parent = random(6) === 0 ? "root" : `p${random(44)}`;
+          if (random(4) === 0) doc.state.pages.delete(id);
+          else if (!doc.state.pages.update(id, random(3) === 0 ? { title: "x" } : { parent })) doc.state.pages.set(id, { title: "", parent });
+        }
+      });
+      server.closeClient(clientId);
+    }
+    assert.ok(accepted > 300 && refused > 300, `${accepted} accepted, ${refused} refused`);
+    assert.ok(looked < 5_000, `${looked} pages looked at`);
   });
 
   it("holds under random edits of every kind from writers that are behind", () => {

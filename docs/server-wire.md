@@ -92,6 +92,7 @@ const server = createServer(Board, {
 
 - **List every collection the rule reads in `paths`.** The check runs only for batches that touch one of them. Leave out a collection and its edits can break the rule; list one the rule does not read, such as a large Text, and every typed character runs it.
 - **Compare with `before`.** The document may already break the rule, for example after you lowered the limit. With `doing(after) > 2`, four cards in Doing would refuse even an edit that moves one of them out.
+- **Look only at what changed.** A rule that goes through a whole Map gets slower as the document grows, and every writer waits for it. [Read a group](collections.md#group-and-order-the-keys) instead, or use [`changedKeys()`](#check-only-what-changed).
 - **Call `reject()`; do not return a boolean.** A check that returns anything throws.
 - **Keep merging in `resolve`.** Checks run on what it returns, and cannot change a batch, only refuse it.
 
@@ -101,6 +102,45 @@ A writer's later batches do not go with a refused one:
 - An edit of a List or Text element the refused batch inserted cannot apply. The writer's client reports a `replayConflict`, and the sync client is `"blocked"` until the app calls [`rejectConflicting()`](sync.md#status-and-failures), which cancels that edit and sends the others.
 
 `server.write()` skips checks, like the resolver. For a rule about people, see [who the user is](#check-who-the-user-is). See the [exact contract](reference.md#checks).
+
+### Check only what changed
+
+`changedKeys(path)` gives the keys of a Map or `counterMap()` that the batch added, removed or changed. In this wiki every page names its parent, and the rule is that each page can be reached from the root. Only a changed page can break that:
+
+```ts
+import { createServer, defineDocument, defineIndex, map, type DocumentState } from "@articollab/core";
+
+type Page = { title: string; parent: string };
+const Wiki = defineDocument({ pages: map<Page>() });
+const byParent = defineIndex<Page>({ by: (page) => page.parent });
+
+function reachesRoot(state: DocumentState<typeof Wiki.definition>, id: string): boolean {
+  const seen = new Set<string>();
+  for (let at = id; at !== "root"; at = state.pages.get(at)!.parent) {
+    if (seen.has(at) || !state.pages.has(at)) return false; // A cycle, or a page that is gone.
+    seen.add(at);
+  }
+  return true;
+}
+
+const server = createServer(Wiki, {
+  checks: {
+    tree: {
+      paths: ["pages"],
+      test({ after, changedKeys, reject }) {
+        for (const id of changedKeys("pages")) {
+          const broken = after.pages.has(id)
+            ? !reachesRoot(after, id) // Added or moved.
+            : after.pages.group(byParent, id).length > 0; // Deleted, but it still has pages below it.
+          if (broken) reject({ id });
+        }
+      },
+    },
+  },
+});
+```
+
+This works because the document was valid before the batch. `server.write()` skips checks, so keep the rule there yourself. If you add the rule to a document that already breaks it, repair the document first: otherwise any edit of a broken page is refused, even of its title, until one also gives it a valid parent.
 
 ### Say why
 
