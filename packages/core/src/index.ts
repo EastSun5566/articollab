@@ -137,6 +137,7 @@ export {
   type ServerCheckContext,
   type ServerCheckpoint,
   type ServerCommit,
+  type ServerActionResult,
   type ServerReceipt,
   type ServerReplayEntry,
   type ServerLogEntry,

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { ServerDocument } from "@articollab/core";
-import { cardsIn, isColumn, place, type Column, type Shape } from "./board.js";
+import { defineActions, type ServerDocument } from "@articollab/core";
+import { actions, Board, cardsIn, isColumn, isId, object, type Column, type Shape } from "./board.js";
 
 const MAX_BODY = 16 * 1024;
 const DOING_LIMIT = 2;
@@ -47,6 +47,24 @@ async function readJsonBody(request: Request): Promise<unknown> {
   return input;
 }
 
+/** The server's own action. It is not in the server's `actions`, so no page can have it run. */
+const { approveMove } = defineActions(Board, {
+  approveMove: {
+    args: object({ cardId: isId, fromColumn: isColumn, toColumn: isColumn }, "Not a move"),
+    run(state, { cardId, fromColumn, toColumn }, context) {
+      const card = state.cards.get(cardId) ?? context.refuse("cardGone");
+      if (card.column !== fromColumn) context.refuse("cardMoved");
+      if (toColumn === "doing" && cardsIn(state, toColumn).length >= DOING_LIMIT) context.refuse("doingFull");
+      actions.moveCard.run(state, { id: cardId, column: toColumn, before: null }, context);
+    },
+  },
+});
+const conflicts = new Map([
+  ["cardGone", "The card is no longer on the board."],
+  ["cardMoved", "The card has moved to another column."],
+  ["doingFull", "Doing already has two or more cards."],
+]);
+
 /** One in-memory proposal per demo host. */
 export function createMoveProposalHandler(
   server: ServerDocument<Shape>, documentId: string, notify: () => Promise<void>,
@@ -63,18 +81,12 @@ export function createMoveProposalHandler(
     if (selected.status === "applied") return reply(200, selected);
     if (selected.status === "conflict") return reply(409, selected, "Revise this proposal before approving it.");
 
-    // `write()` runs without a pause, so no writer changes the board between the test and the move.
-    const { value: result } = server.write((state): MoveProposal => {
-      const { cardId, fromColumn, toColumn } = selected;
-      const currentColumn = state.cards.get(cardId)?.column ?? null;
-      const reason = currentColumn === null ? "The card is no longer on the board."
-        : currentColumn !== fromColumn ? "The card has moved to another column."
-        : toColumn === "doing" && cardsIn(state, toColumn).length >= DOING_LIMIT ? "Doing already has two or more cards."
-        : undefined;
-      if (reason !== undefined) return { ...selected, status: "conflict", currentColumn, reason };
-      state.cards.update(cardId, place(state, cardId, toColumn, null));
-      return { ...selected, status: "applied" };
-    });
+    const { cardId, fromColumn, toColumn } = selected;
+    const { reason } = server.act(approveMove, { cardId, fromColumn, toColumn });
+    const result: MoveProposal = reason === undefined ? { ...selected, status: "applied" } : {
+      ...selected, status: "conflict", currentColumn: server.snapshot().data.cards[cardId]?.column ?? null,
+      reason: conflicts.get(reason.code) ?? "The server refused the move.",
+    };
     proposal = result;
     if (result.status !== "applied") return reply(409, result);
     await notify();

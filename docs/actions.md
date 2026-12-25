@@ -148,6 +148,40 @@ const actions = defineActions(Board, {
 - **On the page**, it is what you pass to `connectSync(Board, { transport, user })` or `createClient()`, so that the page can refuse at once and show the right name. A page that lies about it changes nothing: the server runs the action again with its own user.
 - **Add a check for a rule that must hold.** A modified page can still delete the card with a plain edit; a [check with the user](server-wire.md#check-who-the-user-is) refuses that too.
 
+## Run one on the server
+
+A scheduled job, an AI agent or an approval changes the document without a page. `server.act()` runs an action for them:
+
+```ts
+const { commit, reason } = server.act(actions.addCard, { id: "report-2026-12", title: "Write the report" },
+  { user: { id: "nightly-job" } });
+if (reason !== undefined) console.warn("Not added:", reason.code);
+```
+
+It runs the action on the current document, then the [checks](server-wire.md#check-the-result), and commits what is left. If either refuses, nothing is committed and `reason` says why. If there was nothing to change, both are `undefined`. A mistake in the arguments and an error in the action are thrown, and nothing is committed.
+
+- **With the sync adapter**, call it inside [`host.use()`](sync.md#serve-many-documents), which saves the commit and sends it to every page.
+- **Say who acts.** If the document [declares a user](#know-the-user), pass one: an identity of its own for a job, or for an agent, the person it works for.
+- **An agent decides on what it read a while ago.** Check in `run`, as for a page: if the card is gone by now, refuse, and give the agent the reason so it can decide again. Its arguments are checked too, so catch `PayloadValidationError`.
+- **A job can run twice**, for example when it is retried after a crash. Give what it adds a fixed ID, as above, and refuse an ID that exists.
+
+An action that is not in the server's `actions` can only be run this way. If a page names it, the page's edits count as plain edits. That suits an approval. It can use another action's `run`, to keep each rule in one place. With the [board](boards-and-trees.md#a-board) of the next guide:
+
+```ts
+// On the server only: not passed to createServer() or openServer().
+const serverActions = defineActions(Board, {
+  approveMove: {
+    args: z.object({ id: z.string(), from: z.string(), to: z.string() }),
+    run(state, { id, from, to }, context) {
+      if (state.cards.get(id)?.column !== from) context.refuse("cardMoved");
+      actions.moveCard.run(state, { id, column: to, before: null }, context);
+    },
+  },
+});
+```
+
+To skip the rules on purpose, for example to repair a document, use [`server.write()`](server-wire.md#write-from-the-server).
+
 ## Undo
 
 With an [undo manager](transactions.md#undo-and-redo), an action is one step, and undo reverts what the server committed. If the page showed `#1` and the server made it `#2`, undo removes `#2`. That also holds for an undo made offline: once the server has answered, the manager corrects it. See the [exact rules](reference.md#undoing-an-action).

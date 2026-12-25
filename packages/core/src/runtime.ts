@@ -243,6 +243,11 @@ export interface UnknownBatchOutcome<TOperation extends Operation = Operation> {
   readonly reason?: undefined;
 }
 
+/** What `server.act()` did: a commit, a refusal with its reason, or neither when the action changed nothing. */
+export type ServerActionResult<TOperation extends Operation = Operation> =
+  | { readonly commit: ServerCommit<TOperation> | undefined; readonly reason: undefined }
+  | { readonly commit: undefined; readonly reason: CommitReason };
+
 /** What the server did with one of this writer's batches, or `"unknown"` after a rebase. */
 export type BatchOutcome<TOperation extends Operation = Operation> =
   KnownBatchOutcome<TOperation> | UnknownBatchOutcome<TOperation>;
@@ -2163,6 +2168,13 @@ export class ServerDocument<S extends SchemaShape> {
   ): { readonly value: T; readonly commit: ServerCommit<DocumentOperation<S>> | undefined };
   write<T>(edit: (state: DocumentState<S>) => T): { readonly value: T; readonly commit: ServerCommit<DocumentOperation<S>> | undefined } {
     if (this.receiving) throw new Error("Cannot call server.write() reentrantly");
+    return this.edit(edit);
+  }
+
+  /** Commits `edit` under a writer ID of its own. For an action, the checks run and throw `ActionRefusal`. */
+  private edit<T>(
+    edit: (state: DocumentState<S>) => T, acting?: { readonly action: BatchAction; readonly user: unknown }
+  ): { readonly value: T; readonly commit: ServerCommit<DocumentOperation<S>> | undefined } {
     const clientId = this.nextClientId();
     this.lastClientNumber++;
     this.receiving = true;
@@ -2182,7 +2194,7 @@ export class ServerDocument<S extends SchemaShape> {
         return result;
       });
       this.receiving = false;
-      if (batch !== undefined) ({ receipt: { commit }, copies } = this.processNewBatch(batch, false, true, undefined));
+      if (batch !== undefined) ({ receipt: { commit }, copies } = this.processNewBatch(batch, false, true, acting?.user, acting?.action));
       return Object.freeze({ value, commit });
     } finally {
       this.receiving = false;
@@ -2351,6 +2363,31 @@ export class ServerDocument<S extends SchemaShape> {
     return this.processBatch(batch, false, options.user);
   }
 
+  /**
+   * Runs an action on the current state and commits what it did, unless the action or a check refuses
+   * it: then `reason` says why. The action need not be one of the server's `actions`, which writers
+   * can name. Pass the `user` it acts for when the document declares one. Throws what the action
+   * throws, and for arguments or a user that the schemas refuse, with nothing committed.
+   */
+  act<A extends PayloadSchema, U>(
+    action: Action<S, A, U>, args: PayloadOf<A>, ...options: undefined extends U ? [{ readonly user?: U }?] : [{ readonly user: U }]
+  ): ServerActionResult<DocumentOperation<S>> {
+    if (this.receiving) throw new Error("Cannot call server.act() reentrantly");
+    const { name } = action, user: unknown = options[0]?.user;
+    const sent: BatchAction = Object.freeze({ name, args: actionArgs(name, action.args, args) });
+    checkUser(this.schema, user);
+    try {
+      const { commit } = this.edit((state) => {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The action's own schema accepted these arguments.
+        runAction(name, action as unknown as Action<S>, state, sent.args, user, commitReason);
+      }, { action: sent, user });
+      return Object.freeze({ commit, reason: undefined });
+    } catch (error) {
+      if (!(error instanceof ActionRefusal)) throw error;
+      return Object.freeze({ commit: undefined, reason: error.reason });
+    }
+  }
+
   /** Rejects a new batch, or replays its original result if already processed. */
   reject(
     batch: ClientBatch<DocumentOperation<S>>
@@ -2432,7 +2469,8 @@ export class ServerDocument<S extends SchemaShape> {
     batch: ClientBatch<DocumentOperation<S>>,
     reject: boolean,
     trusted: boolean,
-    user: unknown
+    user: unknown,
+    serverAction?: BatchAction
   ): { readonly receipt: ServerReceipt<DocumentOperation<S>>; readonly copies: readonly TextCopy[] } {
     if (this.receiving) {
       throw new Error(`Cannot call server.${reject ? "reject" : "receive"}() reentrantly`);
@@ -2479,8 +2517,8 @@ export class ServerDocument<S extends SchemaShape> {
         assertClientBatchNamespace(ownedBatch, ownedBatch.clientId);
       }
       // What the server saves does not name the action: from here on only the commit counts.
-      const seenBatch = batch.action === undefined ? ownedBatch
-        : Object.freeze({ ...ownedBatch, action: Object.freeze({ ...batch.action }) });
+      const named = batch.action ?? serverAction;
+      const seenBatch = named === undefined ? ownedBatch : Object.freeze({ ...ownedBatch, action: Object.freeze({ ...named }) });
       const known = reject ? undefined : this.knownAction(batch);
       // A rejected batch is never applied, nor is what an action's writer sent, so the payloads need not be valid.
       if (!reject && known === undefined) checkOperationPayloads(this.definition, incomingOperations);
@@ -2548,7 +2586,10 @@ export class ServerDocument<S extends SchemaShape> {
         if (batch.action === undefined || !(error instanceof CollectionConflictError)) throw error;
         applies = false;
       }
-      const refusal = applies && !trusted ? this.refused(seenBatch, operations, nextAuthoritativeStates, user) : undefined;
+      const refusal = applies && (!trusted || serverAction !== undefined)
+        ? this.refused(seenBatch, operations, nextAuthoritativeStates, user) : undefined;
+      // Nobody waits for an answer: nothing is committed, and `act()` returns the reason.
+      if (serverAction !== undefined && refusal !== undefined) throw new ActionRefusal(serverAction.name, refusal);
       if (!applies || refusal !== undefined) {
         operations = Object.freeze([]);
         copies = [];

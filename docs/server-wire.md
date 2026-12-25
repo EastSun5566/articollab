@@ -101,7 +101,7 @@ A writer's later batches do not go with a refused one:
 - A Map `update()` of a key the refused batch would have added is rejected too. A `set()` of that key is accepted, and can leave a card that is on no list. If that matters, check it: every key in `cards` must be in `order`.
 - An edit of a List or Text element the refused batch inserted cannot apply. The writer's client reports a `replayConflict`, and the sync client is `"blocked"` until the app calls [`rejectConflicting()`](sync.md#status-and-failures), which cancels that edit and sends the others.
 
-`server.write()` skips checks, like the resolver. For a rule about people, see [who the user is](#check-who-the-user-is). See the [exact contract](reference.md#checks).
+`server.write()` skips checks, like the resolver; [`server.act()`](actions.md#run-one-on-the-server) runs them. For a rule about people, see [who the user is](#check-who-the-user-is). See the [exact contract](reference.md#checks).
 
 ### Check only what changed
 
@@ -265,7 +265,7 @@ doc.state.proposals.set(crypto.randomUUID(), { by: doc.clientId, text: "Monday" 
 
 ## Write from the server
 
-`server.write(edit)` makes a change on the server itself, such as applying an approved proposal or running a scheduled job. `edit` gets the current document as `state`, makes its changes, and returns a value. The changes become one batch, which the server commits and sends to every writer like any other.
+`server.write(edit)` makes a change on the server itself and skips the document's rules, such as filling a new document or repairing one. For a job, an agent or an approval, which should keep the rules, [run an action](actions.md#run-one-on-the-server) instead. `edit` gets the current document as `state`, makes its changes, and returns a value. The changes become one batch, which the server commits and sends to every writer like any other.
 
 ```ts
 const { value, commit } = server.write((state) => {
@@ -277,7 +277,7 @@ const { value, commit } = server.write((state) => {
 });
 ```
 
-- The resolver does not see the batch: the server's own code is trusted. Check your rules in `edit`, which can read everything it needs from `state`.
+- The resolver and the checks do not see the batch: the server's own code is trusted. Check what you need in `edit`, which can read everything it needs from `state`.
 - `edit` runs synchronously, so no other batch lands between what it reads and what it writes. It cannot be async, and it cannot call `write()`, `receive()` or `reject()`.
 - If `edit` changes nothing, or throws, nothing is committed and `commit` is `undefined`.
 - The commit has its own writer ID, recorded with it in a single log entry. It uses no `maxClients` slot.
