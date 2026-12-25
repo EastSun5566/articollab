@@ -19,11 +19,13 @@ export type MapIndexDefinition<T extends JsonValue> = {
 /** An index for a Map's `group()`. Make it with `defineIndex()`. */
 export class MapIndex<T extends JsonValue> {
   private readonly by: MapIndexDefinition<T>["by"];
-  private readonly order: (left: T, right: T) => number;
+  private readonly sort: (left: T, right: T) => number;
+  private readonly order: ((value: T) => string | number) | undefined;
 
   /** Internal; use `defineIndex()`. */
-  constructor(by: MapIndexDefinition<T>["by"], order: (left: T, right: T) => number) {
+  constructor(by: MapIndexDefinition<T>["by"], sort: (left: T, right: T) => number, order?: (value: T) => string | number) {
     this.by = by;
+    this.sort = sort;
     this.order = order;
     Object.freeze(this);
   }
@@ -42,8 +44,15 @@ export class MapIndex<T extends JsonValue> {
 
   /** Internal: the order of two values, 0 when only their keys decide. */
   compare(left: T, right: T): number {
+    const sort = this.sort;
+    return sort(left, right);
+  }
+
+  /** Internal: what `order` gives for a value. */
+  orderOf(value: T): string | number {
     const order = this.order;
-    return order(left, right);
+    if (order === undefined) throw new TypeError("rankIn() needs an index with an order");
+    return order(value);
   }
 }
 
@@ -64,16 +73,16 @@ export function defineIndex<T extends JsonValue>(definition: MapIndexDefinition<
   }
   if (order === undefined) return new MapIndex(by, () => 0);
   if (typeof order !== "function") throw new TypeError("An index's order must be a function");
-  return new MapIndex(by, (left, right) => compareRanks(order(left), order(right)));
+  return new MapIndex(by, (left, right) => compareOrders(order(left), order(right)), order);
 }
 
-function compareRanks(left: unknown, right: unknown): number {
-  if (!isRank(left) || !isRank(right)) throw new TypeError("An index's order() must return a string or a number");
+function compareOrders(left: unknown, right: unknown): number {
+  if (!isOrder(left) || !isOrder(right)) throw new TypeError("An index's order() must return a string or a number");
   if (typeof left !== typeof right) return typeof left === "number" ? -1 : 1;
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function isRank(value: unknown): value is string | number {
+function isOrder(value: unknown): value is string | number {
   return typeof value === "string" || (typeof value === "number" && !Number.isNaN(value));
 }
 
