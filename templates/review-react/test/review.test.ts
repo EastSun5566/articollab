@@ -4,13 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { WebSocket as NodeWebSocket } from "ws";
-import type { ClientCheckpoint, ClientDocument } from "@articollab/core";
+import { defineActions, type ClientCheckpoint, type ClientDocument } from "@articollab/core";
 import { connectSync, createHttpTransport, createWebSocketTransport, openServer } from "@articollab/sync";
 import { openFileServerStore } from "@articollab/sync/node";
 import { addCard, cardsIn, hasRoom, moveCard, placeCard } from "../src/board.ts";
 import { approve, proposeMove, proposeReplacement, rangeOf, type Approval } from "../src/proposals.ts";
 import { watchRefusals } from "../src/refusals.ts";
-import { Review, type Column, type Proposal, type Shape } from "../src/schema.ts";
+import { Review, standardSchema, type Column, type Proposal, type Shape } from "../src/schema.ts";
 import { start } from "../server/server.ts";
 
 type Doc = ClientDocument<Shape>;
@@ -272,6 +272,35 @@ test("a card move is approved, refused while Doing is full, and revised", async 
   await b.sync();
   const moved = await approveAs(url, bob, stale, revisionOf(b.doc, stale));
   assert.deepEqual([moved.ok, moved.proposal?.status === "conflict" && moved.proposal.reason], [false, "The card has moved to another column."]);
+
+  // A card that someone took off the board.
+  const gone = proposeMove(a.doc, z, "done");
+  await until(() => proposal(b.doc, gone)?.status === "pending", "Bob to see the third move");
+  const removed = b.doc.track(() => { b.doc.state.order.delete(b.doc.state.order.toArray().indexOf(z)); b.doc.state.cards.delete(z); });
+  assert.equal((await removed.settled)?.status, "accepted");
+  const missing = await approveAs(url, bob, gone, revisionOf(b.doc, gone));
+  assert.ok(missing.proposal?.status === "conflict");
+  assert.deepEqual([missing.ok, missing.proposal.reason, missing.proposal.current], [false, "The card is no longer on the board.", null]);
+});
+
+test("a writer cannot run the server's own approval action by naming it", async (t) => {
+  const { url } = await app(t);
+  const a = await writer(t, url, await session(url));
+  const id = addCard(a.doc, "Write"), key = proposeMove(a.doc, id, "done");
+  await a.sync();
+  const { apply } = defineActions(Review, {
+    apply: {
+      args: standardSchema((input): input is { readonly key: string } => typeof input === "object" && input !== null && "key" in input, "Not a key"),
+      run(state) {
+        const pending = state.proposals.get(key);
+        assert.ok(pending?.status === "pending");
+        state.proposals.set(key, { ...pending, status: "applied" });
+      },
+    },
+  });
+  await a.doc.act(apply, { key }).settled;
+  assert.equal(proposal(a.doc, key)?.status, "pending");
+  assert.deepEqual(cardsIn(a.doc.state, "todo"), [id]);
 });
 
 test("the server keeps writers from approving, impersonating or rewriting proposals, and from filling Doing", async (t) => {

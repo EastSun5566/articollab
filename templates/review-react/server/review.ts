@@ -1,8 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
-import type { DocumentState, ServerDocument } from "@articollab/core";
+import { defineActions, type ActionContext, type DocumentState, type JsonValue, type ServerDocument } from "@articollab/core";
 import type { SyncHost } from "@articollab/sync";
-import { cardsIn, placeCard } from "../src/board.ts";
-import { DOING_LIMIT, MAX_REPLACEMENT, isProposalRevision, type Proposal, type Shape } from "../src/schema.ts";
+import { boardActions } from "../src/board.ts";
+import {
+  DOING_LIMIT, MAX_REPLACEMENT, Review, hasExactly, isProposalRevision, standardSchema, type Proposal, type Shape,
+} from "../src/schema.ts";
 
 const MAX_BODY = 16 * 1024;
 const ROUTE = /^\/review\/([A-Za-z0-9_~-][A-Za-z0-9._~-]{0,199})\/approve$/;
@@ -33,14 +35,14 @@ export function createReviewHandler({ host, sessionOf, ownerOf }: ReviewOptions)
     if (request.method !== "POST") return reply({ status: 405, error: "Use POST to approve." });
     const session = sessionOf(request);
     if (session === undefined) return reply({ status: 401, error: "Load the page first to get a session." });
-    let approval: ApprovalRequest;
-    try { approval = await readApproval(request); }
+    let asked: ApprovalRequest;
+    try { asked = await readApproval(request); }
     catch (error) {
       return reply({ status: error instanceof RangeError ? 413 : 400, error: error instanceof Error ? error.message : "Bad request." });
     }
 
     try {
-      const { key, revision } = approval;
+      const { key, revision } = asked;
       return reply(await host.use(document, (server) => {
         const { proposals } = server.snapshot().data;
         const proposal = Object.hasOwn(proposals, key) ? proposals[key] : undefined;
@@ -63,60 +65,80 @@ export function createReviewHandler({ host, sessionOf, ownerOf }: ReviewOptions)
 }
 
 /**
- * Runs synchronously, in the document's write queue, so no other batch lands between the check and the
- * write. `server.write()` skips the policy and its checks, so the ones below enforce what approval may change.
+ * Runs synchronously, in the document's write queue, so no other batch lands between these steps.
+ * The change and the proposal's new status share one commit: both land, or neither.
  */
 function approve(server: ServerDocument<Shape>, key: string, proposal: Proposal): Outcome {
   if (proposal.status === "applied") return { status: 200, proposal };
   if (proposal.status === "conflict") return { status: 409, proposal, error: "Revise this proposal before approving it." };
 
-  // The change and the proposal's new status share one commit: both land, or neither.
-  const { value: result } = server.write((state): Proposal => {
-    const check = proposal.kind === "replace" ? checkReplace(state, proposal) : checkMove(state, proposal);
-    const next: Proposal = "apply" in check ? { ...proposal, status: "applied" } : { ...proposal, status: "conflict", ...check };
-    if ("apply" in check) check.apply();
-    state.proposals.set(key, next);
-    return next;
-  });
-  return { status: result.status === "applied" ? 200 : 409, proposal: result };
+  const { reason } = server.act(approval.apply, { key });
+  if (reason === undefined) return { status: 200, proposal: { ...proposal, status: "applied" } };
+  // Nothing was committed. Keep the proposal, with why it can no longer be made and what is there now.
+  const { current = null } = (reason.detail ?? {}) as { readonly current?: string | null };
+  const conflict: Proposal = { ...proposal, status: "conflict", reason: CONFLICTS.get(reason.code) ?? "It can no longer be made.", current };
+  server.write((state) => { state.proposals.set(key, conflict); });
+  return { status: 409, proposal: conflict };
 }
 
-type Check = { readonly apply: () => void } | { readonly reason: string; readonly current: string | null };
+/** One text for each code that approval refuses with. */
+const CONFLICTS: ReadonlyMap<string, string> = new Map([
+  ["textDeleted", "The selected text was deleted."],
+  ["textChanged", "The selected text changed."],
+  ["textFormatted", "The selected text now has formatting."],
+  ["cardGone", "The card is no longer on the board."],
+  ["cardMoved", "The card has moved to another column."],
+  ["doingLimit", `Doing already has ${DOING_LIMIT} cards.`],
+]);
+
+type Refuse = (code: string, detail?: JsonValue) => never;
 type Replace = Extract<Proposal, { kind: "replace" }>;
 type Move = Extract<Proposal, { kind: "move" }>;
 
-/** Whether the proposal's range still holds exactly the original plain text. */
-function checkReplace(state: DocumentState<Shape>, { start, end, original, replacement }: Replace): Check {
+/** The server's own actions. They are not in the server's `actions`, so no writer can have them run. */
+const approval = defineActions(Review, {
+  /** Makes the change a proposal asks for, and marks the proposal applied. */
+  apply: {
+    args: standardSchema((input): input is { readonly key: string } => typeof input === "object" && input !== null &&
+      hasExactly(input, ["key"]) && "key" in input && typeof input.key === "string", "Not a proposal's key"),
+    run(state, { key }, context) {
+      const proposal = state.proposals.get(key) ?? context.refuse("proposalGone");
+      if (proposal.kind === "replace") replaceText(state, proposal, context.refuse);
+      else moveProposed(state, proposal, context);
+      state.proposals.set(key, { ...proposal, status: "applied" });
+    },
+  },
+});
+
+/** Replaces the proposal's range, if it still holds exactly the original plain text. */
+function replaceText(state: DocumentState<Shape>, { start, end, original, replacement }: Replace, refuse: Refuse): void {
   const body = state.body;
   const from = body.cursorIndex(start), to = body.cursorIndex(end);
   // A cursor on a deleted character resolves to a nearby gap: do not substitute that range.
   if (from === undefined || to === undefined || from >= to ||
       !isDeepStrictEqual(body.cursorAt(from, "right"), start) || !isDeepStrictEqual(body.cursorAt(to, "left"), end)) {
-    return { reason: "The selected text was deleted.", current: null };
+    return refuse("textDeleted");
   }
   const length = to - from;
   const runs = body.toDelta(from, Math.min(length, MAX_REPLACEMENT));
   // An image would show as U+FFFC, which typed text can also hold: a range with one never matches.
   const current = runs.map(({ insert }) => (typeof insert === "string" ? insert : "\uFFFC")).join("") +
     (length > MAX_REPLACEMENT ? "…" : "");
-  if (current !== original || runs.some(({ insert }) => typeof insert !== "string")) {
-    return { reason: "The selected text changed.", current };
-  }
+  if (current !== original || runs.some(({ insert }) => typeof insert !== "string")) refuse("textChanged", { current });
   if (runs.some(({ attributes }) => attributes !== undefined && Object.keys(attributes).length > 0)) {
-    return { reason: "The selected text now has formatting.", current };
+    refuse("textFormatted", { current });
   }
-  return { apply: () => { body.delete(from, length); body.insert(from, replacement); } };
+  body.delete(from, length);
+  body.insert(from, replacement);
 }
 
-/** Whether the card is still where the proposal saw it, and its new column has room. */
-function checkMove(state: DocumentState<Shape>, { cardId, fromColumn, toColumn }: Move): Check {
-  const current = state.order.toArray().includes(cardId) ? state.cards.get(cardId)?.column ?? null : null;
-  if (current === null) return { reason: "The card is no longer on the board.", current };
-  if (current !== fromColumn) return { reason: "The card has moved to another column.", current };
-  if (toColumn === "doing" && cardsIn(state, "doing").length >= DOING_LIMIT) {
-    return { reason: `Doing already has ${DOING_LIMIT} cards.`, current };
-  }
-  return { apply: () => { placeCard(state, cardId, toColumn); } };
+/** Moves the card as the page does, if it is still where the proposal saw it. */
+function moveProposed(state: DocumentState<Shape>, { cardId, fromColumn, toColumn }: Move, context: ActionContext<undefined>): void {
+  const current = state.order.toArray().includes(cardId) ? state.cards.get(cardId)?.column : undefined;
+  if (current === undefined) return context.refuse("cardGone");
+  if (current !== fromColumn) context.refuse("cardMoved", { current });
+  // `moveCard` also refuses when Doing is full.
+  boardActions.moveCard.run(state, { cardId, toColumn }, { ...context, refuse: (code) => context.refuse(code, { current }) });
 }
 
 async function readApproval(request: Request): Promise<ApprovalRequest> {
