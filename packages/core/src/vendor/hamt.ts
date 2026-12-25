@@ -262,13 +262,14 @@ function modify<V>(
   throw new Error("Unknown HAMT node");
 }
 
-function* leaves<V>(root: Node<V> | undefined): IterableIterator<Leaf<V>> {
-  const stack = root === undefined ? [] : [root];
+function* entriesOf<V>(root: Node<V> | undefined): IterableIterator<[string, V]> {
+  if (root === undefined) return;
+  const stack: Node<V>[] = [root];
   while (stack.length > 0) {
     const node = stack.pop()!;
     switch (node.type) {
-      case 1: yield node; break;
-      case 2: yield* node.children; break;
+      case 1: yield [node.key, node.value]; break;
+      case 2: for (const child of node.children) yield [child.key, child.value]; break;
       case 3: stack.push(...node.children); break;
       case 4: for (const child of node.children) if (child !== undefined) stack.push(child); break;
     }
@@ -294,9 +295,8 @@ function compareNodes<V>(left: Node<V> | undefined, right: Node<V> | undefined, 
     }
     return true;
   }
-  const before = new Map<string, V>();
-  for (const { key, value } of leaves(left)) before.set(key, value);
-  for (const { key, value } of leaves(right)) {
+  const before = new Map(entriesOf(left));
+  for (const [key, value] of entriesOf(right)) {
     if (!before.has(key) || !Object.is(before.get(key), value)) changed.push(key);
     before.delete(key);
   }
@@ -358,8 +358,8 @@ export class HamtMap<V> {
   }
 
   /** Every entry once, in no particular order. */
-  *entries(): IterableIterator<[string, V]> {
-    for (const { key, value } of leaves(this.root)) yield [key, value];
+  entries(): IterableIterator<[string, V]> {
+    return entriesOf(this.root);
   }
 
   /**
