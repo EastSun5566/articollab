@@ -435,6 +435,9 @@ export type ServerResolver<S extends SchemaShape, U = unknown> = (
   context: ServerResolveContext<S, U>
 ) => readonly DocumentOperation<S>[];
 
+/** The paths of a document's Maps and `counterMap()`s. */
+type KeyedPath<S extends SchemaShape> = { [K in keyof S]: S[K] extends MapSchema | CounterMapSchema ? K : never }[keyof S] & string;
+
 export interface ServerCheckContext<S extends SchemaShape, U = unknown> {
   /** Who sent the batch, as given to `receive()` and checked by the document's `user` schema. Undefined when it declares none. */
   readonly user: U;
@@ -444,6 +447,11 @@ export interface ServerCheckContext<S extends SchemaShape, U = unknown> {
   readonly before: DocumentState<S>;
   /** The document as the batch would leave it, after `resolve`. Its collections throw if edited. */
   readonly after: DocumentState<S>;
+  /**
+   * The keys of a Map or `counterMap()` whose values differ between `before` and `after`: added,
+   * removed or changed. A rule about each value needs to look only at these.
+   */
+  readonly changedKeys: (path: KeyedPath<S>) => ReadonlySet<string>;
   /**
    * Refuses the whole batch and ends the check. The writer receives the check's name and `detail` as
    * the reason; every writer can read it.
@@ -1930,6 +1938,23 @@ function checkEntries<S extends SchemaShape>(
   return entries;
 }
 
+/** The keys at `path` that `operations` gave another value from `before` to `after`. */
+function changedKeys(
+  path: string, operations: readonly Operation[],
+  before: ReadonlyMap<string, CollectionState>, after: ReadonlyMap<string, CollectionState>
+): ReadonlySet<string> {
+  const from = before.get(path), to = after.get(path);
+  const differs = from instanceof MapState && to instanceof MapState ? (key: string) => !from.visibleKeyEquals(to, key)
+    : from instanceof CounterMapState && to instanceof CounterMapState ? (key: string) => !from.visibleKeyEquals(to, key)
+    : undefined;
+  if (differs === undefined) throw new TypeError(`changedKeys() needs the path of a Map or counterMap(): ${path}`);
+  const keys = new Set<string>();
+  for (const operation of operations) {
+    if (operation.path === path && "key" in operation && differs(operation.key)) keys.add(operation.key);
+  }
+  return keys;
+}
+
 /** Runs one check; returns the reason if it refused the batch. */
 function refusedBy<S extends SchemaShape>(
   name: string, check: ServerCheck<S>, context: Omit<ServerCheckContext<S>, "reject">
@@ -2355,11 +2380,13 @@ export class ServerDocument<S extends SchemaShape> {
     const touched = new Set<string>(operations.map((operation) => operation.path));
     const checks = this.checks.filter(([, check]) => check.paths.some((path) => touched.has(path)));
     if (checks.length === 0) return undefined;
+    const current = this.authoritativeStates;
     const context = {
       batch,
       user,
-      before: readOnlyState(this.schema, this.authoritativeStates, this.nextServerSeq - 1),
+      before: readOnlyState(this.schema, current, this.nextServerSeq - 1),
       after: readOnlyState(this.schema, next, this.nextServerSeq),
+      changedKeys: (path: string) => changedKeys(path, operations, current, next),
     };
     for (const [name, check] of checks) {
       const reason = refusedBy(name, check, context);
