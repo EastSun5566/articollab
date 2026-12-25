@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [0.22.0](https://github.com/EastSun5566/articollab/compare/v0.21.0...v0.22.0) (2026-12-25)
+
+### Upgrading from 0.21
+
+* The protocol, commits and saved data are unchanged, so clients and servers can upgrade in either order and roll back. See the [upgrade guide](docs/upgrading.md#upgrading-from-021-to-022).
+* A test that calls a check directly needs the new `changedKeys` field. An object you write yourself for the `MapCollection` type, such as a test double, needs `group()` and `rankIn()`.
+
+### Features
+
+* **core:** List the cards of a column or the files of a folder without going through the whole Map: `defineIndex()` says what to group and order by, and `map.group()` returns the keys. It also works in actions, resolvers and checks. See [Group and order the keys](docs/collections.md#group-and-order-the-keys) ([#201](https://github.com/EastSun5566/articollab/pull/201)).
+* **core:** Let people order a group by hand. `map.rankIn()` makes a rank that puts a record right before another, so a move writes only the record that moved, and `rankBetween()` makes ranks for an import. See [Let people order a group](docs/collections.md#let-people-order-a-group) ([#203](https://github.com/EastSun5566/articollab/pull/203)).
+* **core:** A check can look only at what a batch changed: `changedKeys()` returns the keys of a Map or `counterMap()` that it added, removed or gave another value. Such a rule stays fast in a large document ([#202](https://github.com/EastSun5566/articollab/pull/202)).
+
+### Documentation
+
+* A guide for [boards and file trees](docs/boards-and-trees.md): one Map of records, moves as actions, and checks that keep a tree free of cycles. The Kanban and folder tree examples now work this way ([#204](https://github.com/EastSun5566/articollab/pull/204)).
+
 ## [0.21.0](https://github.com/EastSun5566/articollab/compare/v0.20.0...v0.21.0) (2026-12-24)
 
 ### Upgrading from 0.20
