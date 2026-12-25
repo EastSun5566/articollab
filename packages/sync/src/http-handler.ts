@@ -22,15 +22,16 @@ import {
   checkPayload,
   checkUser,
 } from "@articollab/core/adapter";
-import { SCHEMA_VERSION, SCHEMA_VERSION_MESSAGE, WATERMARK_AHEAD, WATERMARK_AHEAD_MESSAGE } from "./errors.ts";
+import {
+  READ_ONLY, READ_ONLY_MESSAGE, SCHEMA_VERSION, SCHEMA_VERSION_MESSAGE, WATERMARK_AHEAD, WATERMARK_AHEAD_MESSAGE,
+} from "./errors.ts";
 import { bodyTooLarge, DEFAULT_MAX_BODY_SIZE, readBody } from "./http-body.ts";
-import { commitsFor, requestProtocol } from "./protocol.ts";
+import { commitsFor, requestProtocol, wantsAccess } from "./protocol.ts";
 import { restoreServer } from "./restore.ts";
 import {
   acceptSocket,
   DEFAULT_MAX_SOCKETS,
   failure,
-  type Allow,
   type PresenceOwner,
   type PushEvent,
   type Reply,
@@ -45,8 +46,10 @@ export type SyncAction = "register" | "submit" | "reject" | "catchUp" | "presenc
 /**
  * What `authorize` answers: `false` refuses the request, and `{ user }` allows it and says who sent
  * it, for the server's `resolve`, checks and actions. `true` is enough for a document that declares no `user`.
+ * With `readOnly: true` the writer may read the document but not edit it, and its page hears that.
  */
-export type SyncAuthorization<U = undefined> = false | { readonly user: U } | (undefined extends U ? true : never);
+export type SyncAuthorization<U = undefined> = false | { readonly user: U; readonly readOnly?: boolean } |
+  (undefined extends U ? true | { readonly user?: U; readonly readOnly: boolean } : never);
 
 export interface SyncHandlerPresenceOptions {
   /** Validates each writer's state; invalid ones are answered with 400. */
@@ -74,6 +77,13 @@ export interface SyncHandlerOptions<S extends SchemaShape, U = undefined> {
     request: Request,
     context: { readonly action: SyncAction; readonly clientId?: string }
   ) => SyncAuthorization<U> | Promise<SyncAuthorization<U>>;
+  /**
+   * Milliseconds after which `authorize` is asked again, as `catchUp`, about each open event stream
+   * and socket subscription, with the request that opened it: one it refuses is closed. If it throws,
+   * the connection stays open until it is asked the next time. Default 300000; 0 asks only when you
+   * call `reauthorize()`.
+   */
+  readonly reauthorizeInterval?: number;
   /**
    * Called with each new writer session's ID, after it is saved and before the request that opened
    * it is answered: record which caller owns it, so `authorize` can check later requests that name
@@ -114,6 +124,12 @@ export interface SyncHandler {
    */
   notify(): Promise<void>;
   /**
+   * Asks `authorize` again about every open event stream and socket subscription: call it after
+   * permissions changed. Those it refuses are closed, and the others hear whether they may only read.
+   * If `authorize` throws, that connection stays open, and this rejects after the others were asked.
+   */
+  reauthorize(): Promise<void>;
+  /**
    * Restores the document to `snapshot`, a value `server.snapshot()` returned, as a new commit: the
    * server's `resolve` checks it, and it is saved and pushed like any writer's batch. It runs in the
    * write queue. Resolves to the commit, or `undefined` when the document already reads as
@@ -138,6 +154,8 @@ interface HandlerHooks {
   failure?: (cause: unknown) => void;
   /** Reports errors hidden behind a generic response. */
   error?: (cause: unknown) => void;
+  /** Whether the request that opened a connection may still use the document at all, asked before `authorize`. */
+  admits?: (request: Request) => boolean | Promise<boolean>;
 }
 
 /** Internal access for `createSyncHost`: its hooks, the current activity and the write queue. */
@@ -184,6 +202,7 @@ function eventFrame(event: PushEvent): string {
   switch (event.type) {
     case "commits": return `event: commits\nid: ${event.last}\ndata: ${JSON.stringify(event.commits)}\n\n`;
     case "presence": return `event: presence\ndata: ${JSON.stringify({ clientId: event.clientId, state: event.state })}\n\n`;
+    case "access": return `event: access\ndata: ${JSON.stringify({ readOnly: event.readOnly })}\n\n`;
     case "gap": return "event: gap\ndata: null\n\n";
     default: return ": ping\n\n";
   }
@@ -196,11 +215,11 @@ const toResponse = ({ status, body }: Reply): Response =>
  * Who sent the request, from what `authorize` answered; undefined when it refused. Throws unless the
  * document declares such a user, for reads too: `{ user: undefined }` must not let a stranger in.
  */
-function sender(schema: DocumentSchema<SchemaShape>, answer: SyncAuthorization<unknown>): { readonly user: unknown } | undefined {
+function sender(schema: DocumentSchema<SchemaShape>, answer: SyncAuthorization<unknown>): { readonly user: unknown; readonly readOnly: boolean } | undefined {
   if (!answer) return undefined;
   const user = answer === true ? undefined : answer.user;
   checkUser(schema, user);
-  return { user };
+  return { user, readOnly: answer !== true && answer.readOnly === true };
 }
 
 /**
@@ -223,6 +242,7 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
   }
   const maxBodySize = integerOption(options.maxBodySize ?? DEFAULT_MAX_BODY_SIZE, "maxBodySize", 0);
   const heartbeatInterval = integerOption(options.heartbeatInterval ?? 15_000, "heartbeatInterval", 0);
+  const reauthorizeInterval = integerOption(options.reauthorizeInterval ?? 300_000, "reauthorizeInterval", 0);
   const maxEventStreams = integerOption(options.maxEventStreams ?? 1000, "maxEventStreams", 0);
   const maxSockets = integerOption(options.maxSockets ?? DEFAULT_MAX_SOCKETS, "maxSockets", 0);
   const presenceTtl = options.presence === undefined ? 0 : integerOption(options.presence.ttl ?? 30_000, "presence.ttl", 1);
@@ -230,9 +250,11 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
   const presence = new Map<string, { readonly state: JsonValue; readonly owner: PresenceOwner | undefined; expiresAt: number }>();
   let sweeper: ReturnType<typeof setInterval> | undefined;
   const encoder = new TextEncoder();
-  /** Open event streams and subscribed sockets. */
-  const subscribers = new Set<Subscriber>();
+  /** Open event streams and subscribed sockets, each with how to ask again whether it may read. */
+  const subscribers = new Map<Subscriber, { readonly ask: () => Promise<void>; readonly timer: ReturnType<typeof setInterval> | undefined }>();
   const sockets = new Set<{ end(code: number, reason: string): void }>();
+  /** How often `reauthorize()` ran. */
+  let asked = 0;
   let failed = false;
   let closing: Promise<void> | undefined;
   let hooks: HandlerHooks = {};
@@ -307,7 +329,7 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
     }
     catch (cause) {
       failed = true;
-      for (const subscriber of [...subscribers]) subscriber.close();
+      for (const subscriber of [...subscribers.keys()]) subscriber.close();
       for (const socket of [...sockets]) socket.end(1011, "Checkpoint storage failed");
       hooks.failure?.(cause);
       return false;
@@ -329,12 +351,35 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
     else subscriber.close();
   }
   function broadcast(): void {
-    for (const subscriber of [...subscribers]) deliver(subscriber);
+    for (const subscriber of [...subscribers.keys()]) deliver(subscriber);
   }
   function broadcastPresence(clientId: string, state: JsonValue | null): void {
-    for (const subscriber of [...subscribers]) {
+    for (const subscriber of [...subscribers.keys()]) {
       if (!subscriber.push({ type: "presence", clientId, state })) subscriber.close();
     }
+  }
+  /**
+   * Asks again whether `subscriber`, opened by `request`, may read, and closes it or tells it its
+   * access. It always tells, as the page may have heard otherwise from a request since. Rejects when
+   * the question could not be answered: that says nothing about the writer, so it stays open.
+   */
+  function asking(subscriber: Subscriber, request: Request): () => Promise<void> {
+    let latest = 0;
+    return async () => {
+      const mine = ++latest;
+      const admitted = await hooks.admits?.(request) !== false;
+      const answer = admitted && (options.authorize === undefined || await options.authorize(request, { action: "catchUp" }));
+      // The answer to a question asked later counts, whichever comes first.
+      if (mine !== latest || subscriber.closed) return;
+      let access: ReturnType<typeof sender>;
+      // An answer without a valid user lets nobody in, here as for a request.
+      try { access = sender(schema, answer); } catch (cause) { subscriber.refuse(); throw cause; }
+      if (access === undefined) subscriber.refuse();
+      else tellAccess(subscriber, access.readOnly);
+    };
+  }
+  function tellAccess(subscriber: Subscriber, readOnly: boolean): void {
+    if (subscriber.hearsAccess && !subscriber.push({ type: "access", readOnly })) subscriber.close();
   }
   /** Removes expired states; runs only while some exist. */
   function sweep(): void {
@@ -380,11 +425,12 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
     report(cause) { hooks.error?.(cause); },
     allow(request) {
       const { authorize } = options;
-      return async (action, clientId) => authorize === undefined ? { user: undefined } :
+      return async (action, clientId) => authorize === undefined ? { user: undefined, readOnly: false } :
         sender(schema, await authorize(request, clientId === undefined ? { action } : { action, clientId }));
     },
     async register(allowed, request) {
-      if (await allowed("register") === undefined) return failure(403, "Forbidden");
+      const access = await allowed("register");
+      if (access === undefined) return failure(403, "Forbidden");
       let opened: string | undefined;
       const reply = await admit(async () => {
         if (failed) return failure(503, STORAGE_FAILED);
@@ -396,7 +442,7 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
         }
         if (!(await saved())) return failure(500, "Checkpoint could not be saved");
         opened = clientId;
-        return { status: 201, body: { clientId, snapshot: server.snapshot() } };
+        return { status: 201, body: { clientId, snapshot: server.snapshot(), ...(access.readOnly ? { readOnly: true } : {}) } };
       });
       const { registered } = options;
       if (opened === undefined || registered === undefined) return reply;
@@ -420,6 +466,8 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
       try { batch = decodeClientBatch(schema, input); } catch { return failure(400, "Invalid batch"); }
       const writer = await allowed(kind, batch.clientId);
       if (writer === undefined) return failure(403, "Forbidden");
+      // Rejecting only cancels the writer's own unsent edits, so one who may only read can still do it.
+      if (writer.readOnly && kind === "submit") return { status: 403, body: { error: READ_ONLY_MESSAGE, code: READ_ONLY } };
       const { user } = writer;
       if (closing !== undefined) return failure(503, CLOSED);
       return new Promise<Reply>((resolve) => {
@@ -428,15 +476,17 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
         if (writes.length === 1) void serialize(applyWrites);
       });
     },
-    async catchUp(watermark, protocol, allowed) {
-      if (await allowed("catchUp") === undefined) return failure(403, "Forbidden");
+    async catchUp(watermark, protocol, allowed, access) {
+      const reader = await allowed("catchUp");
+      if (reader === undefined) return failure(403, "Forbidden");
       return admit(() => {
         if (failed) return failure(503, STORAGE_FAILED);
         // Read inside the queue: a write that is still saving cannot have its commit served.
         const refused = checkWatermark(watermark);
         if (refused !== undefined) return refused;
-        const commits = server.commitsSince(watermark);
-        return { status: 200, body: commits === null ? null : commitsFor(protocol, commits) };
+        const since = server.commitsSince(watermark);
+        const commits = since === null ? null : commitsFor(protocol, since);
+        return { status: 200, body: access ? { commits, readOnly: reader.readOnly } : commits };
       });
     },
     async resume(clientId, allowed) {
@@ -465,8 +515,10 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
       setPresence(clientId, state as JsonValue | null, owner);
       return { status: 204 };
     },
-    async subscribe(watermark, allowed, create) {
-      if (await allowed("catchUp") === undefined) return failure(403, "Forbidden");
+    async subscribe(watermark, request, create) {
+      const before = asked;
+      const reader = await core.allow(request)("catchUp");
+      if (reader === undefined) return failure(403, "Forbidden");
       return serialize(() => {
         if (failed) return failure(503, STORAGE_FAILED);
         if (closing !== undefined) return failure(503, CLOSED);
@@ -476,8 +528,15 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
         if (refused !== undefined) return refused;
         const subscriber = create();
         if (subscriber.closed) return undefined;
-        subscribers.add(subscriber);
+        const ask = asking(subscriber, request);
+        const asks = reauthorizeInterval > 0 && (options.authorize !== undefined || hooks.admits !== undefined);
+        subscribers.set(subscriber, { ask, timer: asks
+          ? setInterval(() => { ask().catch((cause: unknown) => { hooks.error?.(cause); }); }, reauthorizeInterval) : undefined });
         activity();
+        // Its access may have changed since the catch-up before this, such as while it reconnected.
+        tellAccess(subscriber, reader.readOnly);
+        // Permissions changed after it was let in, and before `reauthorize()` could ask about it.
+        if (asked !== before) ask().catch((cause: unknown) => { hooks.error?.(cause); });
         // Commits already saved past the watermark go first; an uncovered watermark ends the subscription.
         deliver(subscriber);
         // Then everyone's current presence, which the client rebuilds from on every new subscription.
@@ -488,7 +547,7 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
         return undefined;
       });
     },
-    drop(subscriber) { subscribers.delete(subscriber); activity(); },
+    drop(subscriber) { clearInterval(subscribers.get(subscriber)?.timer); subscribers.delete(subscriber); activity(); },
     release(owner) {
       for (const [clientId, entry] of [...presence]) if (entry.owner === owner) setPresence(clientId, null);
     },
@@ -501,9 +560,9 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
   };
 
   /** Opens an event stream as a subscriber; the response, or the reason it was refused. */
-  async function openStream(request: Request, watermark: number, protocol: number, allowed: Allow): Promise<Response> {
+  async function openStream(request: Request, watermark: number, protocol: number): Promise<Response> {
     let response: Response | undefined;
-    const refused = await core.subscribe(watermark, allowed, () => {
+    const refused = await core.subscribe(watermark, request, () => {
       let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
       const body = new ReadableStream<Uint8Array>({
         start(started) { controller = started; },
@@ -528,17 +587,18 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
       const stream: Subscriber = {
         sent: watermark,
         protocol,
+        hearsAccess: wantsAccess(request),
         get closed() { return !open; },
         push: (event) => send(eventFrame(event)),
         close() {
           if (!open) return;
           open = false;
-          subscribers.delete(stream);
-          activity();
+          core.drop(stream);
           if (heartbeat !== undefined) clearInterval(heartbeat);
           request.signal.removeEventListener("abort", onAbort);
           try { controller?.close(); } catch { /* The reader already went away. */ }
         },
+        refuse() { stream.close(); },
       };
       const onAbort = (): void => { stream.close(); };
       request.signal.addEventListener("abort", onAbort);
@@ -578,7 +638,8 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
       const resumed = request.headers.get("last-event-id");
       if (route === "events" && resumed !== null && WATERMARK.test(resumed)) watermark = Math.max(watermark, Number(resumed));
       if (!Number.isSafeInteger(watermark)) return error(400, "Invalid catch-up watermark");
-      return route === "commits" ? toResponse(await core.catchUp(watermark, protocol, allowed)) : openStream(request, watermark, protocol, allowed);
+      return route === "commits" ? toResponse(await core.catchUp(watermark, protocol, allowed, wantsAccess(request))) :
+        openStream(request, watermark, protocol);
     }
 
     if (request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") {
@@ -633,13 +694,19 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
   };
   const made: SyncHandler = Object.assign(handler, {
     accept: (socket: SyncSocket, request: Request) => acceptSocket(core, socket, request),
+    async reauthorize() {
+      asked++;
+      const answers = await Promise.allSettled([...subscribers.values()].map(({ ask }) => ask()));
+      const unanswered = answers.find((answer) => answer.status === "rejected");
+      if (unanswered !== undefined) throw new Error("Some connections could not be checked again", { cause: unanswered.reason });
+    },
     notify: () => serialize(async () => {
       // A closed handler's persistence may be closed too; its host saves through a new handler.
       if (closing !== undefined) return;
       // Changes made outside the handler are saved before anyone sees them.
       if (!failed && options.persist !== undefined) await saved();
       if (!failed) { broadcast(); return; }
-      for (const subscriber of [...subscribers]) subscriber.close();
+      for (const subscriber of [...subscribers.keys()]) subscriber.close();
     }),
     restore: (snapshot: unknown, restoring: { readonly user?: unknown } = {}) => serialize(async () => {
       if (closing !== undefined) throw new Error(CLOSED);
@@ -655,7 +722,7 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
       if (closing !== undefined) return closing;
       // Refuse new work at once; let the writes already in the queue finish and save.
       closing = serialize(() => undefined);
-      for (const subscriber of [...subscribers]) subscriber.close();
+      for (const subscriber of [...subscribers.keys()]) subscriber.close();
       for (const socket of [...sockets]) socket.end(1001, "Server closing");
       presence.clear();
       if (sweeper !== undefined) { clearInterval(sweeper); sweeper = undefined; }

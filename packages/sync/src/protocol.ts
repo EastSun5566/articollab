@@ -20,8 +20,18 @@ const OLDEST_PROTOCOL = 1;
 
 const PROTOCOL_HEADER = "articollab-protocol";
 export const PROTOCOL_PARAMETER = "articollab-protocol";
+/**
+ * Asks to hear the writer's access: catch-up then answers `{ commits, readOnly }`, and subscriptions
+ * push `access` events. Handlers of 0.23 and earlier ignore it and answer the commits alone.
+ */
+export const ACCESS_PARAMETER = "articollab-access";
 
 const VERSION = /^[1-9][0-9]{0,8}$/;
+
+/** Whether the client asked to hear its access. */
+export function wantsAccess(request: Request): boolean {
+  return new URL(request.url).searchParams.has(ACCESS_PARAMETER);
+}
 
 /** The commits as a client of `protocol` can decode them: protocol 1 refuses a commit with a reason. */
 export function commitsFor(protocol: number, commits: readonly ServerCommit[]): readonly ServerCommit[] {

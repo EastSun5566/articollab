@@ -31,7 +31,7 @@ export const handleSync = createSyncHandler(Board, server, {
 
 | Route | Method | Purpose |
 | --- | --- | --- |
-| `clients` | POST `{}` | Open a writer session; `201 { clientId, snapshot }` |
+| `clients` | POST `{}` | Open a writer session; `201 { clientId, snapshot }`, with `readOnly: true` for one that may only read |
 | `batches` | POST batch | Submit the next batch. The commit confirms it when delivered. |
 | `commits?since=n` | GET | Every commit after watermark `n`, or `null` when history no longer covers it |
 | `events?since=n` | GET | A `text/event-stream` of the commits after `n`, then each new commit; see [Live updates](#live-updates) |
@@ -267,8 +267,7 @@ export const handleSync = createSyncHandler(Board, server, {
     if (user === undefined) return false;
     if (action === "register" || action === "catchUp") return true;
     // Submissions, rejections, presence and resuming name a session: only its owner may use it.
-    return clientId !== undefined && writers.owner(clientId) === user.id &&
-      (action === "presence" || action === "resume" || user.canEdit);
+    return clientId !== undefined && writers.owner(clientId) === user.id;
   },
 });
 ```
@@ -301,7 +300,86 @@ export const handleSync = createSyncHandler(Board, server, {
 - Keep checking that the writer session belongs to the user, as above. After someone else signs in on the same page, connect again as a new writer.
 - On the page, pass `user` to `connectSync()` if it runs [actions](actions.md#know-the-user) that read it.
 
-The [React todo example](https://github.com/EastSun5566/articollab/blob/main/examples/README.md#react-todo-list) signs in writers this way, with a read-only user and private lists.
+### Let some people only read
+
+Return `readOnly: true` for a user who may open the document but not edit it:
+
+```ts
+export const handleSync = createSyncHandler(Board, server, {
+  registered: (request, { clientId }) => writers.save(clientId, userOf(request)),
+  authorize: async (request, { clientId }) => {
+    const user = userOf(request);
+    if (user === undefined || (clientId !== undefined && writers.owner(clientId) !== user.id)) return false;
+    const role = await db.roles.find("board-1", user.id); // "editor", "viewer" or undefined.
+    return role !== undefined && { readOnly: role === "viewer" };
+  },
+});
+```
+
+With a [declared user](#tell-the-rules-who-the-user-is), return both: `{ user, readOnly }`. The server refuses a viewer's edits, and the page knows it without a flag of your own:
+
+```ts
+sync.readOnly; // true
+sync.doc.state.items.push("Milk"); // Throws: "This writer may only read the document"
+sync.on("readOnly", (readOnly) => { addButton.disabled = readOnly; });
+```
+
+Commits still arrive, and presence still works. The editor extensions refuse typing by themselves; make the editor look read-only too, for example with `editor.setEditable(!readOnly)` in Tiptap. In React, [`useSyncStatus()`](react.md#show-sync-status-presence-and-undo) returns `readOnly`.
+
+A role can change while someone is typing:
+
+- **An editor becomes a viewer.** Edits that were not sent yet stay in the document, and the status is `read-only`. They are sent if the person may edit again. To drop them, call `sync.rejectPending()`; the handler needs `allowRejections`.
+- **A viewer becomes an editor.** The page can edit at once, without a reload.
+- **A viewer is removed.** The server closes the connection, and the client stops in `failed` with a `SyncRequestError` of status 403. What the page already received stays on it.
+
+A page restored from a checkpoint does not know its role until it reaches the server. Edits made before that are kept as above.
+
+### When permissions change
+
+The handler asks `authorize` for every request. An open event stream or socket subscription has no more requests, so the handler asks again every 5 minutes, with the request that opened it. To apply a change at once, call `reauthorize()` after saving it:
+
+```ts
+await db.roles.delete("board-1", "vic");
+await handler.reauthorize();       // createSyncHandler()
+await host.reauthorize("board-1"); // createSyncHost(); without an ID, every open document
+```
+
+- **Look the role up, do not read it from the request.** The question comes with the original request, so a role written in its token never changes.
+- **A session that expired is refused too.** The client then connects again, with the headers or URL it has now.
+- **If `authorize` throws**, for example because the database is down, the connection stays open and is asked again next time. `reauthorize()` rejects, and a host reports errors of its own rounds to `onError`.
+- **With [several servers](#run-several-servers)**, each asks only about its own connections. Tell every one of them, or let the 5 minutes pass.
+- `reauthorizeInterval` sets the time; `0` leaves it to your calls.
+
+### Which rule goes where
+
+| Question | Where |
+| --- | --- |
+| Who may open the document? | `authorize`, or a host's `authorizeDocument`: return `false` |
+| Who may edit it? | `authorize`: return `readOnly` |
+| Who may make this edit? | A [check](server-wire.md#check-who-the-user-is) or an [action](actions.md#know-the-user) that reads `user` |
+| Who may see this part? | A document of its own |
+
+For example, people who may comment but not change the text are editors to the handler, and a check looks after the text:
+
+```ts
+const Page = defineDocument(
+  { body: text(), comments: map<{ by: string; text: string }>() },
+  { user: z.object({ id: z.string(), role: z.enum(["editor", "commenter"]) }) },
+);
+
+const server = createServer(Page, {
+  checks: {
+    editorsOnly: {
+      paths: ["body"],
+      test({ user, reject }) { if (user.role !== "editor") reject(); },
+    },
+  },
+});
+```
+
+Everyone who can open a document receives all of it, history since their last visit included. Hiding a field on the page does not protect it: put private notes in another document, and refuse that one.
+
+The [React todo example](https://github.com/EastSun5566/articollab/blob/main/examples/README.md#react-todo-list) signs in writers this way, with a [read-only user](#let-some-people-only-read) and private lists.
 
 ## Connect a client
 
@@ -449,6 +527,7 @@ Presence lives only in the handler's memory: it is not saved, not part of checkp
 | `syncing` | A pass is running | — |
 | `retrying` | A network request failed | Catches up before retrying |
 | `blocked` | Pending work cannot replay (`doc.replayConflict`) | Receives commits while waiting for the conflict to clear |
+| `read-only` | There are unsent edits, and this writer may [only read](#let-some-people-only-read) now | Receives commits, and sends the edits once it may edit again |
 | `gap` | History no longer covers this writer's watermark, and it could not resume | Stops; pending work and the checkpoint are kept |
 | `failed` | An unrecoverable error | Stops syncing. Inspect `sync.error`. |
 | `closed` | `close()` was called | Later responses are ignored |

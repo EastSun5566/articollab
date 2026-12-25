@@ -195,7 +195,7 @@ describe("WebSocket transport", () => {
         onCommits() {}, onActivity() {}, onEnd: reject,
       }));
     }), ahead);
-    assert.deepEqual(await transport.commitsSince(0), []);
+    assert.deepEqual(await transport.commitsSince(0), { commits: [], readOnly: false });
   });
 
   it("reads a function URL before each connection and closes the socket with the client", async (t) => {

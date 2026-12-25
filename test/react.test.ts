@@ -276,11 +276,13 @@ describe("useDocument", () => {
 describe("useSyncStatus, usePeers and useUndoState", () => {
   /** A stand-in sync client whose status, push channel and peers the test sets. */
   function fakeSync() {
-    const listeners = { status: new Set<(status: SyncStatus) => void>(), push: new Set<(push: SyncPushState) => void>(), peers: new Set<() => void>() };
-    const state = { status: "syncing" as SyncStatus, push: "off" as SyncPushState, error: undefined as unknown, peers: new Map<string, string>() };
+    const listeners = { status: new Set<(status: SyncStatus) => void>(), push: new Set<(push: SyncPushState) => void>(), peers: new Set<() => void>(),
+      readOnly: new Set<(readOnly: boolean) => void>() };
+    const state = { status: "syncing" as SyncStatus, push: "off" as SyncPushState, error: undefined as unknown, readOnly: false, peers: new Map<string, string>() };
     const client = {
       get status() { return state.status; }, get push() { return state.push; }, get error() { return state.error; },
-      on(event: "status" | "push", listener: (value: never) => void) {
+      get readOnly() { return state.readOnly; },
+      on(event: "status" | "push" | "readOnly", listener: (value: never) => void) {
         const set = listeners[event] as Set<(value: never) => void>;
         set.add(listener);
         return () => { set.delete(listener); };
@@ -295,6 +297,7 @@ describe("useSyncStatus, usePeers and useUndoState", () => {
       client: client as unknown as PresenceSyncClient<Shape, string> & SyncClient<Shape>,
       setStatus(status: SyncStatus) { state.status = status; for (const listener of listeners.status) listener(status); },
       setPush(push: SyncPushState) { state.push = push; for (const listener of listeners.push) listener(push); },
+      setReadOnly(readOnly: boolean) { state.readOnly = readOnly; for (const listener of listeners.readOnly) listener(readOnly); },
       setPeers(peers: Map<string, string>) { state.peers = peers; for (const listener of listeners.peers) listener(); },
     };
   }
@@ -307,12 +310,14 @@ describe("useSyncStatus, usePeers and useUndoState", () => {
     const peers = probe(() => usePeers(sync.client));
     const undo = probe(() => useUndoState(history));
     render(t, [createElement(status.Probe, { key: 1 }), createElement(peers.Probe, { key: 2 }), createElement(undo.Probe, { key: 3 })]);
-    assert.deepEqual(status.last, { status: "syncing", push: "off", error: undefined });
+    assert.deepEqual(status.last, { status: "syncing", push: "off", error: undefined, readOnly: false });
     act(() => { sync.setStatus("idle"); sync.setPush("open"); });
-    assert.deepEqual(status.last, { status: "idle", push: "open", error: undefined });
+    assert.deepEqual(status.last, { status: "idle", push: "open", error: undefined, readOnly: false });
     const rendered = status.seen.length;
     act(() => { sync.setStatus("idle"); });
     assert.equal(status.seen.length, rendered, "the same status");
+    act(() => { sync.setReadOnly(true); });
+    assert.equal(status.last?.readOnly, true);
     act(() => { sync.setPeers(new Map([["client-2", "Ann"]])); });
     assert.deepEqual([...(peers.last ?? [])], [["client-2", "Ann"]]);
     assert.deepEqual(undo.last, { canUndo: false, canRedo: false });

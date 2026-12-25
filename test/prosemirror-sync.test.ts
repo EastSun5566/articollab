@@ -6,6 +6,7 @@ import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirr
 import { EditorState, NodeSelection } from "prosemirror-state";
 
 import { createClient, createUndoManager, defineDocument, text } from "@articollab/core";
+import { setReadOnly } from "@articollab/core/adapter";
 import {
   basicMapping, highlightsAt, isComposing, redo, resolveSelection, selectionCursors, setHighlights, setRemoteSelections, textSync, textToDoc,
   undo,
@@ -165,6 +166,23 @@ describe("ProseMirror sync", () => {
     allowed = true;
     a.type("x");
     assert.equal(a.doc.state.body.toString(), "x");
+  });
+
+  it("refuses local edits and undo while the writer may only read, and still shows the Text", () => {
+    const { writer, sync } = open();
+    const a = writer(), b = writer();
+    const history = createUndoManager(a.doc, { captureTimeout: 0 });
+    a.type("x"); sync();
+    setReadOnly(a.doc, true);
+    a.type("y");
+    a.run(setBlockType(nodes.heading!, { level: 1 }));
+    assert.equal(undo(history)(a.state, () => {}), false);
+    b.type("b"); sync();
+    showsText(a);
+    assert.deepEqual([a.outbox.length, a.doc.state.body.toString().split("").toSorted()], [0, ["b", "x"]]);
+    setReadOnly(a.doc, false);
+    a.type("z");
+    assert.ok(a.doc.state.body.toString().includes("z"));
   });
 
   it("shows the Text when the editor starts from something else, and takes a keymap with undo", () => {

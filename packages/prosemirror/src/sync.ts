@@ -37,6 +37,7 @@ interface SyncedDocument {
   readonly state: Readonly<Record<string, unknown>>;
   transact(callback: () => void): void;
   readonly replayConflict: unknown;
+  readonly readOnly?: boolean;
 }
 
 export interface TextSyncOptions {
@@ -295,7 +296,7 @@ export class TextBinding {
 
   /** Whether a local edit may be written now. */
   canWrite(): boolean {
-    return !this.failed && (this.options.canEdit?.() ?? true) && this.doc.replayConflict === null;
+    return !this.failed && (this.options.canEdit?.() ?? true) && this.doc.replayConflict === null && this.doc.readOnly !== true;
   }
 
   private fail(error: unknown): never {

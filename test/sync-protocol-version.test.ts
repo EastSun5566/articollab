@@ -85,9 +85,9 @@ describe("sync protocol versions", () => {
     for (const route of ["clients?", "batches?", "commits?", "events?"]) {
       assert.ok(seen.requests.some((request) => request.startsWith(route)), route);
     }
-    for (const request of seen.requests) assert.match(request, /^(clients\?|batches\?|(commits|events)\?since=\d+&)articollab-protocol=2$/, request);
+    for (const request of seen.requests) assert.match(request, /^(clients\?|batches\?|(commits|events)\?since=\d+&articollab-access=1&)articollab-protocol=2$/, request);
     // The rest of the socket URL is kept as written, so a signed token in it still verifies.
-    assert.deepEqual(seen.sockets, ["/sync/socket?token=a%20b+c&articollab-protocol=2"]);
+    assert.deepEqual(seen.sockets, ["/sync/socket?token=a%20b+c&articollab-access=1&articollab-protocol=2"]);
   });
 
   it("adds the protocol to any WebSocket URL without changing the rest", async () => {
@@ -103,8 +103,8 @@ describe("sync protocol versions", () => {
       await assert.rejects(createWebSocketTransport({ url: () => url, WebSocket: Recorder }).register());
     }
     assert.deepEqual(opened, [
-      "ws://h/s?articollab-protocol=2", "ws://h/s?articollab-protocol=2", "ws://h/s?a=1&articollab-protocol=2",
-      "ws://h/s?a=%2B&articollab-protocol=2#f", "/relative/socket?articollab-protocol=2", "/relative?x=y&articollab-protocol=2#f",
+      "ws://h/s?articollab-access=1&articollab-protocol=2", "ws://h/s?articollab-access=1&articollab-protocol=2", "ws://h/s?a=1&articollab-access=1&articollab-protocol=2",
+      "ws://h/s?a=%2B&articollab-access=1&articollab-protocol=2#f", "/relative/socket?articollab-access=1&articollab-protocol=2", "/relative?x=y&articollab-access=1&articollab-protocol=2#f",
     ]);
   });
 

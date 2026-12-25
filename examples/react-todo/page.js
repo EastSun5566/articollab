@@ -7,9 +7,9 @@ import { App } from "./app.js";
 import { editingSchema, Todos } from "./schema.js";
 
 /**
- * Signs in as `user` and returns the session token with the user's name and permission.
+ * Signs in as `user` and returns the session token with the user's name.
  * @param {string | URL} url @param {string} user
- * @returns {Promise<{ token: string, name: string, canEdit: boolean }>}
+ * @returns {Promise<{ token: string, name: string }>}
  */
 async function signIn(url, user) {
   const response = await fetch(new URL("/login", url), {
@@ -18,10 +18,10 @@ async function signIn(url, user) {
   /** @type {unknown} */
   const body = await response.json();
   if (!response.ok || typeof body !== "object" || body === null || !("token" in body) || typeof body.token !== "string" ||
-    !("name" in body) || typeof body.name !== "string" || !("canEdit" in body) || typeof body.canEdit !== "boolean") {
+    !("name" in body) || typeof body.name !== "string") {
     throw new Error(`Could not sign in as ${user}`);
   }
-  return { token: body.token, name: body.name, canEdit: body.canEdit };
+  return { token: body.token, name: body.name };
 }
 
 /**
@@ -36,7 +36,7 @@ export async function mountTodos(root, url, list = "groceries", users = ["ana", 
   /** @type {Map<string, string>} */
   const names = new Map();
   for (const [index, label] of ["Writer A", "Writer B"].entries()) {
-    const { token, name, canEdit } = await signIn(url, users[index] ?? "ana");
+    const { token, name } = await signIn(url, users[index] ?? "ana");
     const network = createOfflineSwitch();
     const sync = await connectSync(Todos, {
       // Each list is its own document on the host. The session goes with every request: both
@@ -48,7 +48,7 @@ export async function mountTodos(root, url, list = "groceries", users = ["ana", 
       presence: { schema: editingSchema },
     });
     names.set(sync.doc.checkpoint().clientId, `${label} (${name})`);
-    writers.push({ label, name, canEdit, sync, network, history: createUndoManager(sync.doc) });
+    writers.push({ label, name, sync, network, history: createUndoManager(sync.doc) });
   }
   // Loaded here: react-dom looks for the DOM as soon as it is imported.
   const { createRoot } = await import("react-dom/client");

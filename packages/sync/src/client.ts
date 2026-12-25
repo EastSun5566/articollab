@@ -16,9 +16,11 @@ import {
 import {
   pauseClientEdits,
   readClientProgress,
+  setReadOnly,
+  isJsonObject,
   integerOption,
 } from "@articollab/core/adapter";
-import { SyncRequestError, WATERMARK_AHEAD } from "./errors.ts";
+import { READ_ONLY, SyncRequestError, WATERMARK_AHEAD } from "./errors.ts";
 import { createPresence, type PresenceController, type SyncPresenceOptions, type SyncPresence } from "./presence.ts";
 import type { CheckpointStore } from "./store.ts";
 
@@ -28,11 +30,14 @@ import type { CheckpointStore } from "./store.ts";
  * `retryable: false` for failures that must not be retried, such as an authorization error.
  */
 export interface SyncTransport {
-  /** Opens a new writer session and returns its ID with an encoded snapshot. */
-  register(): Promise<{ readonly clientId: string; readonly snapshot: unknown }>;
+  /** Opens a new writer session and returns its ID with an encoded snapshot, and `readOnly` for one that may not edit. */
+  register(): Promise<{ readonly clientId: string; readonly snapshot: unknown; readonly readOnly?: boolean }>;
   submit(batch: ClientBatch): Promise<void>;
   reject(batch: ClientBatch): Promise<void>;
-  /** Parsed JSON: the commits after `watermark`, or null when history no longer covers them. */
+  /**
+   * Parsed JSON: the commits after `watermark`, or null when history no longer covers them. A
+   * transport that hears the writer's access answers `{ commits, readOnly }` with them instead.
+   */
   commitsSince(watermark: number): Promise<unknown>;
   /**
    * Optional, for after a history gap: the server's encoded snapshot and the last batch sequence it
@@ -60,13 +65,16 @@ export interface SyncSubscription {
   onGap(): void;
   /** Parsed JSON `{ clientId, state }`: one writer's presence, or its departure with a null state. */
   onPresence?(update: unknown): void;
+  /** Parsed JSON `{ readOnly }`: whether this writer may only read now. */
+  onAccess?(update: unknown): void;
   /** Any traffic, including heartbeats; proves the channel is alive. */
   onActivity(): void;
   /** The channel ended, with the reason when it failed. */
   onEnd(error?: unknown): void;
 }
 
-export type SyncStatus = "idle" | "syncing" | "retrying" | "blocked" | "gap" | "closed" | "failed";
+/** `"read-only"`: the writer has unsent edits, and may only read; without such edits it is `"idle"`. */
+export type SyncStatus = "idle" | "syncing" | "retrying" | "blocked" | "read-only" | "gap" | "closed" | "failed";
 
 /** The push channel: closed, opening, or delivering commits (polling pauses while open). */
 export type SyncPushState = "off" | "connecting" | "open";
@@ -121,6 +129,8 @@ export interface SyncClient<S extends SchemaShape> {
   readonly error: unknown;
   /** The push channel's state; always "off" without push. */
   readonly push: SyncPushState;
+  /** Whether the server lets this writer only read. Editing `doc` throws then; commits still arrive. */
+  readonly readOnly: boolean;
   /** Catches up and submits pending work now; true when everything pending was acknowledged. */
   sync(): Promise<boolean>;
   /** Confirms cancellation of the pending batches that exist when it is called. */
@@ -134,6 +144,7 @@ export interface SyncClient<S extends SchemaShape> {
   restartFromSnapshot(): Promise<SyncClient<S>>;
   on(event: "status", listener: (status: SyncStatus) => void): () => void;
   on(event: "push", listener: (push: SyncPushState) => void): () => void;
+  on(event: "readOnly", listener: (readOnly: boolean) => void): () => void;
   /** Stops polling, retries and push and closes the store and transport; final. Responses that arrive later are ignored. */
   close(): void;
 }
@@ -248,6 +259,9 @@ async function start<S extends SchemaShape>(
   let pushRetry: ReturnType<typeof setTimeout> | undefined;
   let watchdog: ReturnType<typeof setTimeout> | undefined;
   const pushListeners = new Set<(push: SyncPushState) => void>();
+  const accessListeners = new Set<(readOnly: boolean) => void>();
+  /** How often the server said what this writer may do, so that an answer sent before is not taken for news. */
+  let accessHeard = 0;
 
   const onBatch = (): void => {
     if (scheduled) return;
@@ -266,6 +280,7 @@ async function start<S extends SchemaShape>(
     if (saved !== undefined) restored = decodeClientCheckpoint(schema, saved);
   }
   let clientId: string;
+  let startsReadOnly = false;
   if (restored !== undefined) {
     clientId = restored.clientId;
     doc = createClient(schema, { clientId, checkpoint: restored, onBatch, ...writes });
@@ -274,11 +289,13 @@ async function start<S extends SchemaShape>(
     const registration = await transport.register();
     handoff?.check();
     clientId = registration.clientId;
+    startsReadOnly = registration.readOnly === true;
     doc = createClient(schema, {
       clientId, snapshot: decodeSnapshot(schema, registration.snapshot), onBatch, ...writes,
     });
   }
   const document = doc;
+  if (startsReadOnly) setReadOnly(document, true);
   const presence: PresenceController<JsonValue> | undefined = options.presence === undefined ? undefined :
     createPresence(options.presence, clientId, (state) =>
       mayPublishPresence && (state === null || (!disposed && status !== "failed"))
@@ -305,6 +322,26 @@ async function start<S extends SchemaShape>(
     // A listener failure is an application bug, not a network condition: never retry it.
     try { notifyStatus(next); }
     catch (cause) { fail(new SyncFailure("A status listener threw", { cause })); }
+  }
+  /** Nothing is being sent, or it has to wait: commits still arrive, by push or polling. */
+  function receiving(): boolean { return status === "idle" || status === "blocked" || status === "read-only"; }
+  /** Takes what the server said about this writer's access; whether that is news. */
+  function setAccess(readOnly: boolean): boolean {
+    accessHeard++;
+    if (document.readOnly === readOnly) return false;
+    setReadOnly(document, readOnly);
+    let thrown: { readonly cause: unknown } | undefined;
+    for (const listener of [...accessListeners]) {
+      if (document.readOnly !== readOnly) break;
+      try { listener(readOnly); } catch (cause) { thrown ??= { cause }; }
+    }
+    if (thrown !== undefined) throw new SyncFailure("A readOnly listener threw", thrown);
+    usable(); // A listener may have closed the client.
+    return true;
+  }
+  function decodeAccess(input: unknown): boolean {
+    if (!isJsonObject(input) || typeof input.readOnly !== "boolean") throw new SyncFailure("Invalid access");
+    return input.readOnly;
   }
   function clearTimer(): void {
     if (timer !== undefined) clearTimeout(timer);
@@ -354,8 +391,14 @@ async function start<S extends SchemaShape>(
   async function catchUp(): Promise<boolean> {
     usable();
     const watermark = readClientProgress(document).serverSeq;
-    const input = await transport.commitsSince(watermark);
+    const heard = accessHeard;
+    let input = await transport.commitsSince(watermark);
     usable();
+    if (isJsonObject(input)) {
+      const readOnly = decodeAccess(input);
+      if (heard === accessHeard) setAccess(readOnly);
+      input = input.commits;
+    }
     if (input === null) return resume();
     const commits = decodeCommits(input);
     // Validate the whole response before applying any of it; never reorder or skip.
@@ -473,7 +516,7 @@ async function start<S extends SchemaShape>(
         pushRetry = undefined;
         try { ensurePush(); } catch (failure) { lostPush(failure); }
       }, delay / 2 + Math.random() * (delay / 2));
-      if (status === "idle" || status === "blocked") void sync().catch(() => {});
+      if (receiving()) void sync().catch(() => {});
     } catch (failure) {
       if (failure instanceof ClosedSignal) return;
       // Push/timer callbacks have no promise to reject; expose the stored failure instead.
@@ -482,7 +525,7 @@ async function start<S extends SchemaShape>(
   }
   function ensurePush(): void {
     if (subscribe === undefined || closePush !== undefined || pushRetry !== undefined) return;
-    if (status !== "idle" && status !== "blocked") return;
+    if (!receiving()) return;
     const token = ++pushToken;
     const current = () => token === pushToken;
     setPush("connecting");
@@ -495,13 +538,23 @@ async function start<S extends SchemaShape>(
         setPush("open");
         if (!current()) return;
         armWatchdog();
-        if (status === "idle" || status === "blocked") clearTimer(); // Push replaces polling.
+        if (receiving()) clearTimer(); // Push replaces polling.
       },
       onActivity() { if (current() && push === "open") armWatchdog(); },
       onPresence(update) {
         if (!current()) return;
         if (push === "open") armWatchdog();
         presence?.received(update);
+      },
+      onAccess(update) {
+        if (!current()) return;
+        if (push === "open") armWatchdog();
+        try {
+          // Unsent edits go now, or their status says why they wait. A scheduled retry does it itself.
+          if (setAccess(decodeAccess(update)) && receiving() && readClientProgress(document).nextPendingBatch !== undefined) {
+            void sync().catch(() => {});
+          }
+        } catch (failure) { if (current()) lostPush(failure); }
       },
       onCommits(input) {
         if (!current()) return;
@@ -523,7 +576,7 @@ async function start<S extends SchemaShape>(
   /** Polls only while no push channel is open. */
   function afterPass(): void {
     usable();
-    if (status !== "idle" && status !== "blocked") return;
+    if (!receiving()) return;
     ensurePush();
     usable();
     if (pollInterval > 0 && push !== "open") schedule(pollInterval);
@@ -541,10 +594,20 @@ async function start<S extends SchemaShape>(
       if (batch === undefined) { rerun = false; setStatus("idle"); return true; }
       // Batches before the conflicting one still replay; send them, then wait or cancel it.
       const conflicts = document.replayConflict?.batch.seq === batch.seq;
-      if (conflicts && batch.seq > rejectThrough) { setStatus("blocked"); return false; }
+      const rejects = conflicts && batch.seq <= rejectThrough;
+      if (document.readOnly && !rejects) { setStatus("read-only"); return false; }
+      if (conflicts && !rejects) { setStatus("blocked"); return false; }
       await persist();
       usable();
-      await (conflicts ? transport.reject(withoutAction(batch)) : transport.submit(batch));
+      const heard = accessHeard;
+      try { await (rejects ? transport.reject(withoutAction(batch)) : transport.submit(batch)); }
+      catch (cause) {
+        usable();
+        if (!(cause instanceof SyncRequestError) || cause.code !== READ_ONLY) throw cause;
+        // Unless the server said otherwise since it refused: then the batch is sent again.
+        if (heard === accessHeard) setAccess(true);
+        continue;
+      }
       usable();
       if (!(await catchUp())) { clearTimer(); setStatus("gap"); return false; }
       if (readClientProgress(document).nextPendingBatch?.seq === batch.seq) {
@@ -570,7 +633,9 @@ async function start<S extends SchemaShape>(
         if (running === current) running = undefined;
         // A sync() that joined after the final pending check would otherwise be lost. A retry
         // already scheduled will send that work; rerunning now would bypass the backoff.
-        if (rerun && status === "idle") { rerun = false; onBatch(); }
+        // So would news of its access that came after the pass decided to wait.
+        const outdated = (status === "blocked" || status === "read-only") && settled() !== status;
+        if (rerun && (status === "idle" || outdated)) { rerun = false; onBatch(); }
       }
     })();
     running = current;
@@ -603,6 +668,12 @@ async function start<S extends SchemaShape>(
     return exclusive(runSync);
   }
 
+  /** Why pending work waits, if it does. */
+  function settled(): "idle" | "blocked" | "read-only" {
+    if (document.readOnly && readClientProgress(document).nextPendingBatch !== undefined) return "read-only";
+    return document.replayConflict === null ? "idle" : "blocked";
+  }
+
   async function rejectPending(): Promise<boolean> {
     usable();
     requireNoRestart();
@@ -624,18 +695,18 @@ async function start<S extends SchemaShape>(
             throw new SyncFailure("Rejection completed without acknowledging the pending batch");
           }
         }
-        const blocked = document.replayConflict !== null;
-        setStatus(blocked ? "blocked" : "idle");
+        const next = settled();
+        setStatus(next);
         usable();
-        // Send later batches when possible. A blocked writer still needs to receive commits.
-        if (!blocked && readClientProgress(document).nextPendingBatch !== undefined) rerun = true;
+        // Send later batches when possible. A writer that has to wait still needs to receive commits.
+        if (next === "idle" && readClientProgress(document).nextPendingBatch !== undefined) rerun = true;
         else afterPass();
         return true;
       } catch (cause) {
         if (status === "closed" || cause instanceof ClosedSignal) return false;
         if (status === "failed" || !isRetryable(cause)) fail(cause);
         // A transport error leaves the outcome unknown; the caller may retry rejectPending().
-        setStatus(document.replayConflict === null ? "idle" : "blocked");
+        setStatus(settled());
         afterPass();
         throw cause;
       }
@@ -696,16 +767,21 @@ async function start<S extends SchemaShape>(
     get status() { return status; },
     get error() { return error; },
     get push() { return push; },
+    get readOnly() { return document.readOnly; },
     sync,
     rejectPending,
     rejectConflicting,
     restartFromSnapshot() {
       return restart ??= replace().finally(() => { restart = undefined; });
     },
-    on(event: "status" | "push", listener: ((status: SyncStatus) => void) | ((push: SyncPushState) => void)) {
-      if (event !== "status" && event !== "push") throw new Error(`Unknown event: ${event as string}`);
+    on(
+      event: "status" | "push" | "readOnly",
+      listener: ((status: SyncStatus) => void) | ((push: SyncPushState) => void) | ((readOnly: boolean) => void)
+    ) {
+      const sets = { status: listeners, push: pushListeners, readOnly: accessListeners };
+      if (!Object.hasOwn(sets, event)) throw new Error(`Unknown event: ${event as string}`);
       // The overloads pair each event name with its listener type.
-      const set = (event === "status" ? listeners : pushListeners) as Set<typeof listener>;
+      const set = sets[event] as Set<typeof listener>;
       set.add(listener);
       return () => { set.delete(listener); };
     },

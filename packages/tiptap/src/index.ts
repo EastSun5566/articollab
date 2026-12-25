@@ -65,6 +65,7 @@ export interface CollaborativeDocument {
   readonly state: object;
   transact(callback: () => void): unknown;
   readonly replayConflict: unknown;
+  readonly readOnly?: boolean;
 }
 
 export interface ArticollabTextOptions {

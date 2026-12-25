@@ -1,15 +1,15 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile, rename, writeFile } from "node:fs/promises";
-import type { SyncAction } from "@articollab/sync";
+import type { SyncAction, SyncAuthorization } from "@articollab/sync";
 
 /**
  * The example's users. Anyone can sign in as any of them: a real application checks a password or
  * an identity provider first, then issues the same kind of session.
  */
 export const USERS = {
-  ana: { name: "Ana", canEdit: true },
-  ben: { name: "Ben", canEdit: true },
-  cy: { name: "Cy", canEdit: false },
+  ana: { name: "Ana", readOnly: false },
+  ben: { name: "Ben", readOnly: false },
+  cy: { name: "Cy", readOnly: true },
 } as const;
 export type User = keyof typeof USERS;
 
@@ -94,13 +94,11 @@ export function canOpen(user: User | undefined, list: string): boolean {
 }
 
 /**
- * Whether `user` may perform `action`. A request that names a writer session must come from the
- * user who opened it, and only users who can edit may submit or cancel changes. Resuming a session
- * after a history gap only reads, so its owner may.
+ * What `user` may do with a list. A request that names a writer session must come from the user who
+ * opened it. With `readOnly`, the sync handler refuses the user's edits and tells the page.
  */
-export function canDo(user: User | undefined, action: SyncAction, owner: User | undefined, clientId: string | undefined): boolean {
+export function access(user: User | undefined, action: SyncAction, owner: User | undefined): SyncAuthorization {
   if (user === undefined) return false;
-  if (action === "register" || action === "catchUp") return true;
-  if (clientId === undefined || owner !== user) return false;
-  return action === "presence" || action === "resume" || USERS[user].canEdit;
+  if (action !== "register" && action !== "catchUp" && owner !== user) return false;
+  return { readOnly: USERS[user].readOnly };
 }

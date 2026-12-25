@@ -6,6 +6,7 @@ import {
   createClient, createServer, createUndoManager, defineDocument, text, value, type ClientBatch, type ClientDocument,
   type DocumentOperation, type ServerResolver, type UndoManager,
 } from "@articollab/core";
+import { setReadOnly } from "@articollab/core/adapter";
 
 // A DOM for @codemirror/view: it reads it when it is first imported.
 const window = new Window();
@@ -222,6 +223,31 @@ describe("CodeMirror text sync", () => {
     e.edit({ changes: { from: 0, insert: "ok" } });
     e.check();
     assert.deepEqual(e.errors, []);
+  });
+
+  it("refuses local edits and undo while the writer may only read, and still shows the Text", async (t) => {
+    const { doc, peer, deliver, batches } = network();
+    const history: UndoManager = createUndoManager(doc);
+    t.after(() => { history.destroy(); });
+    const e = editor(t, doc);
+    e.edit({ changes: { from: 0, insert: "ab" } });
+    deliver();
+    batches.length = 0;
+    e.compose.start();
+    e.compose.type({ changes: { from: 2, insert: "好" } });
+    setReadOnly(doc, true);
+    await e.compose.end();
+    assert.deepEqual(e.unsent, ["好"]);
+    e.edit({ changes: { from: 0, insert: "x" } });
+    assert.equal(undo(history)(e.view), false);
+    peer.state.body.insert(0, "peer"); deliver();
+    e.check();
+    assert.match(e.view.state.doc.toString(), /peer/);
+    assert.deepEqual([batches, e.errors], [[], []]);
+    setReadOnly(doc, false);
+    e.edit({ changes: { from: 0, insert: "ok" } });
+    e.check();
+    assert.equal(undo(history)(e.view), true);
   });
 
   it("stops at the first error, keeps the Text's change and refuses later edits", (t) => {

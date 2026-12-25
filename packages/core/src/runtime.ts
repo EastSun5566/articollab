@@ -1001,11 +1001,14 @@ let runTransaction: <S extends SchemaShape, T>(document: ClientDocument<S>, call
 /** Internal access for the sync adapter. Initialized by ClientDocument. */
 export let readClientProgress: <S extends SchemaShape>(document: ClientDocument<S>) => ClientProgress<S>;
 export let pauseClientEdits: <S extends SchemaShape>(document: ClientDocument<S>) => () => void;
+/** Refuses this writer's edits, or allows them again. */
+export let setReadOnly: <S extends SchemaShape>(document: ClientDocument<S>, readOnly: boolean) => void;
 
 /** Each client's schema, for `restoreSnapshot`. Internal. */
 export const clientSchemas = new WeakMap<object, DocumentSchema<SchemaShape>>();
 
 const READ_ONLY = "The state a resolver or check reads is read-only";
+const NO_EDITS = "This writer may only read the document";
 
 /** States for the next client constructed, set only by the server for its own clients. */
 let presetStates: { readonly states: ReadonlyMap<string, CollectionState>; readonly serverSeq: number; readonly readOnly: boolean } | undefined;
@@ -1036,8 +1039,13 @@ export class ClientDocument<S extends SchemaShape> {
   /** The writer ID this client was created with: the `clientId` of its batches. */
   readonly clientId: string;
 
+  /**
+   * Whether edits are refused because this writer may only read the document, as its sync client
+   * heard from the server. Editing throws then; commits are still received.
+   */
+  get readOnly(): boolean { return this.editsRefused || this.rulesOnly; }
   /** Whether this client only reads the server's state, for a resolver or a check. */
-  private readonly readOnly: boolean;
+  private readonly rulesOnly: boolean;
   private readonly onBatch: CreateClientOptions<S>["onBatch"];
   private readonly user: unknown;
   private readonly listeners = new Set<ChangeListener<S>>();
@@ -1062,6 +1070,7 @@ export class ClientDocument<S extends SchemaShape> {
   private transactionSnapshot: Map<string, CollectionState> | undefined;
   private notificationDepth = 0;
   private editsPaused = false;
+  private editsRefused = false;
   private drainingObservers = false;
   private observerCount = 0;
   private historyRecorder: HistoryRecorder<S> | undefined;
@@ -1094,6 +1103,7 @@ export class ClientDocument<S extends SchemaShape> {
       document.editsPaused = true;
       return () => { document.editsPaused = false; };
     };
+    setReadOnly = (document, readOnly) => { document.editsRefused = readOnly; };
   }
 
   constructor(schema: DocumentSchema<S>, options: CreateClientOptions<S>) {
@@ -1121,7 +1131,7 @@ export class ClientDocument<S extends SchemaShape> {
     // The server's own clients start from its states, which are immutable, instead of a saved snapshot.
     const preset = presetStates;
     presetStates = undefined;
-    this.readOnly = preset?.readOnly ?? false;
+    this.rulesOnly = preset?.readOnly ?? false;
     this.authoritativeStates = preset === undefined ? initialStates(schema, snapshot) : new Map(preset.states);
     this.lastServerSeq = preset?.serverSeq ?? snapshot?.serverSeq ?? 0;
     this.nextSeq = checkpoint === undefined ? 1 : checkpoint.lastLocalSeq + 1;
@@ -1269,7 +1279,8 @@ export class ClientDocument<S extends SchemaShape> {
   }
 
   private assertCanMutate(): void {
-    if (this.readOnly) throw new TypeError(READ_ONLY);
+    if (this.rulesOnly) throw new TypeError(READ_ONLY);
+    if (this.editsRefused) throw new Error(NO_EDITS);
     if (this.editsPaused) throw new Error("Cannot edit while a sync restart is in progress");
     this.assertReplayable();
     if (!Number.isSafeInteger(this.nextSeq)) {
