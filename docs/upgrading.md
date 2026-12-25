@@ -11,6 +11,16 @@ New operation types are different: a runtime that does not know an operation rej
 
 Keep the original checkpoints until you no longer need to roll back. Once saved data contains a new operation, rolling back means restoring those backups, not just installing the old package.
 
+## Upgrading from 0.22 to 0.23
+
+The protocol, commits and saved data are unchanged. Upgrade clients and servers in either order, and roll back without a backup. Existing code needs no change.
+
+If a job, an agent or an approval changes documents with `server.write()` and repeats your rules there, it can now [run an action](actions.md#run-one-on-the-server) with `server.act()` instead. When you move one over:
+
+- Your [checks](server-wire.md#check-the-result) now see its changes. One that compares `batch.clientId` with a writer sees an ID that belongs to no page.
+- If the document [declares a user](actions.md#know-the-user), pass one. Your rules may need to allow a user that stands for a job.
+- Read `reason`: a refusal is returned, not thrown.
+
 ## Upgrading from 0.21 to 0.22
 
 The protocol, commits and saved data are unchanged. Upgrade clients and servers in either order, and roll back without a backup.
