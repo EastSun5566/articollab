@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createClient, createServer, type ClientBatch, type ClientDocument, type DocumentOperation, type DocumentState } from "@articollab/core";
 import { reviewChecks, reviewPolicy } from "../server/policy.ts";
-import { addCard, cardsIn, moveCard } from "../src/board.ts";
+import { addCard, boardActions, cardsIn, moveCard, placeCard } from "../src/board.ts";
 import { Review, type Shape } from "../src/schema.ts";
 
 type Doc = ClientDocument<Shape>;
 
 /** A server with the review policy, and writers whose batches reach it only when `deliver` sends them. */
 function board() {
-  const server = createServer(Review, { resolve: reviewPolicy, checks: reviewChecks });
+  const server = createServer(Review, { actions: boardActions, resolve: reviewPolicy, checks: reviewChecks });
   const writers: { doc: Doc; outbox: ClientBatch<DocumentOperation<Shape>>[] }[] = [];
   return {
     writer(): Doc {
@@ -134,7 +134,7 @@ test("a third card in Doing is refused, whether moved, updated or set", () => {
   deliver(a);
   a.state.cards.set(three, { title: "Three", column: "doing" });
   deliver(a);
-  moveCard(a, three, "doing");
+  a.transact(() => { placeCard(a.state, three, "doing"); });
   deliver(a);
   assert.deepEqual(cardsIn(read().state, "doing"), [one, two]);
   assert.deepEqual(read().state.cards.get(three), { title: "Three", column: "todo" });
@@ -148,6 +148,42 @@ test("a third card in Doing is refused, whether moved, updated or set", () => {
   a.state.order.move(order.indexOf(two), order.indexOf(one));
   deliver(a);
   assert.deepEqual(cardsIn(read().state, "doing"), [two, one]);
+});
+
+test("the server runs a move again on its own board", async () => {
+  const { writer, deliver, read } = board();
+  const a = writer(), b = writer();
+  const [one, two, three, done] = ["One", "Two", "Three", "Done"].map((title) => addCard(a, title)) as [string, string, string, string];
+  moveCard(a, done, "done");
+  deliver(a);
+  // Neither sees the other's move. Both put a card right after the last one in Done.
+  const late = moveCard(a, one, "done");
+  moveCard(b, two, "done");
+  deliver(b, a);
+  assert.deepEqual(cardsIn(read().state, "done"), [done, two, one], "the later move ends last, not in the middle");
+  assert.equal((await late.settled)?.status, "transformed");
+
+  // Both move the same card into Doing, which it fills: the second finds it there, and that is fine.
+  moveCard(a, one, "doing");
+  deliver(a);
+  const again = moveCard(a, two, "doing");
+  moveCard(b, two, "doing");
+  deliver(b, a);
+  assert.notEqual((await again.settled)?.status, "rejected");
+  assert.deepEqual(cardsIn(read().state, "doing"), [one, two]);
+
+  // With Doing full, the page refuses the move itself.
+  const refused = moveCard(a, three, "doing");
+  assert.equal(refused.batch, undefined);
+  assert.deepEqual((await refused.settled)?.reason, { code: "doingLimit" });
+
+  // Someone else removes the card in the meantime.
+  const gone = moveCard(a, three, "done");
+  b.transact(() => { b.state.order.delete(b.state.order.toArray().indexOf(three)); b.state.cards.delete(three); });
+  deliver(b, a);
+  assert.deepEqual((await gone.settled)?.reason, { code: "cardGone" });
+  assert.equal(read().state.cards.get(three), undefined);
+  for (const doc of [a, b]) assert.deepEqual(doc.state.order.toArray(), read().state.order.toArray());
 });
 
 /** Three cards, two of them in Doing, and what became of one more batch. */

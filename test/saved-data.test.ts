@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 
 import * as api from "@articollab/core";
-import { refusalsSchema, savedSchema, savedView } from "../scripts/saved-data.ts";
+import { actionsSchema, refusalsSchema, savedActions, savedSchema, savedView } from "../scripts/saved-data.ts";
 
 // Data saved by earlier releases, written by scripts/saved-data.ts with each release's own package.
 // Every release must keep restoring it the way the release that saved it did.
@@ -27,6 +27,13 @@ interface SavedRelease {
     readonly serverLog: { readonly base: unknown; readonly entries: readonly unknown[] };
     readonly commits: readonly unknown[];
   };
+  /** From 0.21 on: a writer whose pending edits include actions. */
+  readonly actions?: {
+    readonly clientCheckpoint: unknown;
+    readonly serverCheckpoint: unknown;
+    readonly commits: readonly unknown[];
+    readonly views: { readonly offline: unknown; readonly replayed: unknown };
+  };
 }
 
 function load(release: string): SavedRelease {
@@ -36,7 +43,7 @@ function load(release: string): SavedRelease {
 
 describe("data saved by earlier releases", () => {
   it("has data from 0.17.1 on", () => {
-    for (const release of ["0.17.1", "0.18.0", "0.19.0", "0.20.0"]) assert.ok(releases.includes(release), release);
+    for (const release of ["0.17.1", "0.18.0", "0.19.0", "0.20.0", "0.21.0"]) assert.ok(releases.includes(release), release);
   });
 
   for (const release of releases) {
@@ -105,9 +112,8 @@ describe("data saved by earlier releases", () => {
         assert.deepEqual(reader.state.cards.toArray().at(-1), { id: "c5", label: "Next" });
       });
 
-      const { refusals } = saved;
-      if (refusals === undefined) return;
-      it("restores refused batches with their reasons, from a checkpoint and from a log", () => {
+      const { refusals, actions } = saved;
+      if (refusals !== undefined) it("restores refused batches with their reasons, from a checkpoint and from a log", () => {
         const Refusals = refusalsSchema(api);
         for (const server of [
           api.createServer(Refusals, { checkpoint: api.decodeServerCheckpoint(Refusals, refusals.serverCheckpoint) }),
@@ -121,6 +127,25 @@ describe("data saved by earlier releases", () => {
           assert.deepEqual(server.commitsSince(0)?.map((commit) => commit.reason),
             [undefined, { code: "limit", detail: { limit: 5 } }, undefined]);
         }
+      });
+
+      if (actions !== undefined) it("restores pending actions, and the server runs them again as the release did", () => {
+        const Actions = actionsSchema(api);
+        const checkpoint = api.decodeClientCheckpoint(Actions, actions.clientCheckpoint);
+        const doc = api.createClient(Actions, { clientId: checkpoint.clientId, checkpoint, onBatch() {} });
+        assert.deepEqual(json(doc.checkpoint()), actions.clientCheckpoint);
+        const view = () => ({ numbers: doc.state.numbers.toArray(), titles: doc.state.titles.toArray() });
+        assert.deepEqual(view(), actions.views.offline);
+        assert.deepEqual(checkpoint.pendingBatches.map((batch) => batch.action?.name), ["addTicket", undefined, "addTicket"]);
+
+        const server = api.createServer(Actions, {
+          checkpoint: api.decodeServerCheckpoint(Actions, actions.serverCheckpoint), actions: savedActions(api),
+        });
+        for (const batch of checkpoint.pendingBatches) server.receive(batch);
+        const commits = server.commitsSince(0);
+        assert.deepEqual(json(commits), actions.commits);
+        for (const commit of commits ?? []) doc.receive(commit);
+        assert.deepEqual(view(), actions.views.replayed);
       });
     });
   }
