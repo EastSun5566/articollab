@@ -11,6 +11,17 @@ New operation types are different: a runtime that does not know an operation rej
 
 Keep the original checkpoints until you no longer need to roll back. Once saved data contains a new operation, rolling back means restoring those backups, not just installing the old package.
 
+## Upgrading from 0.21 to 0.22
+
+The protocol, commits and saved data are unchanged. Upgrade clients and servers in either order, and roll back without a backup.
+
+You can group and order the Maps you already have: an [index](collections.md#group-and-order-the-keys) is not saved or sent, so stored data needs no migration. A [rank](collections.md#let-people-order-a-group) is a string field in your own records. To let people order records that have none, first give each one a rank with `rankBetween()`. [Boards and file trees](boards-and-trees.md) puts both together.
+
+Two changes only affect code that builds Articollab's own objects by hand, most often in tests:
+
+- **A test that calls a [check](server-wire.md#check-the-result) directly** must pass [`changedKeys`](server-wire.md#check-only-what-changed) too, such as `changedKeys: () => new Set(["card-1"])`.
+- **An object of type `MapCollection`** that you write yourself, such as a test double, needs `group()` and `rankIn()`.
+
 ## Upgrading from 0.20 to 0.21
 
 Clients that send no [actions](actions.md) speak the same protocol and save the same formats as before. Upgrade clients and servers in either order, and roll back without a backup.
