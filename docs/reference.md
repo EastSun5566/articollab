@@ -60,7 +60,8 @@ Import from `"@articollab/core"`; internal modules and example helpers are not p
 | `server.openClient()`, `server.closeClient(clientId)` | Issue a writer ID or permanently retire it; neither creates a commit. |
 | `server.listClients()` | Open sessions with the last batch the server processed from each, for finding idle writers. |
 | `server.receive(batch, { user? })`, `server.reject(batch)` | Process a batch or replay its original result; return `{ commit, replayed }`. |
-| `server.write(edit)` | Make a trusted change on the server, in one batch the resolver does not see; returns `{ value, commit }`. See [Server writes](#server-writes). |
+| `server.act(action, args, { user? })` | Run an action on the server, under the checks; returns `{ commit, reason }`. See [Server actions](#server-actions). |
+| `server.write(edit)` | Make a trusted change on the server, in one batch the resolver and the checks do not see; returns `{ value, commit }`. See [Server writes](#server-writes). |
 | `server.snapshot()`, `server.checkpoint()`, `server.commitsSince(watermark)` | Late join, server restore, and complete ordered catch-up or `null`. |
 | `server.on("entry", listener)` | Subscribes to each session opened or closed and each new batch processed, as [log entries](#server-log); returns an unsubscribe function. |
 | `decodeClientBatch`, `decodeServerCommit`, `decodeSnapshot`, `decodeClientCheckpoint`, `decodeServerCheckpoint`, `decodeServerLogEntry` | Each takes `(schema, unknown)`, validates parsed wire data and returns an owned frozen object. A checkpoint decoder given its own result for the same schema returns it without checking it again. |
@@ -83,6 +84,7 @@ The entrypoint also exports these types, grouped by role rather than implementat
 | `CreateClientOptions`, `CreateServerOptions`, `ServerResolveContext`, `ServerResolver`, `ServerCheck`, `ServerCheckContext` | Construction and batch policy contracts. |
 | `ServerClientSession` | One open writer session from `server.listClients()`. |
 | `ValueSetOperation`, `ListInsertOperation`, `ListDeleteOperation`, `ListSetOperation`, `ListMoveOperation`, `ListOperation`, `TextInsertOperation`, `TextDeleteOperation`, `TextMarkOperation`, `TextBlockOperation`, `TextEmbedOperation`, `TextSetOperation`, `TextOperation`, `TextIdRange`, `MapSetOperation`, `MapDeleteOperation`, `MapOperation`, `CounterAddOperation`, `CounterMapAddOperation`, `CounterMapDeleteOperation`, `CounterMapOperation`, `Operation`, `DocumentOperation` | Collection wire operations; `DocumentOperation<S>` restricts path and payload to a schema. |
+| `ServerActionResult` | What `server.act()` returns. |
 | `ClientBatchRef`, `ClientBatch`, `ServerCommit`, `ServerReceipt`, `ServerReplayEntry` | Batch identity, authoritative result, local routing metadata and retry entries. |
 | `Action`, `ActionDefinition`, `ActionContext`, `BatchAction` | A named action, what `defineActions()` takes for one, what its `run` gets as third argument, and an action as a batch carries it. |
 | `ActionChange`, `RefusedActionOutcome` | What `doc.act()` returns, and the outcome of an action that refused on the page. |
@@ -155,7 +157,7 @@ The entrypoint also exports these types, grouped by role rather than implementat
 `defineDocument(definition, { user })` declares who writes, as a Standard Schema that validates synchronously. Anything else throws `TypeError`. As for payloads, it only checks: rules get the value you passed, not a copy and not the schema's output.
 
 - `server.receive(batch, { user })` gives a new batch's user to `resolve`, the checks and the server's run of an action. One that the schema refuses throws `PayloadValidationError`, whose path is `["user"]`, before the version check, with state, sequences, sessions and history unchanged. So does a missing one, unless the schema accepts `undefined`.
-- A retry returns its original result without looking at the user. `server.reject()` and `server.write()` take none.
+- A retry returns its original result without looking at the user. `server.reject()` and `server.write()` take none; [`server.act()`](#server-actions) does.
 - `createClient(schema, { user })` and `connectSync(schema, { user })` give it to the page's run of an action. A wrong one throws at once. Without one, `doc.act()` throws `PayloadValidationError` unless the schema accepts `undefined`; plain edits do not need it.
 - Without a declared user, rules get `undefined`, and passing one throws `TypeError`.
 - Batches, commits, checkpoints, the log and requests never hold it, and declaring it changes no format or protocol.
@@ -662,7 +664,7 @@ An operation that is well formed but cannot apply to the current state is a coll
 #### Checks
 
 - `checks` is an object of named checks, `{ paths, test }`. `createServer()` throws `TypeError` for a check without a name, a `test` function or at least one path, and `Error` for an unknown path.
-- They run in `server.receive()` for a new batch, after the resolver, or the server's run of an [action](#actions), and after its operations applied. A check runs only when one of those operations is at one of its `paths`. Checks run in the object's order, until one refuses.
+- They run in [`server.act()`](#server-actions), and in `server.receive()` for a new batch, after the resolver, or the server's run of an [action](#actions), and after its operations applied. A check runs only when one of those operations is at one of its `paths`. Checks run in the object's order, until one refuses.
 - `test({ batch, user, before, after, changedKeys, reject })` gets the batch as its writer sent it, [who sent it](#the-user), and the document before the batch and as the batch would leave it, both read-only like a resolver's `state`. Building them costs O(number of paths), and they share the server's state, so what a check reads is what it costs.
 - `changedKeys(path)` returns a new set of the keys whose values at a Map or `counterMap()` path differ between `before` and `after`, in the order of the operations that commit. It costs O(number of operations). A key set again to an object counts even if the object has the same fields; one changed and changed back to the same string, number, boolean or `null`, or added and removed, does not. Any other path throws `TypeError`.
 - `reject(detail?)` refuses the whole batch and ends the check by throwing. The server commits no operations, as if the resolver had returned `[]`, with a [reason](#reasons). A check that catches what `reject()` throws still refuses. Calling it after `test` returned throws and refuses nothing.
@@ -731,6 +733,15 @@ An operation that is well formed but cannot apply to the current state is a coll
 - It returns a frozen `{ value, commit }`, where `value` is what `edit` returned. If `edit` makes no change, `commit` is `undefined`. If it throws, the error propagates and nothing is committed.
 - `edit` must be synchronous: a callback typed as returning a promise does not compile, and one that returns a promise at run time throws `TypeError` and commits nothing. Calling `write()`, `receive()` or `reject()` from inside `edit` or a resolver throws.
 - Batch payloads are still validated against payload schemas.
+
+#### Server actions
+
+- `server.act(action, args, { user? })` runs an action from `defineActions()` on the current authoritative state and commits what it did as one batch. The action need not be in the server's `actions`.
+- `args` are copied and checked by the action's schema. When the document declares a `user`, one is required, unless its schema accepts `undefined`. Invalid ones throw as for `doc.act()` and `server.receive()`.
+- The [checks](#checks) then run, with that `user` and a `batch` whose `action` is `{ name, args }`. `resolve` is not called, nor is `onActionError`.
+- It returns a frozen `{ commit, reason }`. When the action or a check refuses, nothing is committed: `commit` is `undefined` and `reason` is the [reason](#reasons). When the action changes nothing, both are `undefined`.
+- An error thrown by the action or a check propagates, and nothing is committed. So does an action that is not synchronous.
+- Otherwise it is like a [server write](#server-writes): a writer ID of its own, no session slot, one log entry of type `write`, also for a refusal, and an error when called from inside `edit`, an action, a check or a resolver. The action's name, arguments and user are not saved.
 
 #### `maxClients`
 

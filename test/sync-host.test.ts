@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 
-import { defineDocument, list } from "@articollab/core";
+import { defineActions, defineDocument, list, type PayloadSchema } from "@articollab/core";
 import {
   CheckpointLockedError, connectSync, createHttpTransport, createSyncHost, openServer,
   type ServerStore, type SyncHostOptions, type SyncSocket,
@@ -194,6 +194,31 @@ describe("createSyncHost", () => {
     await until(() => writer.status !== "syncing", "the failed sync to settle");
     assert.equal(await writer.sync(), true);
     assert.deepEqual(await host.use("doc", (server) => server.snapshot().data.items.values), ["first", "second"]);
+  });
+
+  it("saves an action the server runs and sends it to pages, and nothing for one that is refused", async (t) => {
+    const { host, stores } = setup(t);
+    const item: PayloadSchema<string> = {
+      "~standard": { version: 1, vendor: "test", validate: (value) => typeof value === "string" ? { value } : { issues: [{ message: "not a string" }] } },
+    };
+    const { add } = defineActions(Board, {
+      add: {
+        args: item,
+        run({ items }, name, { refuse }) {
+          if (items.toArray().includes(name)) refuse("exists");
+          items.push(name);
+        },
+      },
+    });
+    const page = await connectSync(Board, { transport: createHttpTransport({ url: `${base}doc`, fetch: (input, init) => host(new Request(input, init)) }) });
+    t.after(() => { page.close(); });
+    const run = () => host.use("doc", (server) => server.act(add, "nightly report").reason?.code);
+    assert.equal(await run(), undefined);
+    assert.equal(await run(), "exists");
+    await until(() => page.doc.state.items.length > 0, "the action's commit to arrive");
+    assert.deepEqual(page.doc.state.items.toArray(), ["nightly report"]);
+    const written = stores.saved.get("doc")!.entries.filter((entry) => typeof entry === "object" && entry !== null && "commit" in entry && entry.commit !== null);
+    assert.equal(written.length, 1);
   });
 
   it("reports registration hook failures without exposing them or retaining unowned sessions", async (t) => {
