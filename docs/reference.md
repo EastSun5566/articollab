@@ -726,7 +726,8 @@ An operation that is well formed but cannot apply to the current state is a coll
 #### Retries
 
 - Only the last processed batch per client is kept for retry.
-- The same payload and sequence return the saved commit with `replayed: true` through either entrypoint, without running policy or advancing state or history. An acceptance never turns into a rejection, or the other way round.
+- The same payload and sequence return the original commit with `replayed: true` through either entrypoint, without running policy or advancing state or history. An acceptance never turns into a rejection, or the other way round.
+- A replay can happen while the original commit is still waiting to be saved. If your transport groups writes, wait for the shared save before reporting success for either request.
 - Older retries, gaps and changed payloads throw. JSON object key order is ignored; array and operation order matter.
 
 #### Writer sessions
