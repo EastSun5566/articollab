@@ -7,7 +7,7 @@ import {
   createClient, createServer, createUndoManager, defineDocument, defineIndex, map,
   type ClientBatch, type DocumentOperation, type MapCollection, type MapIndex,
 } from "@articollab/core";
-import { seededRandom } from "./random.ts";
+import { fuzzSeeds, seededRandom } from "./random.ts";
 
 type Item = { readonly group: string; readonly rank: number; readonly tags: string[] };
 const Doc = defineDocument({ items: map<Item>() });
@@ -80,13 +80,14 @@ function run(seed: number, steps: number, size: number) {
 }
 
 describe("Map group(), random edits", () => {
-  it("equals an index computed from scratch in every version read", () => {
-    let checked = 0, refused = 0;
-    for (let seed = 1; seed <= 150; seed++) {
-      const result = run(seed, 80, seed % 3 === 0 ? 120 : 8);
-      checked += result.checked;
-      refused += result.refused;
-    }
+  let checked = 0, refused = 0;
+  for (const seed of fuzzSeeds(150)) it(`equals an index computed from scratch in every version read seed=${seed}`, () => {
+    const result = run(seed, 80, seed % 3 === 0 ? 120 : 8);
+    checked += result.checked;
+    refused += result.refused;
+  });
+
+  it("read many versions and refused some batches along the way", () => {
     assert.ok(checked > 1_000 && refused > 200, `${checked} checked, ${refused} refused`);
   });
 });

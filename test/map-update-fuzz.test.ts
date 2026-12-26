@@ -8,7 +8,7 @@ import {
   createClient, createServer, createUndoManager, defineDocument, list, map, PayloadValidationError,
   type ClientBatch, type DocumentOperation, type PayloadSchema,
 } from "@articollab/core";
-import { seededRandom } from "./random.ts";
+import { fuzzSeeds, seededRandom } from "./random.ts";
 
 type Card = { title: string; column: "todo" | "done"; owner: string | null; note?: string };
 
@@ -107,14 +107,15 @@ async function run(seed: number, steps: number) {
   return { rejected: statuses.filter((status) => status === "rejected").length, batches: statuses.length };
 }
 
-// More seeds locally with MAP_UPDATE_FUZZ_SEEDS=200.
-const count = Number(process.env.MAP_UPDATE_FUZZ_SEEDS ?? 20);
-const seeds = Array.from({ length: count }, (_, index) => index + 1);
-
 describe("Map field updates under random concurrent edits", () => {
-  it("converge every writer to the server, keep every value valid and reject some batches", async () => {
-    let rejected = 0, batches = 0;
-    for (const seed of seeds) { const result = await run(seed, 300); rejected += result.rejected; batches += result.batches; }
+  let rejected = 0, batches = 0;
+  for (const seed of fuzzSeeds(20)) it(`converge every writer to the server and keep every value valid seed=${seed}`, async () => {
+    const result = await run(seed, 300);
+    rejected += result.rejected;
+    batches += result.batches;
+  });
+
+  it("reject some batches along the way", () => {
     assert.ok(rejected > 0, `some batches were rejected (${rejected} of ${batches})`);
     assert.ok(rejected < batches / 2, `most batches applied (${rejected} rejected of ${batches})`);
   });

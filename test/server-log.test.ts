@@ -18,7 +18,7 @@ import {
   type DocumentOperation,
   type ServerLogEntry,
 } from "@articollab/core";
-import { seededRandom } from "./random.ts";
+import { fuzzSeeds, seededRandom } from "./random.ts";
 
 const Board = defineDocument({
   count: value(0),
@@ -64,8 +64,8 @@ describe("Server log entries", () => {
     assert.ok(entries.every((entry) => Object.isFrozen(entry)));
   });
 
-  it("restores the same server from any checkpoint and the entries after it", () => {
-    for (const seed of [1, 7, 42, 2026]) restoreEverywhere(seed, 200);
+  for (const seed of fuzzSeeds([1, 7, 42, 2026])) it(`restores the same server from any checkpoint and the entries after it seed=${seed}`, () => {
+    restoreEverywhere(seed, 200);
   });
 
   it("decodes entries strictly", () => {

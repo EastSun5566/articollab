@@ -5,7 +5,7 @@ import {
   createClient, createServer, defineDocument, list, text, value,
   type ClientBatch, type ClientDocument, type DocumentOperation,
 } from "@articollab/core";
-import { seededRandom } from "./random.ts";
+import { fuzzSeeds, seededRandom } from "./random.ts";
 
 const Note = defineDocument({ title: value(""), items: list<string>(), body: text({ marks: { bold: { expand: "after" } } }) });
 type Shape = typeof Note.definition;
@@ -78,14 +78,17 @@ async function run(seed: number, steps: number) {
   return { rebases, unknown: statuses.filter((status) => status === "unknown").length };
 }
 
-// More seeds locally with REBASE_FUZZ_SEEDS=200.
-const count = Number(process.env.REBASE_FUZZ_SEEDS ?? 20);
-const seeds = Array.from({ length: count }, (_, index) => index + 1);
+const seeds = fuzzSeeds(20);
 
 describe("rebasing after history gaps under random edits", () => {
-  it("converges every writer to the server, with every batch applied once and settled", async () => {
-    let rebases = 0, unknown = 0;
-    for (const seed of seeds) { const result = await run(seed, 200); rebases += result.rebases; unknown += result.unknown; }
+  let rebases = 0, unknown = 0;
+  for (const seed of seeds) it(`converges every writer to the server, with every batch applied once and settled seed=${seed}`, async () => {
+    const result = await run(seed, 200);
+    rebases += result.rebases;
+    unknown += result.unknown;
+  });
+
+  it("came back past history and dropped batches along the way", () => {
     assert.ok(rebases > seeds.length, `writers came back past history (${rebases} rebases)`);
     assert.ok(unknown > 0, `some batches were dropped by a rebase (${unknown})`);
   });

@@ -54,11 +54,13 @@ The test uses Chromium's DevTools Protocol to check that candidates stay local, 
 - Server persistence: `server-log.test.ts` and `sync-server-store.test.ts`. The Postgres store runs on PGlite; set `ARTICOLLAB_POSTGRES_URL` to also run it through node-postgres against a real server, including the lock across connections.
 - Change events: `reconciliation-change.test.ts` compares every server change event with a full comparison of the visible state.
 
-Interleaving tests are seeded. To repeat one seed:
+Tests with `seed=` in their names make random edits. CI runs the same few seeds on every change, and [Nightly fuzz](.github/workflows/fuzz.yml) runs new ones. To repeat a seed that failed there:
 
 ```sh
-node --test --test-name-pattern="seed=42" test/interleaving.test.ts
+FUZZ_SEEDS=1 FUZZ_FROM=20042 node --test --test-name-pattern="seed=" test/interleaving.test.ts
 ```
+
+`FUZZ_SEEDS` is how many seeds to run and `FUZZ_FROM` the first one. Without the name pattern, a test also checks that its seeds together exercised everything, which one seed may not. After fixing a bug that a seed found, add a test with the few edits that show it: a change to the random edits gives the seed other ones.
 
 ## Write documentation
 
@@ -126,6 +128,7 @@ Adding undelete, other same-ID Text replacement or intent-based replay breaks th
 | --- | --- |
 | [CI](.github/workflows/verify.yml) | Pushes to `main`, pull requests and manual runs |
 | [Validation](.github/workflows/checks.yml) | Called by CI and Release. Runs full checks on Node.js 26, with tests, type checking and package consumer tests also on Node.js 24. |
+| [Nightly fuzz](.github/workflows/fuzz.yml) | Every night, on new seeds, and manual runs |
 | [Deploy documentation](.github/workflows/docs.yml) | Called by CI on `main` when `PAGES_ENABLED=true` |
 | [Release](.github/workflows/release.yml) | Pushed `v*` tags |
 | [Update starters](.github/workflows/templates.yml) | A successful Release run, or a manual run with a version |

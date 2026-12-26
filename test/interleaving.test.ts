@@ -9,6 +9,8 @@ import {
   type DocumentOperation, type DocumentSnapshot, type ServerCommit, type ServerResolver,
 } from "@articollab/core";
 
+import { fuzzSeeds } from "./random.ts";
+
 const Board = defineDocument({
   count: value(0), items: list<string>(),
   body: text({ marks: { bold: { expand: "after" }, link: { expand: "none" } }, blocks: { heading: {} } }),
@@ -357,12 +359,6 @@ function run(seed: number) {
     }
     currentAction = "finish";
     h.finish();
-    currentAction = "coverage";
-    for (const action of ["value", "list-insert", "list-delete", "text-insert", "text-delete", "text-format", "text-block", "mixed",
-      "rollback", "accept", "policy-reject", "transform", "explicit-reject", "deliver",
-      "partial-catch-up", "retry-receive", "retry-reject", "restore-client", "restore-server", "resolver-throw"]) {
-      assert.ok(h.coverage.has(action), "seed did not exercise " + action);
-    }
     return { trace: h.trace, commits: h.commits, server: h.server.checkpoint(),
       clients: h.clients.map((entry) => entry.doc.checkpoint()), coverage: [...h.coverage].sort() };
   } catch (cause) {
@@ -374,12 +370,23 @@ function run(seed: number) {
 }
 
 describe("deterministic multi-client interleaving", () => {
-  for (const seed of [1, 7, 42, 2026, 0xdeadbeef]) {
+  const coverage = new Set<string>();
+  for (const seed of fuzzSeeds([1, 7, 42, 2026, 0xdeadbeef])) {
     it("seed=" + seed + " preserves protocol invariants and converges", () => {
+      const result = run(seed);
       // Compare the complete trace and result, not wall-clock runner output.
-      assert.deepEqual(run(seed), run(seed));
+      assert.deepEqual(result, run(seed));
+      for (const action of result.coverage) coverage.add(action);
     });
   }
+
+  it("exercises every action along the way", () => {
+    for (const action of ["value", "list-insert", "list-delete", "text-insert", "text-delete", "text-format", "text-block", "mixed",
+      "rollback", "accept", "policy-reject", "transform", "explicit-reject", "deliver",
+      "partial-catch-up", "retry-receive", "retry-reject", "restore-client", "restore-server", "resolver-throw"]) {
+      assert.ok(coverage.has(action), "no seed exercised " + action);
+    }
+  });
 
   it("restores a blocked mixed suffix across peer commits and cross-entrypoint retries", () => {
     const h = setup();

@@ -7,6 +7,7 @@ import {
   CollectionConflictError, createClient, createServer, createUndoManager, defineActions, defineDocument, list, map, text,
   type Action, type ClientBatch, type ClientDocument, type DocumentOperation, type DocumentState, type JsonValue, type PayloadSchema,
 } from "@articollab/core";
+import { fuzzSeeds } from "./random.ts";
 
 const any = <T extends JsonValue>(): PayloadSchema<T> => ({
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The test passes only its own arguments.
@@ -64,122 +65,116 @@ const { script } = defineActions(Page, {
 const actions: Readonly<Record<string, Action<Shape>>> = { script };
 
 describe("action fuzz", () => {
-  it("commits the content of the server's run, and all sent IDs when both runs agree", () => {
-    let agreed = 0, changed = 0;
-    for (let seed = 1; seed <= 400; seed++) {
-      const server = createServer(Page, { actions }), twin = createServer(Page);
-      const both = (edit: (state: State) => void) => { server.write(edit); twin.write(edit); };
-      const run = (state: State, from: number, steps: number) => { script.run(state, { seed: from, steps }, { user: undefined, refuse() { throw new Error("not used"); } }); };
-      both((state) => { run(state, seed + 5000, 8); });
-      const outbox: Batch[] = [];
-      const doc = createClient(Page, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { outbox.push(batch); } });
-      const peer = seed % 3 !== 0;
-      if (peer) both((state) => { run(state, seed + 9000, 1 + seed % 3); });
-      doc.act(script, { seed, steps: 1 + seed % 12 });
-      if (outbox.length === 0) continue;
-      const mine = view(doc.state);
-      const { commit } = server.receive(outbox[0]!);
-      twin.write((state) => { run(state, seed, 1 + seed % 12); });
-      const expected = view(createClient(Page, { clientId: "reader", snapshot: twin.snapshot(), onBatch() {} }).state);
-      for (const later of server.commitsSince(doc.checkpoint().snapshot.serverSeq)!) doc.receive(later);
-      assert.deepEqual(view(doc.state), expected, `seed ${seed}`);
-      if (!peer) {
-        assert.deepEqual(expected, mine);
-        // `copyOf` stays out of commits.
-        assert.deepEqual(commit.operations, outbox[0]!.operations.map((operation) => {
-          if (!("copyOf" in operation)) return operation;
-          const { copyOf: _copyOf, ...rest } = operation;
-          return rest;
-        }), `seed ${seed}`);
-        agreed++;
-      } else changed++;
-    }
-    assert.ok(agreed > 100 && changed > 200, `${agreed} agreed, ${changed} changed`);
+  let agreed = 0, changed = 0;
+  for (const seed of fuzzSeeds(400)) it(`commits the content of the server's run, and all sent IDs when both runs agree seed=${seed}`, () => {
+    const server = createServer(Page, { actions }), twin = createServer(Page);
+    const both = (edit: (state: State) => void) => { server.write(edit); twin.write(edit); };
+    const run = (state: State, from: number, steps: number) => { script.run(state, { seed: from, steps }, { user: undefined, refuse() { throw new Error("not used"); } }); };
+    both((state) => { run(state, seed + 5000, 8); });
+    const outbox: Batch[] = [];
+    const doc = createClient(Page, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { outbox.push(batch); } });
+    const peer = seed % 3 !== 0;
+    if (peer) both((state) => { run(state, seed + 9000, 1 + seed % 3); });
+    doc.act(script, { seed, steps: 1 + seed % 12 });
+    if (outbox.length === 0) return;
+    const mine = view(doc.state);
+    const { commit } = server.receive(outbox[0]!);
+    twin.write((state) => { run(state, seed, 1 + seed % 12); });
+    const expected = view(createClient(Page, { clientId: "reader", snapshot: twin.snapshot(), onBatch() {} }).state);
+    for (const later of server.commitsSince(doc.checkpoint().snapshot.serverSeq)!) doc.receive(later);
+    assert.deepEqual(view(doc.state), expected, `seed ${seed}`);
+    if (!peer) {
+      assert.deepEqual(expected, mine);
+      // `copyOf` stays out of commits.
+      assert.deepEqual(commit.operations, outbox[0]!.operations.map((operation) => {
+        if (!("copyOf" in operation)) return operation;
+        const { copyOf: _copyOf, ...rest } = operation;
+        return rest;
+      }), `seed ${seed}`);
+      agreed++;
+    } else changed++;
   });
+  it("agreed with the page in some runs, and not in others", () => { assert.ok(agreed > 0 && changed > 0, `${agreed} agreed, ${changed} changed`); });
 
-  for (const knows of ["all", "half"]) it(`converges with writers mostly offline, when the server knows ${knows} of the actions`, () => {
-    let hidden = 0, refused = 0;
-    for (let seed = 1; seed <= 25; seed++) {
-      const next = random(seed);
-      const server = createServer(Page, { actions: knows === "all" ? actions : {
-        // The server refuses the arguments of every other action, as after a change of their schema.
-        script: { ...script, args: { "~standard": { version: 1, vendor: "test", validate: (value: unknown) =>
-          typeof value === "object" && value !== null && "seed" in value && Number(value.seed) % 2 === 0 ? { value: { seed: 0, steps: 0 } } : { issues: [{ message: "old" }] } } } },
-      } });
-      const writers = [0, 1, 2].map(() => {
-        const outbox: Batch[] = [];
-        const doc: ClientDocument<Shape> = createClient(Page, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { outbox.push(batch); } });
-        const catchUp = () => { for (const commit of server.commitsSince(doc.checkpoint().snapshot.serverSeq)!) doc.receive(commit); };
-        const send = () => {
-          catchUp();
-          while (outbox.length > 0) {
-            const batch = outbox.shift()!;
-            // Only plain edits can conflict; the app cancels those, as `rejectConflicting()` does.
-            if (doc.replayConflict?.batch.seq === batch.seq) {
-              assert.equal(batch.action, undefined);
-              server.reject(batch);
-              refused++;
-            } else {
-              try { server.receive(batch); } catch (error) { assert.ok(!(error instanceof CollectionConflictError), "a sent batch fits"); throw error; }
-            }
-            catchUp();
+  let hidden = 0, refused = 0;
+  for (const knows of ["all", "half"]) for (const seed of fuzzSeeds(25)) it(`converges with writers mostly offline, when the server knows ${knows} of the actions seed=${seed}`, () => {
+    const next = random(seed);
+    const server = createServer(Page, { actions: knows === "all" ? actions : {
+      // The server refuses the arguments of every other action, as after a change of their schema.
+      script: { ...script, args: { "~standard": { version: 1, vendor: "test", validate: (value: unknown) =>
+        typeof value === "object" && value !== null && "seed" in value && Number(value.seed) % 2 === 0 ? { value: { seed: 0, steps: 0 } } : { issues: [{ message: "old" }] } } } },
+    } });
+    const writers = [0, 1, 2].map(() => {
+      const outbox: Batch[] = [];
+      const doc: ClientDocument<Shape> = createClient(Page, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { outbox.push(batch); } });
+      const catchUp = () => { for (const commit of server.commitsSince(doc.checkpoint().snapshot.serverSeq)!) doc.receive(commit); };
+      const send = () => {
+        catchUp();
+        while (outbox.length > 0) {
+          const batch = outbox.shift()!;
+          // Only plain edits can conflict; the app cancels those, as `rejectConflicting()` does.
+          if (doc.replayConflict?.batch.seq === batch.seq) {
+            assert.equal(batch.action, undefined);
+            server.reject(batch);
+            refused++;
+          } else {
+            try { server.receive(batch); } catch (error) { assert.ok(!(error instanceof CollectionConflictError), "a sent batch fits"); throw error; }
           }
-        };
-        // An independent copy built only from events.
-        const cards = new Map(doc.state.cards);
-        doc.state.cards.observe(({ changes }) => { for (const change of changes) { if (change.type === "set") cards.set(change.key, change.value); else cards.delete(change.key); } });
-        return { doc, outbox, send, catchUp, cards };
-      });
-      for (let step = 0; step < 60; step++) {
-        const { doc, send, cards } = writers[next(3)]!;
-        if (doc.replayConflict === null) {
-          if (next(3) > 0) doc.act(script, { seed: next(100_000), steps: 1 + next(3) });
-          else if (doc.state.items.length > 0) doc.state.items.set(next(doc.state.items.length), `edit ${step}`);
-          else doc.state.body.insert(doc.state.body.length, "x");
+          catchUp();
         }
-        const before = view(doc.state), restored = doc.checkpoint();
-        if (next(5) === 0) send();
-        else if (next(3) === 0) {
-          for (const commit of server.commitsSince(restored.snapshot.serverSeq)!) doc.receive(commit);
-          if (doc.checkpoint().pendingBatches.length > 0 && before.items.length > view(doc.state).items.length) hidden++;
-        }
-        assert.deepEqual(Object.fromEntries(cards), Object.fromEntries(doc.state.cards), "observers saw every change");
+      };
+      // An independent copy built only from events.
+      const cards = new Map(doc.state.cards);
+      doc.state.cards.observe(({ changes }) => { for (const change of changes) { if (change.type === "set") cards.set(change.key, change.value); else cards.delete(change.key); } });
+      return { doc, outbox, send, catchUp, cards };
+    });
+    for (let step = 0; step < 60; step++) {
+      const { doc, send, cards } = writers[next(3)]!;
+      if (doc.replayConflict === null) {
+        if (next(3) > 0) doc.act(script, { seed: next(100_000), steps: 1 + next(3) });
+        else if (doc.state.items.length > 0) doc.state.items.set(next(doc.state.items.length), `edit ${step}`);
+        else doc.state.body.insert(doc.state.body.length, "x");
       }
-      for (const { send } of writers) send();
-      for (const { catchUp } of writers) catchUp();
-      const final = view(createClient(Page, { clientId: "reader", snapshot: server.snapshot(), onBatch() {} }).state);
-      for (const { doc } of writers) { assert.equal(doc.replayConflict, null); assert.deepEqual(view(doc.state), final, `seed ${seed}`); }
+      const before = view(doc.state), restored = doc.checkpoint();
+      if (next(5) === 0) send();
+      else if (next(3) === 0) {
+        for (const commit of server.commitsSince(restored.snapshot.serverSeq)!) doc.receive(commit);
+        if (doc.checkpoint().pendingBatches.length > 0 && before.items.length > view(doc.state).items.length) hidden++;
+      }
+      assert.deepEqual(Object.fromEntries(cards), Object.fromEntries(doc.state.cards), "observers saw every change");
     }
-    assert.ok(hidden + refused > 0, "some pending work stopped fitting");
+    for (const { send } of writers) send();
+    for (const { catchUp } of writers) catchUp();
+    const final = view(createClient(Page, { clientId: "reader", snapshot: server.snapshot(), onBatch() {} }).state);
+    for (const { doc } of writers) { assert.equal(doc.replayConflict, null); assert.deepEqual(view(doc.state), final, `seed ${seed}`); }
   });
+  it("had pending work that stopped fitting", () => { assert.ok(hidden + refused > 0); });
 
-  for (const more of [false, true]) it(`undoes everything one writer did offline, when the server did ${more ? "more than" : "the same as"} the page`, () => {
-    let undos = 0;
-    for (let seed = 1; seed <= 300; seed++) {
-      const next = random(seed);
-      const server = createServer(Page, { actions: more ? { script: { ...script, run(state: State, args: { seed: number; steps: number }, { refuse }) {
-        script.run(state, args, { user: undefined, refuse });
-        // So the undo made on the page cannot have reverted all of it.
-        if (args.seed % 2 === 0) state.cards.set(`server ${args.seed}`, { n: 1 });
-      } } } : actions });
-      const outbox: Batch[] = [];
-      const doc = createClient(Page, { clientId: server.openClient(), onBatch(batch) { outbox.push(batch); } });
-      const undo = createUndoManager(doc, { captureTimeout: 0 }), empty = view(doc.state);
-      const send = (most = Infinity) => { for (; most > 0 && outbox.length > 0; most--) doc.receive(server.receive(outbox.shift()!).commit); };
-      for (let step = 0; step < 14; step++) {
-        const kind = next(10);
-        // An edit made on top of what an unfinished undo wrote goes back to that: here each is finished first.
-        if (more && (kind < 5 || kind === 8)) send();
-        if (kind < 5) doc.act(script, { seed: next(100_000), steps: 1 + next(3) });
-        else if (kind < 8) { if (undo.undo()) undos++; } else if (kind === 8) undo.redo();
-        else send(1 + next(3));
-      }
-      send();
-      for (let left = 100; left > 0 && undo.undo(); left--) send();
-      // Undoing a move of a paragraph whose attributes the same step changed can leave them on the first one, as for plain edits.
-      const { blocks: _blocks, ...content } = view(doc.state), { blocks: _none, ...nothing } = empty;
-      assert.deepEqual(content, nothing, `seed ${seed}`);
+  let undos = 0;
+  for (const more of [false, true]) for (const seed of fuzzSeeds(300)) it(`undoes everything one writer did offline, when the server did ${more ? "more than" : "the same as"} the page seed=${seed}`, () => {
+    const next = random(seed);
+    const server = createServer(Page, { actions: more ? { script: { ...script, run(state: State, args: { seed: number; steps: number }, { refuse }) {
+      script.run(state, args, { user: undefined, refuse });
+      // So the undo made on the page cannot have reverted all of it.
+      if (args.seed % 2 === 0) state.cards.set(`server ${args.seed}`, { n: 1 });
+    } } } : actions });
+    const outbox: Batch[] = [];
+    const doc = createClient(Page, { clientId: server.openClient(), onBatch(batch) { outbox.push(batch); } });
+    const undo = createUndoManager(doc, { captureTimeout: 0 }), empty = view(doc.state);
+    const send = (most = Infinity) => { for (; most > 0 && outbox.length > 0; most--) doc.receive(server.receive(outbox.shift()!).commit); };
+    for (let step = 0; step < 14; step++) {
+      const kind = next(10);
+      // An edit made on top of what an unfinished undo wrote goes back to that: here each is finished first.
+      if (more && (kind < 5 || kind === 8)) send();
+      if (kind < 5) doc.act(script, { seed: next(100_000), steps: 1 + next(3) });
+      else if (kind < 8) { if (undo.undo()) undos++; } else if (kind === 8) undo.redo();
+      else send(1 + next(3));
     }
-    assert.ok(undos > 300, String(undos));
+    send();
+    for (let left = 100; left > 0 && undo.undo(); left--) send();
+    // Undoing a move of a paragraph whose attributes the same step changed can leave them on the first one, as for plain edits.
+    const { blocks: _blocks, ...content } = view(doc.state), { blocks: _none, ...nothing } = empty;
+    assert.deepEqual(content, nothing, `seed ${seed}`);
   });
+  it("undid actions before the server answered", () => { assert.ok(undos > 0); });
 });

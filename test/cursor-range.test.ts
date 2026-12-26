@@ -6,7 +6,7 @@ import {
   type ClientBatch, type CursorRange, type DocumentOperation,
 } from "@articollab/core";
 import { RuntimeText } from "../packages/core/dist/text.js";
-import { seededRandom } from "./random.ts";
+import { fuzzSeeds, seededRandom } from "./random.ts";
 
 // A range is a JSON value, so a Map can hold one, as comment threads do.
 const Note = defineDocument({ body: text(), threads: map<{ readonly range: CursorRange; readonly note: string }>() });
@@ -114,48 +114,46 @@ describe("Text ranges", () => {
     assert.deepEqual(decodeCursorRange(JSON.parse(JSON.stringify(range))), range);
   });
 
-  it("always covers the visible elements between its first and last, under random edits", () => {
-    for (const seed of [1, 7, 42, 2026]) {
-      const pick = seededRandom(seed);
-      const { a, b, deliver } = network();
-      a.state.body.insert(0, "abcdefghijklmnop");
-      deliver();
-      const ranges: { range: CursorRange; elements: Set<string> }[] = [];
-      // Each element is a unique letter-number pair, so the model can follow it by value.
-      let made = 0;
-      for (let step = 0; step < 300; step++) {
-        const doc = pick(2) === 0 ? a : b, body = doc.state.body;
-        const choice = pick(5);
-        if (choice === 0 && body.length > 0) {
-          const at = pick(body.length), count = 1 + pick(Math.min(5, body.length - at));
-          ranges.push({ range: body.rangeAt(at, count), elements: new Set() });
-        } else if (choice <= 2) {
-          body.insert(pick(body.length + 1), String.fromCodePoint(0x4e00 + made++));
-        } else if (body.length > 0) {
-          const at = pick(body.length);
-          body.delete(at, 1 + pick(Math.min(3, body.length - at)));
-        }
-        if (pick(3) === 0) deliver();
+  for (const seed of fuzzSeeds([1, 7, 42, 2026])) it(`always covers the visible elements between its first and last, under random edits seed=${seed}`, () => {
+    const pick = seededRandom(seed);
+    const { a, b, deliver } = network();
+    a.state.body.insert(0, "abcdefghijklmnop");
+    deliver();
+    const ranges: { range: CursorRange; elements: Set<string> }[] = [];
+    // Each element is a unique letter-number pair, so the model can follow it by value.
+    let made = 0;
+    for (let step = 0; step < 300; step++) {
+      const doc = pick(2) === 0 ? a : b, body = doc.state.body;
+      const choice = pick(5);
+      if (choice === 0 && body.length > 0) {
+        const at = pick(body.length), count = 1 + pick(Math.min(5, body.length - at));
+        ranges.push({ range: body.rangeAt(at, count), elements: new Set() });
+      } else if (choice <= 2) {
+        body.insert(pick(body.length + 1), String.fromCodePoint(0x4e00 + made++));
+      } else if (body.length > 0) {
+        const at = pick(body.length);
+        body.delete(at, 1 + pick(Math.min(3, body.length - at)));
       }
-      deliver();
-      // The model: an element is inside a range when it sits between the range's ends in A's
-      // order of all known elements, the deleted ones included.
-      const body: unknown = a.state.body;
-      assert.ok(body instanceof RuntimeText);
-      const known = body.state;
-      for (const { range } of ranges) {
-        const place: { index: number; count: number } | undefined = a.state.body.rangeIndex(range);
-        assert.ok(place !== undefined, `seed ${seed}: both ends are known after delivery`);
-        assert.deepEqual(b.state.body.rangeIndex(range), place, `seed ${seed}: both writers agree`);
-        const first = range.from.anchor!, last = range.to.anchor!;
-        const low = known.knownIndexOf(first), high = known.knownIndexOf(last);
-        let expected = 0;
-        for (let index = 0; index < known.length; index++) {
-          const at = known.knownIndexOf(known.idAt(index));
-          if (at >= low && at <= high) expected++;
-        }
-        assert.equal(place.count, expected, `seed ${seed}: the count of visible elements between the ends`);
+      if (pick(3) === 0) deliver();
+    }
+    deliver();
+    // The model: an element is inside a range when it sits between the range's ends in A's
+    // order of all known elements, the deleted ones included.
+    const body: unknown = a.state.body;
+    assert.ok(body instanceof RuntimeText);
+    const known = body.state;
+    for (const { range } of ranges) {
+      const place: { index: number; count: number } | undefined = a.state.body.rangeIndex(range);
+      assert.ok(place !== undefined, `seed ${seed}: both ends are known after delivery`);
+      assert.deepEqual(b.state.body.rangeIndex(range), place, `seed ${seed}: both writers agree`);
+      const first = range.from.anchor!, last = range.to.anchor!;
+      const low = known.knownIndexOf(first), high = known.knownIndexOf(last);
+      let expected = 0;
+      for (let index = 0; index < known.length; index++) {
+        const at = known.knownIndexOf(known.idAt(index));
+        if (at >= low && at <= high) expected++;
       }
+      assert.equal(place.count, expected, `seed ${seed}: the count of visible elements between the ends`);
     }
   });
 });

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { after, describe, it } from "node:test";
+import { afterEach, describe, it } from "node:test";
 import { Window } from "happy-dom";
 
 import { createClient, createServer, defineDocument, text, type ClientBatch, type DocumentOperation } from "@articollab/core";
-import { seededRandom } from "./random.ts";
+import { fuzzSeeds, seededRandom } from "./random.ts";
 
 // A DOM for @codemirror/view: it reads it when it is first imported.
 const window = new Window();
@@ -49,7 +49,10 @@ function expected(body: Body) {
 }
 
 const views: InstanceType<typeof EditorView>[] = [];
-after(() => { for (const view of views) view.destroy(); });
+afterEach(() => {
+  for (const view of views.splice(0)) view.destroy();
+  window.document.body.replaceChildren();
+});
 
 /**
  * Two writers edit at random, each in a CodeMirror editor: typed text at UTF-16 offsets (sometimes
@@ -228,13 +231,11 @@ async function run(seed: number, steps: number, drops = false) {
   assert.deepEqual(textFormatting(a!.view.state), textFormatting(b!.view.state), `seed ${seed}`);
 }
 
-// More seeds locally with CODEMIRROR_FUZZ_SEEDS=300.
-const count = Number(process.env.CODEMIRROR_FUZZ_SEEDS ?? 0);
-const seeds = count > 0 ? Array.from({ length: count }, (_, index) => index + 1) : [1, 3, 7, 42, 128, 272, 545, 557, 2026];
+const seeds = fuzzSeeds([1, 3, 7, 42, 128, 272, 545, 557, 2026]);
 
 describe("CodeMirror sync under random edits", () => {
-  for (const seed of seeds) it(`shows the Text and its formatting and converges for seed ${seed}`, async () => { await run(seed, 300); });
+  for (const seed of seeds) it(`shows the Text and its formatting and converges seed=${seed}`, async () => { await run(seed, 300); });
   for (const seed of seeds) {
-    it(`keeps the formatting of text dragged within lines for seed ${seed}`, async () => { await run(seed, 300, true); });
+    it(`keeps the formatting of text dragged within lines seed=${seed}`, async () => { await run(seed, 300, true); });
   }
 });

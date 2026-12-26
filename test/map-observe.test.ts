@@ -6,7 +6,7 @@ import {
   type ClientBatch, type ClientDocument, type DocumentOperation, type MapChangeEvent, type MapCollection,
   type ServerCommit,
 } from "@articollab/core";
-import { seededRandom } from "./random.ts";
+import { fuzzSeeds, seededRandom } from "./random.ts";
 
 type Item = string | { readonly label: string };
 const Board = defineDocument({ fields: map<Item>(), items: list<string>(), count: value(0) });
@@ -166,7 +166,7 @@ describe("Map visible changes", () => {
     assert.throws(() => doc.transact(() => doc.state.fields.observe(() => {})), /Cannot observe Map during a transaction/);
   });
 
-  for (const seed of [1, 42, 2026]) it(`keeps independent mirrors correct under interleaving seed=${seed}`, () => {
+  for (const seed of fuzzSeeds([1, 42, 2026])) it(`keeps independent mirrors correct under interleaving seed=${seed}`, () => {
     const net = setup();
     const clients = [net.client(), net.client(), net.client()];
     const views = clients.map(({ doc }) => mirror(doc.state.fields));

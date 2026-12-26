@@ -5,7 +5,7 @@ import {
   counter, counterMap, createClient, createServer, decodeSnapshot, defineDocument, list, map, restoreSnapshot, text, value,
   type ClientBatch, type ClientDocument, type DocumentOperation,
 } from "@articollab/core";
-import { seededRandom } from "./random.ts";
+import { fuzzSeeds, seededRandom } from "./random.ts";
 
 const Board = defineDocument({
   title: value(""),
@@ -106,10 +106,6 @@ function run(seed: number, steps: number) {
   }
 }
 
-// More seeds locally with RESTORE_FUZZ_SEEDS=300.
-const count = Number(process.env.RESTORE_FUZZ_SEEDS ?? 20);
-const seeds = Array.from({ length: count }, (_, index) => index + 1);
-
 describe("restoring snapshots under random edits", () => {
-  for (const seed of seeds) it(`reads as the snapshot after restoring, on every writer, for seed ${seed}`, () => { run(seed, 20); });
+  for (const seed of fuzzSeeds(20)) it(`reads as the snapshot after restoring, on every writer, seed=${seed}`, () => { run(seed, 20); });
 });

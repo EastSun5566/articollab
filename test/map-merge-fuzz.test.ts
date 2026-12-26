@@ -10,7 +10,7 @@ import {
   createClient, createServer, createUndoManager, decodeServerCheckpoint, defineDocument, map,
   type ClientBatch, type DocumentOperation, type ServerResolver,
 } from "@articollab/core";
-import { seededRandom } from "./random.ts";
+import { fuzzSeeds, seededRandom } from "./random.ts";
 
 const Board = defineDocument({ cards: map<Readonly<Record<string, string>>>() });
 type Shape = typeof Board.definition;
@@ -111,16 +111,14 @@ function restart(server: ReturnType<typeof createServer<Shape>>) {
   return createServer(Board, { resolve: merge, checkpoint: decodeServerCheckpoint(Board, JSON.parse(JSON.stringify(server.checkpoint()))) });
 }
 
-// More seeds locally with MAP_MERGE_FUZZ_SEEDS=200.
-const count = Number(process.env.MAP_MERGE_FUZZ_SEEDS ?? 20);
-const seeds = Array.from({ length: count }, (_, index) => index + 1);
+const seeds = fuzzSeeds(20);
 
 describe("Map sets merged under random concurrent edits", () => {
-  it("keep each writer's last value of its own field", () => {
-    for (const seed of seeds) assert.ok(run(seed, 300, "own") > 0);
+  for (const seed of seeds) it(`keep each writer's last value of its own field seed=${seed}`, () => {
+    assert.ok(run(seed, 300, "own") > 0);
   });
 
-  it("converge every writer to the server with deletes, undo and redo", () => {
-    for (const seed of seeds) run(seed, 300, "all");
+  for (const seed of seeds) it(`converge every writer to the server with deletes, undo and redo seed=${seed}`, () => {
+    run(seed, 300, "all");
   });
 });
