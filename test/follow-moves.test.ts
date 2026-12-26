@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  createClient, createServer, createUndoManager, decodeClientBatch, decodeServerCommit, defineDocument, text,
+  counter, createClient, createServer, createUndoManager, decodeClientBatch, decodeServerCommit, defineDocument, list, text,
   type ClientBatch, type ClientDocument, type DocumentOperation, type DocumentSchema, type SchemaShape, type ServerCommit,
   type ServerResolver, type UndoManager, type UndoManagerOptions,
 } from "@articollab/core";
@@ -831,4 +831,20 @@ describe("concurrent.followMoves()", () => {
       }
     });
   });
+});
+
+it("follows a move whose transaction edits other collections too", () => {
+  const Board = defineDocument({ body: text(), order: list<string>(), edits: counter() });
+  const setupBoard = (doc: ClientDocument<typeof Board.definition>) => {
+    doc.state.body.insert(0, "One\nTwo");
+    doc.state.order.push("a");
+  };
+  const result = concurrent(Board, {
+    setup: setupBoard,
+    view: (doc) => [doc.state.body.toString(), doc.state.order.toArray(), doc.state.edits.value],
+    resolve: ({ batch, concurrent: changes }) => changes?.followMoves("body", batch.operations) ?? batch.operations,
+    a: (doc) => { doc.transact(() => { doc.state.order.delete(0); doc.state.body.moveBlocks(1, 1, 0); doc.state.edits.add(1); }); },
+    b: (doc) => { doc.state.body.insert(7, "X"); },
+  });
+  assert.deepEqual(both(result), twice(["TwoX\nOne", [], 1]));
 });
