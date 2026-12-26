@@ -888,14 +888,14 @@ function followIntoCopies(
 ): DocumentOperation<SchemaShape>[] {
   const follow: Follow = { edges: new Map(), swaps: [] };
   addMoves(follow, moves, false);
-  const ownDeleted = new Set<string>();
-  for (const operation of own) eachElement(operation, () => {}, (id) => ownDeleted.add(elementKey(id)));
+  const ownInserted = new Set<string>(), ownDeleted = new Set<string>();
+  for (const operation of own) eachElement(operation, (id) => ownInserted.add(elementKey(id)), (id) => ownDeleted.add(elementKey(id)));
   const deletes: ElementId[] = [];
   const added: DocumentOperation<SchemaShape>[] = [];
 
-  // A copy of what was deleted meanwhile goes.
+  // A copy of what was deleted meanwhile goes; what this batch itself typed was never there.
   for (const { source, copy } of moves.moved) {
-    if (!before.has(source) && !ownDeleted.has(elementKey(copy))) deletes.push(copy);
+    if (!before.has(source) && !ownInserted.has(elementKey(source)) && !ownDeleted.has(elementKey(copy))) deletes.push(copy);
   }
 
   // Text typed meanwhile in what this batch moves, typed again in the copy, in the order it was typed.
@@ -1002,6 +1002,37 @@ function followIntoCopies(
 }
 
 /**
+ * Whether a copy went to the text start, where its new line break ends it: a "\n" it starts with
+ * is then the end of an empty paragraph, not of the paragraph before.
+ */
+function isMovedToTop({ before, value, copyOf }: Extract<DocumentOperation<SchemaShape>, { type: "text/insert" }>): boolean {
+  const last = copyOf?.at(-1);
+  return before === null && last?.start === null && last.offset + last.count === Array.from(value).length;
+}
+
+/**
+ * Whether a paragraph ends right after an element of the Text, or at the text start, by a line
+ * break that the batch typed there before its operation `at`, and did not delete.
+ */
+function paragraphEndsTyped(path: string, operations: TextOperations): (anchor: Anchor, at: number) => boolean {
+  const deleted = new Set<string>();
+  // The element of the Text that each element the batch inserted comes after.
+  const bases = new Map<string, Anchor>();
+  const ends = new Map<string, number>();
+  const baseKey = (anchor: Anchor) => (anchor === null ? "" : elementKey(anchor));
+  for (const operation of operations) if (operation.path === path) eachElement(operation, () => {}, (id) => deleted.add(elementKey(id)));
+  for (const [index, operation] of operations.entries()) {
+    if (operation.path !== path || (operation.type !== "text/insert" && operation.type !== "text/embed")) continue;
+    const own = operation.before === null ? undefined : bases.get(elementKey(operation.before));
+    const base = own === undefined ? operation.before : own;
+    eachElement(operation, (id) => bases.set(elementKey(id), base), () => {});
+    if (operation.type === "text/embed" || operation.copyOf !== undefined || ends.has(baseKey(base))) continue;
+    if (Array.from(operation.value).some((value, offset) => value === "\n" && !deleted.has(elementKey(copyId(operation.id, offset))))) ends.set(baseKey(base), index);
+  }
+  return (anchor, at) => (ends.get(baseKey(anchor)) ?? at) < at;
+}
+
+/**
  * The operations with each copy of paragraphs at the end of the paragraph it follows, after what
  * was typed there meanwhile: right before the next line break, or at the end of the text. Copies
  * go between paragraphs, wherever moves took what they follow. A copy placed after what its writer
@@ -1012,16 +1043,18 @@ function atParagraphEnd(
 ): TextOperations {
   const inserted = new Set<string>();
   for (const operation of operations) if (operation.path === path) eachElement(operation, (id) => inserted.add(elementKey(id)), () => {});
+  const isEnd = paragraphEndsTyped(path, operations);
   return operations.map((operation, at) => {
     // Where the writer placed it, before following moves: only text it saw ends a paragraph there.
     const placed = sent[at]!;
     if (operation.path !== path || operation.type !== "text/insert" || placed.type !== "text/insert" || operation.copyOf === undefined ||
-      !operation.value.startsWith("\n") ||
+      !operation.value.startsWith("\n") || isMovedToTop(placed) ||
       (operation.before !== null && (inserted.has(elementKey(operation.before)) || !before.knows(operation.before))) ||
       // Its own copies the server took back, the writer still sees.
       (placed.before !== null && !edits.seen(edits.current, placed.before) && !undone.has(elementKey(placed.before)))) return operation;
     let index = operation.before === null ? 0 : before.knownIndexOf(operation.before) + 1;
-    while (index < before.knownLength && !(before.has(before.knownIdAt(index)) && before.valueFor(before.knownIdAt(index)) === "\n")) index++;
+    while (index < before.knownLength && !(before.has(before.knownIdAt(index)) && before.valueFor(before.knownIdAt(index)) === "\n") &&
+      !isEnd(index === 0 ? null : before.knownIdAt(index - 1), at)) index++;
     const anchor = index === 0 ? null : before.knownIdAt(index - 1);
     return sameAnchor(anchor, operation.before) ? operation : Object.freeze({ ...operation, before: anchor });
   });
@@ -1095,15 +1128,18 @@ function movedParagraphs(
     // To the top, the new line break ends the copy at the top: what it follows, through the
     // batch's own insertions, is at the top as the writer saw the text.
     const previous = new Map<string, Anchor>();
+    // A new line break that starts a longer copy brings it from the top, also to after an empty paragraph.
+    let fromTop = false;
     for (const operation of operations) {
       if (operation.path !== path || (operation.type !== "text/insert" && operation.type !== "text/embed")) continue;
+      if (operation.type === "text/insert" && elementKey(operation.id) === elementKey(own.swap.start) && operation.value.length > 1) fromTop = true;
       let left: Anchor = operation.before;
       eachElement(operation, (id) => { previous.set(elementKey(id), left); left = id; }, () => {});
     }
     let anchor = previous.get(elementKey(own.swap.start)) ?? null;
     for (let steps = previous.size; anchor !== null && previous.has(elementKey(anchor)) && steps > 0; steps--) anchor = previous.get(elementKey(anchor))!;
     // What the batch moves away does not count: it no longer stands there.
-    const toTop = atTop(before, anchor, (id) => !moves(id) && edits.seen(edits.current, id));
+    const toTop = !fromTop && atTop(before, anchor, (id) => !moves(id) && edits.seen(edits.current, id));
     if (!(toTop ? take(before.knownIndexOf(taker) + 1) : take(0))) return undefined;
   }
   return inside;
@@ -1265,6 +1301,8 @@ function followMoves(
   const edits = own === undefined ? undefined : new TextEdits(before, path, [], source);
   const followed = inOrderMarks(before, path, operations, placedOnly(edits === undefined ? moved : atParagraphEnd(path, before, moved, operations, edits, follow.undone!)), pending);
   if (own === undefined || own.moved.length === 0 && own.swap === undefined) return followed;
+  // The Text is as the batch's writer saw it: no move can lose, and nothing was typed meanwhile.
+  if (commits.every(({ commit }) => commit.operations.every((operation) => operation.path !== path))) return followed;
   // A move of a paragraph that a concurrent commit moved or merged first, or to or from the top
   // while a concurrent commit changed the first paragraph, loses as a whole.
   const lost = () => inOrderMarks(before, path, operations, placedOnly(followConcurrentMoves(withoutMoves(operations, path, ownMoved, own.swap !== undefined), path, follow, before, ownMoved, typing, placed, unplaced, stayed)), pending);

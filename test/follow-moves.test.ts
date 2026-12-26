@@ -848,3 +848,68 @@ it("follows a move whose transaction edits other collections too", () => {
   });
   assert.deepEqual(both(result), twice(["TwoX\nOne", [], 1]));
 });
+
+describe("a move reads for everybody as its writer saw it", () => {
+  const Page = defineDocument({ body: text({ marks: { bold: { expand: "after" } }, blocks: { heading: {} }, embeds: { image: {} } }), edits: counter() });
+  type Page = ClientDocument<typeof Page.definition>;
+  type Body = Page["state"]["body"];
+  /** Runs one transaction, while another writer does what `other` says, and compares the results. */
+  function check(start: string, heading: number | undefined, edit: (body: Body) => void, other: "nothing" | "elsewhere" | "at the end") {
+    let saw = "";
+    // The other writer's typing at the end is left out: the rest is as the writer saw it.
+    const shown = (doc: Page) => JSON.stringify([
+      doc.state.body.toDelta().flatMap(({ insert, attributes }) => (typeof insert === "string" ? Array.from(insert) : [insert])
+        .filter((value) => value !== "Y").map((value) => [value, attributes])),
+      doc.state.body.blocks().map(({ attributes }) => attributes),
+    ]);
+    const result = concurrent(Page, {
+      setup: (doc) => {
+        doc.state.body.insert(0, start);
+        if (heading !== undefined) doc.state.body.formatBlocks(heading, 0, "heading", 1);
+      },
+      resolve: ({ batch, concurrent: changes }) => changes!.followMoves("body", batch.operations),
+      view: shown,
+      a: (doc) => {
+        doc.transact(() => { edit(doc.state.body); });
+        saw = shown(doc);
+      },
+      b: (doc) => {
+        if (other === "elsewhere") doc.state.edits.add(1);
+        if (other === "at the end") doc.state.body.insert(doc.state.body.length, "Y");
+      },
+    });
+    assert.deepEqual(both(result), twice(saw), `${JSON.stringify(start)}, while another writer edits ${other}: ${edit.toString()}`);
+  }
+
+  it("with what the same transaction typed in the paragraph", () => {
+    for (const other of ["nothing", "elsewhere", "at the end"] as const) {
+      for (const [from, to] of [[0, 2], [1, 0], [1, 3], [2, 1]] as const) {
+        const at = from * 4;
+        check("Aaa\nBbb\nCcc", undefined, (body) => { body.insert(at + 1, "X"); body.moveBlocks(from, 1, to); }, other);
+        check("Aaa\nBbb\nCcc", undefined, (body) => { body.insertEmbed(at + 1, "image", 1); body.moveBlocks(from, 1, to); }, other);
+        check("Aaa\nBbb\nCcc", undefined, (body) => { body.insert(at, "X"); body.format(at, 2, "bold", true); body.moveBlocks(from, 1, to); }, other);
+      }
+    }
+  });
+
+  it("among empty paragraphs", () => {
+    for (const start of ["A\n\nB", "\nA\nB", "A\nB\n", "A\n\n", "\nA\n\nB"]) {
+      const count = start.split("\n").length;
+      for (let from = 0; from < count; from++) {
+        const heading = start.split("\n").slice(0, from).join("\n").length + Math.min(from, 1);
+        for (let blocks = 1; from + blocks <= count; blocks++) for (let to = 0; to <= count; to++) {
+          if (to >= from && to <= from + blocks) continue;
+          for (const other of ["nothing", "at the end"] as const) check(start, heading, (body) => { body.moveBlocks(from, blocks, to); }, other);
+        }
+      }
+    }
+  });
+
+  it("with line breaks the same transaction typed or deleted, when nobody else changed the Text", () => {
+    for (const other of ["nothing", "elsewhere"] as const) {
+      check("Aaa\nBbb\nCcc", undefined, (body) => { body.insert(4, "\n"); body.moveBlocks(0, 1, 2); }, other);
+      check("Aaa\nBbb\nCcc", undefined, (body) => { body.insert(6, "P\nQ"); body.moveBlocks(2, 1, 0); }, other);
+      check("Aaa\nBbb\nCcc", undefined, (body) => { body.moveBlocks(1, 1, 0); body.delete(3, 1); }, other);
+    }
+  });
+});

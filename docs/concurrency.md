@@ -130,6 +130,7 @@ What it does not cover:
 - Undo knows only its own writer's moves. It follows the paragraph's line break when another writer's move to or from the top took it, but after several writers moved the same paragraphs, an undo can still join a paragraph to its neighbor or leave an empty one, as its writer's copy shows it. Every writer still converges.
 - Comments and cursors on a moved paragraph still become empty.
 - Only whole paragraphs move: `moveBlocks()` has no form for an arbitrary range.
+- A transaction that types a line break and moves a paragraph it starts, or joins a paragraph to one it just moved, keeps the move only when nobody else changed the Text meanwhile. Otherwise the move is taken back, and with it a line break it typed there, or a deletion beside it. Make them separate transactions to keep them.
 - A mark whose ends moves took apart the other way round keeps to the old place, where it marks nothing of the moved text. Where the server placed a writer's typing apart from text the writer saw next to it, a mark over both can end before it starts wherever it goes: `followMoves` drops that mark rather than have the batch rejected.
 
 ### Merge Map values set at the same time
