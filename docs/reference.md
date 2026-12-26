@@ -726,7 +726,8 @@ An operation that is well formed but cannot apply to the current state is a coll
 #### Retries
 
 - Only the last processed batch per client is kept for retry.
-- The same payload and sequence return the saved commit with `replayed: true` through either entrypoint, without running policy or advancing state or history. An acceptance never turns into a rejection, or the other way round.
+- The same payload and sequence return the original commit with `replayed: true` through either entrypoint, without running policy or advancing state or history. An acceptance never turns into a rejection, or the other way round.
+- A replay can happen while the original commit is still waiting to be saved. If your transport groups writes, wait for the shared save before reporting success for either request.
 - Older retries, gaps and changed payloads throw. JSON object key order is ignored; array and operation order matter.
 
 #### Writer sessions
@@ -1155,7 +1156,7 @@ If `open` throws a `CheckpointLockedError` with a `holder`, the host treats that
   - Batches that arrive while an earlier write or save runs join one group.
   - The group applies each batch in arrival order and then, if any changed the server, saves once and pushes.
   - Each batch gets its own answer, such as 409 for one that could not be applied.
-  - If the save fails, every batch whose commit it held answers 500.
+  - If the save fails, every HTTP request for a commit in that save gets 500, including retries in the same group. A retry of an earlier saved commit still gets 204. Open WebSockets close with 1011 before sending replies for the failed save.
 - A failed save makes it answer 503 to every later request; recreate the server from its last saved checkpoint.
 - Catch-up and event streams read commits only between queued writes and their saves, so no commit is served or pushed before it is saved.
 - Catch-up and subscription requests with malformed watermarks return 400. A valid watermark ahead of the server returns 409 with `{ error, code: "watermark_ahead" }` over HTTP and WebSocket. The client enters `"failed"` and keeps pending work. See [how to diagnose this](sync.md#status-and-failures).

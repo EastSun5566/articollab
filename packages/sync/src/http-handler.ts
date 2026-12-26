@@ -295,13 +295,14 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
     writes = [];
     const replies: Reply[] = [];
     try {
-      /** Writes whose commits the save must store. */
+      // A retry can replay a commit made earlier in this group. Both requests depend on this save.
+      const beforeGroup = readServerSequence(server);
       const unsaved: number[] = [];
       for (const { kind, batch, user } of group) {
         if (failed) { replies.push(failure(503, STORAGE_FAILED)); continue; }
         try {
-          const { replayed } = kind === "reject" ? server.reject(batch) : server.receive(batch, { user });
-          if (!replayed) unsaved.push(replies.length);
+          const { commit } = kind === "reject" ? server.reject(batch) : server.receive(batch, { user });
+          if (commit.serverSeq > beforeGroup) unsaved.push(replies.length);
           // Acceptance is not an acknowledgement: the writer confirms it through catch-up.
           replies.push({ status: 204 });
         } catch (cause) {
