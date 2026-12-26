@@ -10,6 +10,9 @@
         "scripts/**/*.ts",
         "examples/*.{ts,js}",
         "examples/shared/*.{ts,js}"
+      ],
+      "ignoreBinaries": [
+        "java"
       ]
     },
     "examples/file-tree": {

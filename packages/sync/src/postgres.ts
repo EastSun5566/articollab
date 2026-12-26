@@ -248,7 +248,7 @@ async function lockedGuard(
 /**
  * A lease row with an epoch that grows with every new holder. Each write is one statement whose
  * first step locks the lease row and checks this store still holds it, unexpired; a holder whose
- * lease was taken over writes nothing.
+ * lease was taken over writes nothing. test/tla/Lease.tla models it.
  */
 async function leasedGuard(
   pool: PostgresClient, table: string, document: string, checkpoints: string, entries: string, ttl: number,

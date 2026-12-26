@@ -62,6 +62,16 @@ FUZZ_SEEDS=1 FUZZ_FROM=20042 node --test --test-name-pattern="seed=" test/interl
 
 `FUZZ_SEEDS` is how many seeds to run and `FUZZ_FROM` the first one. Without the name pattern, a test also checks that its seeds together exercised everything, which one seed may not. After fixing a bug that a seed found, add a test with the few edits that show it: a change to the random edits gives the seed other ones.
 
+### Check the lease model
+
+[`Lease.tla`](test/tla/Lease.tla) is a TLA+ model of how Postgres stores on a pool take over a document from each other. TLC tries every order of the steps of three stores that write four entries, among them writes that land after their server stopped waiting. It needs Java 11 or later, downloads TLC the first time, and takes about 20 seconds:
+
+```sh
+pnpm models:check
+```
+
+It also checks that the model breaks without `FOR UPDATE`. CI runs it on every change. The model checks the design, not the code: when you change a lease statement or what a server does after a failed write, change the model too. That Postgres does what the model assumes of one statement is tested in `sync-server-store.test.ts`, against a real server.
+
 ## Write documentation
 
 ```sh
