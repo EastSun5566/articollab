@@ -117,7 +117,8 @@ export interface MapCollection<T extends JsonValue> extends Iterable<[string, T]
   /**
    * A rank that puts `key` in a group right before the key `before`, or last if `before` is absent
    * or not in the group. Write it, with the group, to the field the index's `order` reads. `key`
-   * keeps its rank if it is there already. Ranks of other keys never change.
+   * keeps its rank if it is there already. A new key placed between equal ranks goes before the
+   * entire tie. Ranks of other keys never change.
    */
   rankIn(index: MapIndex<T>, name: string, key: string, before?: string | null): string;
   /** A new plain object with the visible entries. */

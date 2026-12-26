@@ -6,12 +6,14 @@ An action is an edit with a name, such as "add a ticket". The page runs its code
 
 A plain edit sends what it did: insert this element, set this key. That is right for typing, dragging and changing a field, where the result does not depend on what others do.
 
-Use an action when the edit reads the document to decide what to write. Say Ann and Bob each add a ticket and see that the next number is 1:
+Use an action when the edit reads the document to decide what to write. Say Ann and Bob each add a ticket and both pages show the next number as 1. Bob's edit arrives first.
 
-| | Ann and Bob send | The server has |
+| | Bob and Ann send | The server has |
 | --- | --- | --- |
-| Plain edits | Set `#1` to "Ann's", set `#1` to "Bob's" | `#1`, "Bob's": Ann's ticket is overwritten |
-| Actions | Add "Ann's", add "Bob's" | `#1`, "Ann's", and `#2`, "Bob's" |
+| Plain edits | Two tickets with different IDs, each numbered `#1` | Both tickets show `#1` |
+| Actions | Two tickets with different IDs, each asking for the first free number | Bob's ticket shows `#1` and Ann's shows `#2` |
+
+Give each ticket a stable ID on the page. Use that ID for every later edit. The number people see can change when the server runs the action.
 
 ## Define and run one
 
@@ -21,23 +23,25 @@ Put the actions in a module that the page and the server both import. This examp
 import { createClient, createServer, defineActions, defineDocument, list, map } from "@articollab/core";
 import { z } from "zod";
 
-const Board = defineDocument({ order: list<string>(), tickets: map<{ title: string }>() });
+const Board = defineDocument({ order: list<string>(), tickets: map<{ number: number; title: string }>() });
+const ticket = z.object({ id: z.string().min(1), title: z.string().min(1) });
 
 const actions = defineActions(Board, {
   addTicket: {
-    args: z.object({ title: z.string().min(1) }),
-    run(state, { title }) {
+    args: ticket,
+    run(state, { id, title }, { refuse }) {
+      if (state.tickets.has(id)) refuse("ticketExists", { id });
+      const taken = new Set([...state.tickets.values()].map((item) => item.number));
       let number = 1;
-      while (state.tickets.has(`#${number}`)) number++;
-      state.tickets.set(`#${number}`, { title });
-      state.order.push(`#${number}`);
+      while (taken.has(number)) number++;
+      state.tickets.set(id, { number, title });
+      state.order.push(id);
     },
   },
   rename: {
-    args: z.object({ id: z.string(), title: z.string().min(1) }),
+    args: ticket,
     run(state, { id, title }, { refuse }) {
-      if (!state.tickets.has(id)) refuse("ticketGone", { id });
-      state.tickets.set(id, { title });
+      if (!state.tickets.update(id, { title })) refuse("ticketGone", { id });
     },
   },
 });
@@ -55,21 +59,26 @@ const connect = () => createClient(Board, {
 const ann = connect(), bob = connect();
 
 // Neither has seen the other's ticket.
-const first = bob.act(actions.addTicket, { title: "Bob's" });
-const second = ann.act(actions.addTicket, { title: "Ann's" });
-console.log(ann.state.order.toArray()); // [ '#1' ]
+const bobId = crypto.randomUUID(), annId = crypto.randomUUID();
+const first = bob.act(actions.addTicket, { id: bobId, title: "Bob's" });
+const second = ann.act(actions.addTicket, { id: annId, title: "Ann's" });
+console.log(ann.state.tickets.get(annId)?.number); // 1
+const edit = ann.act(actions.rename, { id: annId, title: "Ann edited" });
 
-for (const { batch } of [first, second]) {
+for (const { batch } of [first, second, edit]) {
   const { commit } = server.receive(batch!);
   for (const doc of [ann, bob]) doc.receive(commit);
 }
-console.log(ann.state.order.toArray(), ann.state.tickets.get("#2")); // [ '#1', '#2' ] { title: "Ann's" }
+console.log(ann.state.tickets.get(bobId)); // { number: 1, title: "Bob's" }
+console.log(ann.state.tickets.get(annId)); // { number: 2, title: 'Ann edited' }
 console.log((await second.settled)?.status); // transformed
 ```
 
 The example uses [Zod](https://zod.dev) for the arguments. Any [Standard Schema](https://standardschema.dev) works, as for [payloads](collections.md#validate-payloads). With the [sync adapter](sync.md), pass `actions` to `openServer()` and call `sync.doc.act()`; everything else is done for you.
 
-Edits that Ann makes to her new ticket before the answer keep working: in a List or Text, the server gives an element the ID her page gave it when both runs inserted the same content.
+Ann renames her ticket before the server answers. The rename sends `annId` and updates only the title, so it keeps the number the server assigned. If the app used display numbers as Map keys, Ann's rename of `"#1"` would have changed Bob's ticket.
+
+Your app chooses Map keys. In a List or Text, the server reuses the page's element IDs when both runs insert the same content.
 
 ## Write `run`
 
@@ -87,9 +96,9 @@ Edits that Ann makes to her new ticket before the answer keep working: in a List
 `refuse(code, detail?)` stops the action and undoes what it did so far. `settled` tells the page:
 
 ```ts
-const { settled } = ann.act(actions.rename, { id: "#7", title: "New" });
+const { settled } = ann.act(actions.rename, { id: "missing", title: "New" });
 const outcome = await settled;
-if (outcome?.reason?.code === "ticketGone") console.log(outcome.reason.detail); // { id: '#7' }
+if (outcome?.reason?.code === "ticketGone") console.log(outcome.reason.detail); // { id: 'missing' }
 ```
 
 - When the page's own run refuses, nothing is sent and `settled` resolves at once. There is no `transform` event.
@@ -186,7 +195,9 @@ To skip the rules on purpose, for example to repair a document, use [`server.wri
 
 ## Undo
 
-With an [undo manager](transactions.md#undo-and-redo), an action is one step, and undo reverts what the server committed. If the page showed `#1` and the server made it `#2`, undo removes `#2`. That also holds for an undo made offline: once the server has answered, the manager corrects it. See the [exact rules](reference.md#undoing-an-action).
+With an [undo manager](transactions.md#undo-and-redo), an action is one step. Undoing Ann's rename restores her original title. Undoing the add then removes her ticket, even though its number changed. If you undo offline, the manager corrects the result once the server answers.
+
+If you redo an action before the server answers, the page runs it again on the current document with the arguments copied by `act()`. Reusing a form for another ticket cannot change the title sent by redo. Once the action and undo have settled, redo restores the committed result. See the [exact rules](reference.md#undoing-an-action).
 
 ## Offline and deploys
 

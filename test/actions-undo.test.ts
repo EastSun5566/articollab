@@ -278,6 +278,30 @@ describe("undoing an action", () => {
     }
   });
 
+  for (const early of [true, false]) {
+    it(`keeps the submitted arguments when redone ${early ? "before" : "after"} the answer`, () => {
+      const palette = defineActions(Board, {
+        paint: {
+          args: any<{ swatches: { color: string }[] }>(),
+          run(state, { swatches }) { state.color.set(swatches.map(({ color }) => color).join("/")); },
+        },
+      });
+      const server = createServer(Board, { actions: palette }), ann = writer(server);
+      const form = { swatches: [{ color: "blue" }] };
+      const { batch } = ann.doc.act(palette.paint, form);
+      form.swatches[0]!.color = "green";
+      form.swatches.push({ color: "yellow" });
+      if (!early) ann.send();
+      assert.equal(ann.undo.undo(), true);
+      assert.equal(ann.state.color.value, "red");
+      assert.equal(ann.undo.redo(), true);
+      assert.equal(ann.state.color.value, "blue");
+      assert.deepEqual(ann.outbox.at(-1)?.action, early ? batch?.action : undefined);
+      ann.send();
+      assert.equal(server.snapshot().data.color, "blue");
+    });
+  }
+
   it("runs the action again when it is redone before the answer", () => {
     const server = setup(), ann = writer(server), bob = writer(server);
     bob.doc.act(actions.addNumbered, { title: "Bob's" });

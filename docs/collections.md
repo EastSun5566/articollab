@@ -201,7 +201,8 @@ Write the group and the rank together, as here. Then another writer never sees a
 
 - **Say which card to go before, not a position.** Position 3 is another place once someone else has inserted a card. If the card to go before has left the column, the moved card goes last.
 - **Move cards in an [action](actions.md).** The server then finds the place in the column as it is by then.
-- **Ranks do not repeat.** Each holds a few characters made from the card's key, so two writers who drop different cards in one place, or an undo, do not leave two cards with the same rank. Only about 1 in 14 million pairs of keys share those characters. If two cards do have equal ranks, their keys decide the order, and a card placed between them goes before both.
+- **Order by rank, then by key.** The last four characters of a rank come from the key, but different keys can share them. For example, two writers adding `card-8580` and `card-539` to an empty column both get `a0CY9z`. Every writer's `group()` puts `card-539` first, regardless of arrival order.
+- **Equal ranks leave no space between them.** With those two cards tied, placing a new card before `card-8580` with `rankIn()` puts it before both. To place it exactly between them, move one of the tied cards to a distinct rank first.
 - **Ranks are short, but can grow.** A rank usually has 6 to 14 characters. Placing 1,000 cards one after another at the same spot between two others makes one of about 200.
 
 A rank that is not one, such as text a modified page wrote, does not stop anyone: `rankIn()` looks past it. To add many cards at once, for example in an import, pass each rank on to the next with `rankBetween(low, high, key)`, where `null` means no limit:
