@@ -1448,15 +1448,28 @@ function paragraphEndsTyped(path: string, operations: TextOperations): (anchor: 
 function atParagraphEnd(
   path: string, before: TextState, operations: TextOperations, sent: TextOperations, edits: TextEdits, undone: ReadonlySet<string>
 ): TextOperations {
-  const inserted = new Set<string>();
-  for (const operation of operations) if (operation.path === path) eachElement(operation, (id) => inserted.add(elementKey(id)), () => {});
+  const inserted = new Set<string>(), typed = new Set<string>();
+  for (const operation of operations) if (operation.path === path) {
+    const typing = (operation.type === "text/insert" || operation.type === "text/embed") && operation.copyOf === undefined;
+    eachElement(operation, (id) => { inserted.add(elementKey(id)); if (typing) typed.add(elementKey(id)); }, () => {});
+  }
   const isEnd = paragraphEndsTyped(path, operations);
   return operations.map((operation, at) => {
     // Where the writer placed it, before following moves: only text it saw ends a paragraph there.
     const placed = sent[at]!;
     if (operation.path !== path || operation.type !== "text/insert" || placed.type !== "text/insert" || operation.copyOf === undefined ||
-      !operation.value.startsWith("\n") || isMovedToTop(placed) ||
-      (operation.before !== null && (inserted.has(elementKey(operation.before)) || !before.knows(operation.before))) ||
+      !operation.value.startsWith("\n") || isMovedToTop(placed)) return operation;
+    if (operation.before !== null && typed.has(elementKey(operation.before))) {
+      // After its own typing, the text up to here tells where the paragraph ends. Marks and
+      // attributes tell nothing of it, and some of the marks are still to be dropped.
+      const state = textAfter(before, path, operations.slice(0, at).filter(({ type }) => type === "text/insert" || type === "text/embed" || type === "text/delete"));
+      if (!state.has(operation.before)) return operation;
+      let last = state.knownIndexOf(operation.before);
+      while (last + 1 < state.knownLength && !(state.has(state.knownIdAt(last + 1)) && state.valueFor(state.knownIdAt(last + 1)) === "\n")) last++;
+      const end = state.knownIdAt(last);
+      return sameAnchor(end, operation.before) ? operation : Object.freeze({ ...operation, before: end });
+    }
+    if ((operation.before !== null && (inserted.has(elementKey(operation.before)) || !before.knows(operation.before))) ||
       // Its own copies the server took back, the writer still sees.
       (placed.before !== null && !edits.seen(edits.current, placed.before) && !undone.has(elementKey(placed.before)))) return operation;
     let index = operation.before === null ? 0 : before.knownIndexOf(operation.before) + 1;
@@ -1759,15 +1772,14 @@ function followMoves(
     // Away from the top, the line break it takes starts the paragraph right after what it moves,
     // as its writer saw the text. One placed there since, even after typing the writer did not
     // see, would lose its line break instead and join the paragraph before it.
-    let first: ElementId | undefined, next: ElementId | undefined;
-    for (let index = 0; index < before.knownLength && next === undefined; index++) {
-      const id = before.knownIdAt(index);
-      if (!before.has(id)) continue;
-      first ??= id;
-      if (!inside.has(elementKey(id))) next = id;
+    if (own.swap.fromTop) {
+      let next: ElementId | undefined;
+      for (let index = 0; index < before.knownLength && next === undefined; index++) {
+        const id = before.knownIdAt(index);
+        if (before.has(id) && !inside.has(elementKey(id)) && !typing.has(elementKey(id))) next = id;
+      }
+      if (next === undefined || elementKey(next) !== elementKey(own.swap.taker)) return lost();
     }
-    const fromTop = first !== undefined && inside.has(elementKey(first));
-    if (fromTop && (next === undefined || elementKey(next) !== elementKey(own.swap.taker))) return lost();
   }
   const strays = own.moved.filter((pair) => before.has(pair.source) && !inside.has(elementKey(pair.source)));
   const kept = withoutStrays(followed, path, strays);
