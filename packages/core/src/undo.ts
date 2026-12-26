@@ -89,6 +89,10 @@ interface Part {
   readonly stamp: number;
   /** For an action: `pending` until the server answers, which can run it to another result; then the part holds that result. */
   action?: "pending" | "answered";
+  /** Plain counter edits can share a step. Keep it until the last one's answer. */
+  lastCounterSeq?: number;
+  /** An undo already sent for this step cannot be corrected if a contribution is unknown. */
+  unknownCounter?: boolean;
   /**
    * For an action, and for its undo until that is finished: runs the action again. A redo does so
    * while the server's result is not known, as what the page showed may not fit it.
@@ -111,10 +115,21 @@ interface Travel {
   part?: Part;
 }
 
-/** An undo of an action, with the part that redoes it. */
+/** An undo made before the server answered, with the part that redoes it. */
 interface UndoneAction {
   readonly part: Part;
   readonly redo: Part | undefined;
+}
+
+interface PendingCounters {
+  part: Part;
+  readonly shown: Map<string, Map<string, bigint>>;
+  /** When this batch reverses counter edits that were still pending. */
+  undoOf?: Part;
+  /** A redo already sent before this undo was answered. */
+  reversedBy?: PendingCounters;
+  /** What the original edit and its early undo left on the server before this redo. */
+  remainder?: Part;
 }
 
 /** One the server answered, whose `undone`, what it did, is not what reverts `part`. */
@@ -252,6 +267,8 @@ export function createUndoManager<S extends SchemaShape>(
   let traveling: Travel | undefined;
   /** Parts of actions the server has not answered, by batch sequence. */
   const waiting = new Map<number, Part>();
+  /** What each unanswered plain batch contributed to its step, before any merging. */
+  const counters = new Map<number, PendingCounters>();
   /** Undos made while the server's result of their action, or of another, was not known, by batch sequence. */
   const undoing = new Map<number, UndoneAction>();
   /** Those answered that did not revert exactly the server's result, which is still to be done. */
@@ -275,7 +292,7 @@ export function createUndoManager<S extends SchemaShape>(
 
   const forget = () => {
     undoStack.length = 0; redoStack.length = 0; unfinished.length = 0;
-    for (const map of [elements, positions, waiting, undoing]) map.clear();
+    for (const map of [elements, positions, waiting, undoing, counters]) map.clear();
   };
 
   const emit = () => { for (const listener of [...listeners]) listener(); };
@@ -414,6 +431,69 @@ export function createUndoManager<S extends SchemaShape>(
     }
   }
 
+  function rememberCounters(seq: number, part: Part, entries: Map<string, PathStep>): void {
+    let shown: PendingCounters["shown"] | undefined;
+    for (const [path, entry] of entries) {
+      if (entry.deltas.size === 0) continue;
+      shown ??= new Map();
+      shown.set(path, new Map(entry.deltas));
+    }
+    if (shown === undefined) return;
+    part.lastCounterSeq = seq;
+    counters.set(seq, { part, shown });
+  }
+
+  /** Include all tracked counter paths, even when the resolver sent an addition to another path. */
+  function addCounters(into: Part, entries: Map<string, PathStep>): void {
+    for (const [path, entry] of entries) {
+      if (entry.deltas.size === 0) continue;
+      const existing = into.paths.get(path);
+      if (existing === undefined) into.paths.set(path, { ...entry, deltas: new Map(entry.deltas) });
+      else for (const [key, delta] of entry.deltas) existing.deltas.set(key, (existing.deltas.get(key) ?? 0n) + delta);
+    }
+  }
+
+  /** Replace just this batch's contribution. Even an unchanged reset can remove a different total. */
+  function settleCounters(seq: number, committed?: HistoryStep<S>, transformed = false): void {
+    const pending = counters.get(seq);
+    if (pending === undefined) return;
+    counters.delete(seq);
+    const { part, shown, undoOf, reversedBy, remainder } = pending;
+    if (committed === undefined) part.unknownCounter = true;
+    if (committed === undefined || transformed || committed.operations.some((op) => op.type === "counterMap/delete")) {
+      for (const [path, deltas] of shown) {
+        const total = part.paths.get(path)!.deltas;
+        for (const [key, delta] of deltas) total.set(key, total.get(key)! - delta);
+      }
+      if (committed !== undefined) addCounters(part, capture(committed));
+    }
+    // An unchanged redo cancels the early undo. The next undo must reverse the net of all three.
+    // A rewritten or refused redo stands on its own, so the earlier undo still needs its correction.
+    if (remainder !== undefined && committed !== undefined) {
+      if (transformed) unfinished.push({ part: remainder, undone: { paths: new Map(), stamp: part.stamp }, redo: undefined });
+      else addCounters(part, remainder.paths);
+    }
+    // The undo went out before we knew the original amount. Correct only an undo accepted as sent.
+    // Never retry a refused undo or guess what a missing commit did.
+    if (undoOf !== undefined && !undoOf.unknownCounter && committed !== undefined && !transformed) {
+      const rest: Part = { paths: new Map(), stamp: undoOf.stamp };
+      addCounters(rest, undoOf.paths);
+      addCounters(rest, part.paths);
+      if (reverts(rest).length > 0) {
+        if (reversedBy !== undefined) {
+          delete reversedBy.undoOf;
+          reversedBy.remainder = rest;
+        } else unfinished.push({ part: rest, undone: { paths: new Map(), stamp: part.stamp }, redo: part });
+      }
+    }
+    if (part.lastCounterSeq !== seq) return;
+    delete part.lastCounterSeq;
+    for (const [path, { deltas }] of part.paths) {
+      if (deltas.size > 0 && [...deltas.values()].every((delta) => delta === 0n)) part.paths.delete(path);
+    }
+    if (part.paths.size === 0) dropEmpty();
+  }
+
   function record(local: HistoryStep<S>): void {
     const { batch: { seq, action }, again } = local;
     if (traveling !== undefined) { traveling.seq = seq; traveling.wrote = true; }
@@ -428,20 +508,23 @@ export function createUndoManager<S extends SchemaShape>(
     // A batch whose effects cancel out, such as inserting and deleting one element, is no step.
     } else if (reverts(part).length === 0) return;
     if (traveling !== undefined) {
+      if (action === undefined) rememberCounters(seq, part, entries);
       traveling.part = part;
       return;
     }
     redoStack.length = 0;
     const now = Date.now();
     const top = undoStack.at(-1);
+    let target = part;
     // Within a group every change joins its step; otherwise only plain edits within captureTimeout do.
     if (top === undefined || separate || (groupDepth === 0 && (action !== undefined || now - lastEdit >= captureTimeout))) {
       push(undoStack, { parts: [part] });
     } else {
       const last = top.parts.at(-1)!;
-      if (action === undefined && last.action === undefined) merge(last, part);
+      if (action === undefined && last.action === undefined) { merge(last, part); target = last; }
       else top.parts.push(part);
     }
+    if (action === undefined) rememberCounters(seq, target, entries);
     lastEdit = now;
     separate = action !== undefined && groupDepth === 0;
     emit();
@@ -518,8 +601,31 @@ export function createUndoManager<S extends SchemaShape>(
     }
   }
 
+  function unknown(seq: number): void {
+    settleCounters(seq);
+    const action = waiting.get(seq), undo = undoing.get(seq);
+    if (action === undefined && undo === undefined) return;
+    if (action !== undefined) {
+      waiting.delete(seq);
+      action.action = "answered";
+      action.paths.clear();
+      // Its undo could still be waiting for an answer. There is no known result to correct it against.
+      for (const [id, pending] of undoing) {
+        if (pending.part !== action) continue;
+        if (pending.redo !== undefined) { pending.redo.paths.clear(); pending.redo.again = undefined; }
+        undoing.delete(id);
+      }
+    }
+    if (undo !== undefined) {
+      undoing.delete(seq);
+      if (undo.redo !== undefined) { undo.redo.paths.clear(); undo.redo.again = undefined; }
+    }
+    dropEmpty();
+  }
+
   function answered(committed: HistoryStep<S>, transformed: boolean): void {
     const { seq } = committed.batch;
+    settleCounters(seq, committed, transformed);
     const part = waiting.get(seq), undo = undoing.get(seq);
     if (part !== undefined) {
       waiting.delete(seq);
@@ -696,7 +802,17 @@ export function createUndoManager<S extends SchemaShape>(
           redo.again = undefined;
           // One redo brings back what both undos took; none does once the writer redid it or went on.
           const step = redoStack.find(({ parts }) => parts.includes(redo));
-          if (step !== undefined && trip.part !== undefined) step.parts.splice(step.parts.indexOf(redo) + 1, 0, trip.part);
+          if (step !== undefined && trip.part !== undefined && trip.seq !== undefined) {
+            if (part.action === undefined) {
+              // Redo the net amount in one batch, even if an offline undo needed a correction.
+              merge(redo, trip.part);
+              const pending = counters.get(trip.seq);
+              if (pending !== undefined) {
+                pending.part = redo;
+                redo.lastCounterSeq = trip.seq;
+              }
+            } else step.parts.splice(step.parts.indexOf(redo) + 1, 0, trip.part);
+          }
         }
         dropEmpty();
       }
@@ -704,7 +820,7 @@ export function createUndoManager<S extends SchemaShape>(
   }
 
   attachHistory(doc, {
-    local: record, answered,
+    local: record, answered, unknown,
     received(editable) {
       if (editable) finishUndos();
       if (!stepsDropped) return;
@@ -1322,10 +1438,24 @@ export function createUndoManager<S extends SchemaShape>(
             changed = true;
             if (trip.wrote !== true) continue;
             wrote = true;
-            if (trip.part !== undefined) taken.parts.push(trip.part);
+            if (trip.part !== undefined && trip.part.paths.size > 0) taken.parts.push(trip.part);
             if (open && trip.seq !== undefined) {
-              if (trip.part !== undefined) trip.part.again = part.again;
+              // The action's undo is amended as a whole when its answer comes.
+              counters.delete(trip.seq);
+              if (trip.part !== undefined) {
+                delete trip.part.lastCounterSeq;
+                trip.part.again = part.again;
+              }
               undoing.set(trip.seq, { part, redo: trip.part });
+            } else if (part.lastCounterSeq !== undefined && trip.seq !== undefined) {
+              const pending = counters.get(trip.seq);
+              if (pending !== undefined) {
+                // Contributions lost to an earlier rebase were already excluded from this undo.
+                delete part.unknownCounter;
+                pending.undoOf = part;
+                const previous = counters.get(part.lastCounterSeq);
+                if (previous !== undefined) previous.reversedBy = pending;
+              }
             }
           }
         } finally {

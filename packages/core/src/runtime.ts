@@ -984,7 +984,9 @@ export interface HistoryRecorder<S extends SchemaShape> {
    * When that is what the batch says, `transformed` is false and the operations are the batch's own.
    */
   answered(step: HistoryStep<S>, transformed: boolean): void;
-  /** The document has received a commit and told its listeners. Not `editable` inside another change. */
+  /** A rebase skipped this batch's commit. The snapshot cannot say what the batch did. */
+  unknown(seq: number): void;
+  /** The document has received a commit or snapshot and told its listeners. Not `editable` inside another change. */
   received(editable: boolean): void;
 }
 
@@ -1529,6 +1531,7 @@ export class ClientDocument<S extends SchemaShape> {
     const unknown: [Waiter<DocumentOperation<S>>, BatchOutcome<DocumentOperation<S>>][] = [];
     for (const batch of this.pendingBatches.splice(0, this.pendingBatches.length - remainingBatches.length)) {
       // Its commit is not in the snapshot's history, so its outcome cannot be told.
+      this.historyRecorder?.unknown(batch.seq);
       const waiter = this.waiters.get(batch.seq);
       if (waiter === undefined) continue;
       this.waiters.delete(batch.seq);
@@ -1555,6 +1558,7 @@ export class ClientDocument<S extends SchemaShape> {
       this.notificationDepth--;
     }
     this.flushObservers();
+    this.historyRecorder?.received(!this.editsPaused);
   }
 
   /** Applies one commit and returns the information needed to deliver its outcome and events. */

@@ -63,6 +63,45 @@ const setup = () => createServer(Board, { actions });
 const gone = new Set<string>();
 
 describe("undoing an action", () => {
+  it("drops an early redo when the snapshot skips the action, with or without its undo", () => {
+    for (const processed of [1, 2]) {
+      const server = setup();
+      server.write((state) => { state.order.push("one"); });
+      const ann = writer(server);
+      ann.doc.act(actions.vote, null);
+      ann.undo.undo();
+      for (let i = 0; i < processed; i++) server.receive(ann.outbox.shift()!);
+      ann.doc.rebase(server.snapshot(), processed);
+      assert.equal(ann.undo.canRedo, false);
+      ann.send();
+      assert.equal(ann.undo.redo(), false);
+      assert.equal(server.snapshot().data.votes, 0);
+    }
+  });
+
+  it("forgets an action with an unknown result even when the snapshot matches the page", async () => {
+    const server = createServer(Board, { actions, maxHistory: 1 });
+    server.write((state) => { state.order.push("one"); });
+    const ann = writer(server);
+    const vote = ann.doc.act(actions.vote, null);
+    server.write((state) => { state.votes.add(1); });
+    server.reject(ann.outbox.shift()!);
+    assert.equal(server.commitsSince(1), null);
+    let changes = 0;
+    ann.undo.on("change", () => { changes++; });
+    ann.doc.rebase(server.snapshot(), 1);
+    assert.equal((await vote.settled)?.status, "unknown");
+    assert.deepEqual([ann.undo.canUndo, changes], [false, 1]);
+    assert.equal(ann.undo.undo(), false);
+    assert.equal(ann.outbox.length, 0);
+    // A missing answer must not prevent later offline undos from finishing.
+    ann.doc.act(actions.vote, null);
+    ann.undo.undo();
+    server.write((state) => { state.order.push("two"); });
+    ann.send();
+    assert.equal(server.snapshot().data.votes, 1);
+  });
+
   it("is one step of its own, however quickly edits follow each other", () => {
     const { doc, state, undo } = writer(setup(), { captureTimeout: 60_000 });
     state.body.insert(0, "a");

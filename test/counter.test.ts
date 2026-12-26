@@ -204,6 +204,165 @@ describe("Counter wire format", () => {
 });
 
 describe("Counter outcomes and undo", () => {
+  it("does not subtract someone else's vote after a refusal", async () => {
+    const { client, server, submit } = setup();
+    const a = client(), b = client();
+    b.doc.state.likes.add(1);
+    submit(b, a.doc, b.doc);
+    const history = createUndoManager(a.doc);
+    const vote = a.doc.track(() => { a.doc.state.likes.add(1); });
+    let changes = 0;
+    history.on("change", () => { changes++; });
+    a.doc.receive(server.reject(a.batches.shift()!).commit);
+    assert.equal((await vote.settled)?.status, "rejected");
+    if (history.undo()) submit(a, a.doc);
+    assert.equal(server.snapshot().data.likes, 1);
+    assert.deepEqual([history.canUndo, history.canRedo, changes], [false, false, 1]);
+  });
+
+  it("does not retry a refused offline undo or offer to redo it", () => {
+    const { client, server, submit } = setup();
+    const a = client();
+    const history = createUndoManager(a.doc);
+    a.doc.state.stock.add(5);
+    history.undo();
+    submit(a, a.doc);
+    a.doc.receive(server.reject(a.batches.shift()!).commit);
+    assert.equal(server.snapshot().data.stock, 15);
+    assert.equal(history.canRedo, false);
+    assert.equal(a.batches.length, 0);
+  });
+
+  for (const kept of [0, 2]) {
+    it(`counts an offline undo and redo only once when the server kept ${kept}`, () => {
+      const { client, server, submit } = setup(({ seq, operations }) => seq !== 1 ? operations : kept === 0 ? [] : [
+        { type: "counter/add", path: "stock", delta: kept },
+        { type: "counterMap/add", path: "votes", key: "card", delta: kept },
+      ]);
+      const a = client();
+      const history = createUndoManager(a.doc);
+      const totals = () => {
+        const { stock, votes } = server.snapshot().data;
+        return [stock, votes.card ?? 0];
+      };
+      a.doc.transact(() => { a.doc.state.stock.add(5); a.doc.state.votes.add("card", 5); });
+      assert.equal(history.undo(), true);
+      assert.equal(history.redo(), true);
+      while (a.batches.length > 0) submit(a, a.doc);
+      assert.deepEqual(totals(), [10 + kept, kept]);
+      assert.equal(history.undo(), kept > 0);
+      while (a.batches.length > 0) submit(a, a.doc);
+      assert.deepEqual(totals(), [10, 0]);
+    });
+
+    it(`corrects an offline undo of 5 votes when the server kept ${kept}`, () => {
+      const { client, server, submit } = setup((batch) => batch.seq !== 1 ? batch.operations :
+        kept === 0 ? [] : [{ type: "counter/add", path: "stock", delta: kept }]);
+      const a = client();
+      const history = createUndoManager(a.doc);
+      a.doc.state.stock.add(5);
+      assert.equal(history.undo(), true);
+      submit(a, a.doc);
+      submit(a, a.doc);
+      assert.equal(a.batches.length, 1, "one correction");
+      submit(a, a.doc);
+      assert.equal(server.snapshot().data.stock, 10);
+      assert.equal(history.redo(), kept > 0);
+      if (kept > 0) submit(a, a.doc);
+      assert.equal(server.snapshot().data.stock, 10 + kept);
+      assert.equal(a.batches.length, 0);
+    });
+  }
+
+  it("corrects the earlier undo once when the server refuses an offline redo", () => {
+    const { client, server, submit } = setup(({ seq, operations }) => {
+      if (seq === 1) return [{ type: "counter/add", path: "stock", delta: 2 }];
+      return seq === 3 ? [] : operations;
+    });
+    const a = client();
+    const history = createUndoManager(a.doc);
+    a.doc.state.stock.add(5);
+    history.undo();
+    history.redo();
+    while (a.batches.length > 0) submit(a, a.doc);
+    assert.equal(server.snapshot().data.stock, 10);
+    assert.equal(history.canUndo, false);
+  });
+
+  it("still corrects an offline undo when a new edit clears redo", () => {
+    const { client, server, submit } = setup(({ seq, operations }) => seq === 1 ? [] : operations);
+    const a = client();
+    const history = createUndoManager(a.doc);
+    a.doc.state.stock.add(5);
+    history.undo();
+    a.doc.state.stock.add(1);
+    while (a.batches.length > 0) submit(a, a.doc);
+    assert.equal(server.snapshot().data.stock, 11);
+  });
+
+  it("undoes the committed deltas of a group with accepted, changed and refused batches", () => {
+    const { client, server, submit } = setup(({ seq, operations }) => {
+      if (seq === 2) return [];
+      if (seq === 3) return [{ type: "counterMap/add", path: "votes", key: "card", delta: 3 }];
+      return operations;
+    });
+    const a = client(), b = client();
+    const history = createUndoManager(a.doc);
+    const end = history.startGroup();
+    a.doc.state.likes.add(2);
+    a.doc.transact(() => { a.doc.state.likes.add(4); a.doc.state.votes.add("other", 1); });
+    a.doc.state.stock.add(5);
+    end();
+    b.doc.transact(() => { b.doc.state.likes.add(10); b.doc.state.votes.add("other", 7); });
+    submit(b, a.doc, b.doc);
+    while (a.batches.length > 0) submit(a, a.doc, b.doc);
+    const totals = () => {
+      const { likes, stock, votes } = server.snapshot().data;
+      return [likes, stock, votes.other, votes.card ?? 0];
+    };
+    assert.deepEqual(totals(), [12, 10, 7, 3]);
+    assert.equal(history.undo(), true);
+    assert.equal(a.batches.length, 1);
+    submit(a, a.doc, b.doc);
+    assert.deepEqual(totals(), [10, 10, 7, 0]);
+    assert.equal(history.redo(), true);
+    submit(a, a.doc, b.doc);
+    assert.deepEqual(totals(), [12, 10, 7, 3]);
+  });
+
+  it("restores what a CounterMap reset removed on the server, including a concurrent addition", () => {
+    const { client, server, submit } = setup();
+    const a = client(), b = client();
+    b.doc.state.votes.add("card", 2);
+    submit(b, a.doc, b.doc);
+    const history = createUndoManager(a.doc);
+    a.doc.state.votes.delete("card");
+    b.doc.state.votes.add("card", 3);
+    submit(b, a.doc, b.doc);
+    submit(a, a.doc, b.doc);
+    assert.equal(history.undo(), true);
+    submit(a, a.doc, b.doc);
+    assert.equal(server.snapshot().data.votes.card, 5);
+  });
+
+  it("removes only the unknown contribution after a rebase, even without a settled promise", () => {
+    const { client, server, submit } = setup();
+    const a = client();
+    const history = createUndoManager(a.doc);
+    const end = history.startGroup();
+    a.doc.state.likes.add(2);
+    submit(a, a.doc);
+    a.doc.state.likes.add(3);
+    server.reject(a.batches.shift()!);
+    a.doc.state.likes.add(4);
+    end();
+    a.doc.rebase(server.snapshot(), 2);
+    submit(a, a.doc);
+    assert.equal(history.undo(), true);
+    submit(a, a.doc);
+    assert.equal(server.snapshot().data.likes, 0);
+  });
+
   for (const grouped of [false, true]) {
     it(`keeps exact Counter and CounterMap deltas across zero in ${grouped ? "a group" : "one transaction"}`, () => {
       const { client, server, submit } = setup();
