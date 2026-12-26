@@ -247,6 +247,52 @@ function runMoves(seed: number, steps: number, mode: MoveMode) {
   return followed;
 }
 
+/**
+ * Three writers press Enter, type and move paragraphs at random between syncs, one move each. Nobody deletes text, so
+ * letters of two paragraphs in one are paragraphs the server joined. Moves are undone only while
+ * one writer makes them: docs/concurrency.md tells what undo does after several.
+ */
+function runSplits(seed: number, rounds: number, movers: "one" | "every") {
+  const pick = seededRandom(seed);
+  const resolve: ServerResolver<Shape> = ({ batch, concurrent }) => concurrent?.followMoves("body", batch.operations) ?? batch.operations;
+  const server = createServer(Draft, { resolve });
+  const writers = ["ann", "bo", "cy"].map((name) => {
+    const outbox: ClientBatch<DocumentOperation<Shape>>[] = [];
+    const doc = createClient(Draft, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { outbox.push(batch); } });
+    return {
+      name, doc, history: createUndoManager(doc, { captureTimeout: 0 }),
+      receive() { for (const commit of server.commitsSince(doc.checkpoint().snapshot.serverSeq)!) doc.receive(commit); },
+      send() { for (const batch of outbox.splice(0)) server.receive(batch); },
+    };
+  });
+  const seed0 = writers[0]!;
+  seed0.history.ignore(() => { seed0.doc.state.body.insert(0, "Aaa\nBbb\nCcc\nDdd"); });
+  seed0.send();
+  for (let round = 0; round < rounds; round++) {
+    for (const writer of writers) {
+      writer.receive();
+      const { body } = writer.doc.state;
+      const moving = movers === "every" || writer === seed0 ? pick(3) : -1;
+      for (let step = 0; step < 2; step++) {
+        if (step === moving) {
+          const { length } = body.blocks(), from = pick(length);
+          if (movers === "one" && pick(3) === 0) writer.history.undo();
+          else body.moveBlocks(from, 1 + pick(Math.min(2, length - from)), pick(length + 1));
+        } else writer.history.ignore(() => { body.insert(pick(body.length + 1), pick(3) === 0 ? "x" : "\n"); });
+      }
+    }
+    const first = pick(writers.length);
+    for (const writer of [...writers.slice(first), ...writers.slice(0, first)]) writer.send();
+    for (const writer of writers) writer.receive();
+    const result = seed0.doc.state.body.toString(), at = `seed ${seed}, round ${round}: ${JSON.stringify(result)}`;
+    for (const writer of writers) assert.equal(writer.doc.state.body.toString(), result, `${at}: ${writer.name} converges`);
+    assert.equal(Array.from(result.replace(/[x\n]/g, "")).sort().join(""), "ABCDaabbccdd", `${at}: every paragraph's text once`);
+    for (const paragraph of result.replaceAll("x", "").split("\n")) {
+      assert.ok(new Set(paragraph.toLowerCase()).size <= 1, `${at}: paragraphs stay apart`);
+    }
+  }
+}
+
 describe("followMoves on concurrent edits, under random edits and moves", () => {
   const runAll = (mode: MoveMode) => {
     let followed = 0;
@@ -269,5 +315,12 @@ describe("followMoves on concurrent edits, under random edits and moves", () => 
   it("keeps typing in its paragraph while writers move and edit in one batch, undoing one writer's", () => {
     runAll({ movers: "one", current: true, transact: true });
     runAll({ movers: "every", current: true, transact: true });
+  });
+
+  it("keeps paragraphs apart while writers split them, moved by one or by every writer", () => {
+    for (const seed of seeds) for (let index = 0; index < 50; index++) {
+      runSplits(seed * 1000 + index, 4, "one");
+      runSplits(seed * 1000 + index, 4, "every");
+    }
   });
 });
