@@ -79,6 +79,7 @@
       "entry": [
         "src/index.ts",
         "src/adapter.ts",
+        "src/tables.ts",
         "src/testing.ts"
       ],
       "project": [

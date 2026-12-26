@@ -1424,6 +1424,11 @@ export class RuntimeText implements Text<MarkShape, BlockShape, EmbedShape> {
     return this.current;
   }
 
+  /** Internal: makes the edits of `callback` one batch, or part of the open one. */
+  together(callback: () => void): void {
+    this.transact(callback);
+  }
+
   get length(): number {
     return this.current.length;
   }
