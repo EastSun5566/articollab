@@ -4,6 +4,8 @@ Look up public APIs, data formats and sync rules. For a runnable example, start 
 
 ## Compatibility
 
+See [Compatibility before 1.0](upgrading.md#compatibility-before-10) for public API changes, saved data and mixed client and server versions.
+
 | Version | Added |
 | --- | --- |
 | 0.14 | [Host forwarding](#several-hosts), [resume after a history gap](#rebase-after-a-history-gap), [snapshot restore](#restore-a-snapshot), [Text ranges](#ranges) and [comment highlights](#highlights) |
@@ -13,7 +15,7 @@ Look up public APIs, data formats and sync rules. For a runnable example, start 
 | 0.10 | Text marks and paragraph attributes, undo and redo, `track()` and `settled()`, payload schemas, Counters, presence, store `slots` and WebSocket |
 | 0.9 | List moves and the `transform` event |
 
-Upgrade every runtime that reads a document before it exchanges new operations or snapshot formats; see [Upgrading](upgrading.md).
+Upgrade every runtime that reads a document before it exchanges new operations or snapshot formats.
 
 Numeric options, indices and counts follow one rule: a non-number throws `TypeError`, and a number that is out of range or not an integer throws `RangeError`. Size and count limits are named `max*`, and objects that hold connections, locks or storage are released with `close()`.
 

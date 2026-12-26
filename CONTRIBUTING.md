@@ -45,6 +45,12 @@ pnpm --dir examples/rich-editor test:browser
 
 The test uses Chromium's DevTools Protocol to check that candidates stay local, confirmation submits one batch, and cancellation submits none. Use the [Rich Text example](examples/README.md#rich-text-editor) to verify the native input method and candidate window on your platform.
 
+### Review compatibility
+
+Before 1.0, prefer one clear API and a short [migration note](docs/upgrading.md#compatibility-before-10) over keeping two ways to do the same thing. For a breaking change, mark the commit with `!` or `BREAKING CHANGE:` and show how to update a caller. A required method can break a hand-written mock even when existing calls still work.
+
+Use `test/saved-data.test.ts` to check old checkpoints and pending edits. For a protocol change, document the rollout order and test what happens to pending work on an unsupported peer.
+
 ### Find the relevant tests
 
 - Collections, transactions and callbacks: `runtime.test.ts`, `list.test.ts`, `text.test.ts`, `text-marks.test.ts`, `text-blocks.test.ts`, `text-observe.test.ts`, `map.test.ts`, `counter.test.ts`, `payload.test.ts`.
