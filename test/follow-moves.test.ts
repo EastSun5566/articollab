@@ -1011,7 +1011,7 @@ describe("a move reads for everybody as its writer saw it", () => {
   const Page = defineDocument({ body: text({ marks: { bold: { expand: "after" } }, blocks: { heading: {} }, embeds: { image: {} } }), edits: counter() });
   type Page = ClientDocument<typeof Page.definition>;
   type Body = Page["state"]["body"];
-  /** Runs one transaction, while another writer does what `other` says, and compares the results. */
+  /** Runs one transaction on `start`, where "@" is an image, while another writer does what `other` says, and compares the results. */
   function check(start: string, heading: number | undefined, edit: (body: Body) => void, other: "nothing" | "elsewhere" | "at the end") {
     let saw = "";
     // The other writer's typing at the end is left out: the rest is as the writer saw it.
@@ -1022,7 +1022,8 @@ describe("a move reads for everybody as its writer saw it", () => {
     ]);
     const result = concurrent(Page, {
       setup: (doc) => {
-        doc.state.body.insert(0, start);
+        doc.state.body.insert(0, start.replace("@", ""));
+        if (start.includes("@")) doc.state.body.insertEmbed(start.indexOf("@"), "image", 1);
         if (heading !== undefined) doc.state.body.formatBlocks(heading, 0, "heading", 1);
       },
       resolve: ({ batch, concurrent: changes }) => changes!.followMoves("body", batch.operations),
@@ -1063,10 +1064,17 @@ describe("a move reads for everybody as its writer saw it", () => {
     }
   });
 
+  it("with an image at its start, moved from the top to after an empty paragraph", () => {
+    for (const other of ["nothing", "at the end"] as const) {
+      check("@\n\nB", undefined, (body) => { body.moveBlocks(0, 1, 2); }, other);
+    }
+  });
+
   it("with line breaks the same transaction typed or deleted, when nobody else changed the Text", () => {
     for (const other of ["nothing", "elsewhere"] as const) {
       check("Aaa\nBbb\nCcc", undefined, (body) => { body.insert(4, "\n"); body.moveBlocks(0, 1, 2); }, other);
       check("Aaa\nBbb\nCcc", undefined, (body) => { body.insert(6, "P\nQ"); body.moveBlocks(2, 1, 0); }, other);
+      check("Aaa\nBbb\nCcc", undefined, (body) => { body.insert(2, "\n"); body.moveBlocks(2, 1, 1); }, other);
       check("Aaa\nBbb\nCcc", undefined, (body) => { body.moveBlocks(1, 1, 0); body.delete(3, 1); }, other);
     }
   });

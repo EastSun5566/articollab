@@ -1492,12 +1492,13 @@ function movedParagraphs(
     // To the top, the new line break ends the copy at the top: what it follows, through the
     // batch's own insertions, is at the top as the writer saw the text.
     const previous = new Map<string, Anchor>();
-    // A new line break that starts a longer copy brings it from the top, also to after an empty paragraph.
+    // A new line break that more of the copy follows brings it from the top, also to after an empty paragraph.
     let fromTop = false;
     for (const operation of operations) {
       if (operation.path !== path || (operation.type !== "text/insert" && operation.type !== "text/embed")) continue;
-      if (operation.type === "text/insert" && elementKey(operation.id) === elementKey(own.swap.start) && operation.value.length > 1) fromTop = true;
       let left: Anchor = operation.before;
+      if (operation.copyOf !== undefined && left !== null && elementKey(left) === elementKey(own.swap.start)) fromTop = true;
+      if (operation.type === "text/insert" && elementKey(operation.id) === elementKey(own.swap.start) && operation.value.length > 1) fromTop = true;
       eachElement(operation, (id) => { previous.set(elementKey(id), left); left = id; }, () => {});
     }
     let anchor = previous.get(elementKey(own.swap.start)) ?? null;
