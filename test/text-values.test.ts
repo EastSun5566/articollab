@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { TextState } from "../packages/core/dist/text.js";
 import { TextValues } from "../packages/core/dist/text-values.js";
+import { seededRandom } from "./random.ts";
 
 const id = (bunchId: string, counter: number) => ({ bunchId, counter });
 
@@ -90,8 +91,7 @@ describe("TextValues", () => {
   });
 
   it("matches a map of every value through random runs, and its reader matches get", () => {
-    let seed = 2026;
-    const random = (bound: number) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed % bound; };
+    const random = seededRandom(2026);
     const bunches = ["a", "b", "0:a", "1:b"];
     const key = (bunchId: string, counter: number) => `${bunchId}/${String(counter)}`;
     let values = TextValues.empty(), model = new Map<string, string>();

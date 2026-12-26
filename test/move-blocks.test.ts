@@ -5,6 +5,7 @@ import {
   createClient, createServer, createUndoManager, decodeClientBatch, decodeServerCommit, defineDocument, text,
   type ClientBatch, type ClientDocument, type DocumentOperation, type TextCopyRange,
 } from "@articollab/core";
+import { seededRandom } from "./random.ts";
 
 const Doc = defineDocument({
   body: text({
@@ -25,14 +26,9 @@ function paragraphs(doc: ClientDocument<Shape>) {
   }));
 }
 
-function seeded(seed: number) {
-  let state = seed >>> 0;
-  return (n: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state % n; };
-}
-
 /** A document of `count` paragraphs, some empty, with marks across paragraphs, attributes and embeds. */
 function build(seed: number, count: number, onBatch: (batch: ClientBatch<DocumentOperation<Shape>>) => void = () => {}) {
-  const pick = seeded(seed);
+  const pick = seededRandom(seed);
   const doc = createClient(Doc, { clientId: "client-1", onBatch });
   const body = doc.state.body;
   doc.transact(() => {

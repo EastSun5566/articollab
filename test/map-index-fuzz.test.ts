@@ -7,6 +7,7 @@ import {
   createClient, createServer, createUndoManager, defineDocument, defineIndex, map,
   type ClientBatch, type DocumentOperation, type MapCollection, type MapIndex,
 } from "@articollab/core";
+import { seededRandom } from "./random.ts";
 
 type Item = { readonly group: string; readonly rank: number; readonly tags: string[] };
 const Doc = defineDocument({ items: map<Item>() });
@@ -34,8 +35,7 @@ function verify(items: MapCollection<Item>, seed: number) {
 }
 
 function run(seed: number, steps: number, size: number) {
-  let state = seed >>> 0;
-  const pick = (n: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return (state >>> 8) % n; };
+  const pick = seededRandom(seed);
   const item = (): Item => ({ group: GROUPS[pick(3)]!, rank: pick(6), tags: TAGS.filter(() => pick(3) === 0) });
   let checked = 0, refused = 0;
   const server = createServer(Doc, { checks: { some: { paths: ["items"], test({ before, after, reject }) {

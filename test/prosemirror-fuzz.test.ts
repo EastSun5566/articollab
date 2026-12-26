@@ -7,6 +7,7 @@ import { EditorState, NodeSelection, Selection, TextSelection, type Command } fr
 
 import { selectionCursors, textToDoc, type TextMapping } from "@articollab/prosemirror";
 import { followMovesSafely, json, network, ruleMapping, taskSchema } from "./prosemirror-helpers.ts";
+import { seededRandom } from "./random.ts";
 
 // Loaded after the helpers set up a DOM.
 const { getSchema } = await import("@tiptap/core");
@@ -134,7 +135,19 @@ const variants: Record<string, Variant> = {
 };
 
 /** An open input method composition: its candidate is at `at` to `end`, and replaced `replaced`. */
-type Composition = { at: number; end: number; text: string; replaced: string; multiline: boolean; batches: number };
+type Composition = {
+  at: number; end: number; text: string; replaced: string; multiline: boolean; batches: number;
+  /** The marks of the replaced text. */
+  marks: string[];
+  /** Whether commits arrived since it started. */
+  received: boolean;
+};
+
+const marksIn = (doc: EditorState["doc"], from: number, to: number): string[] => {
+  const found: string[] = [];
+  doc.nodesBetween(from, to, (node) => { if (node.isInline) found.push(JSON.stringify(node.marks)); });
+  return found;
+};
 
 const networks: ReturnType<typeof network>[] = [];
 after(() => { for (const each of networks) each.destroy(); });
@@ -147,8 +160,7 @@ after(() => { for (const each of networks) each.destroy(); });
  * they confirm or cancel.
  */
 function run(seed: number, steps: number, { schema, mapping, commands }: Variant) {
-  let state = seed >>> 0;
-  const pick = (n: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state % n; };
+  const pick = seededRandom(seed);
   const made = network(schema, followMovesSafely);
   networks.push(made);
   const writers = [0, 1].map(() => {
@@ -181,10 +193,23 @@ function run(seed: number, steps: number, { schema, mapping, commands }: Variant
     writer.composition = undefined;
     trace.push(cancelled ? "cancel" : "confirm");
     const unsent = writer.unsent.length;
+    const doc = writer.state.doc, batchesBefore = writer.outbox.length;
     writer.finish(cancelled);
     const body = writer.doc.state.body;
     if (cancelled) assert.equal(writer.made, composition.batches, context());
-    else if (writer.unsent.length !== unsent) assert.ok(composition.multiline, `unsent ${context()}`);
+    else if (writer.unsent.length !== unsent) {
+      // Only when changes arrived meanwhile, and it replaced lines or changed the marks of what it kept.
+      const marks = marksIn(doc, composition.at, composition.end);
+      assert.ok(composition.multiline || (composition.received && composition.marks.some((mark) => !marks.includes(mark))), `unsent ${context()}`);
+    } else if (composition.received) {
+      // What it kept of the replaced text can be deleted meanwhile, and stays so: all else is written,
+      // with the line break between the paragraphs it joined or kept apart.
+      const written = writer.outbox.slice(batchesBefore).flatMap((batch) => batch.operations)
+        .map((operation) => (operation.type === "text/insert" ? operation.value : "")).join("").replaceAll("\n", "");
+      const { text, replaced } = composition;
+      assert.ok(Array.from({ length: text.length - written.length + 1 }, (_, at) => [text.slice(0, at), text.slice(at + written.length)] as const)
+        .some(([start, end]) => start + written + end === text && replaced.startsWith(start) && replaced.endsWith(end)), `wrote ${written} ${context()}`);
+    }
     else if (composition.text !== composition.replaced) {
       // The confirmed text is in the Text, just before the caret.
       const caret = body.cursorIndex(selectionCursors(writer.state)!.from)!;
@@ -198,7 +223,12 @@ function run(seed: number, steps: number, { schema, mapping, commands }: Variant
       const action = pick(6);
       if (action <= 1) candidate(writer, writer.composition);
       else if (action === 2) finish(writer, pick(4) === 0);
-      else if (pick(2) === 0) writer.send(); else writer.receive();
+      else if (pick(2) === 0) writer.send();
+      else {
+        const { serverSeq } = writer.doc.checkpoint().snapshot;
+        writer.receive();
+        writer.composition.received ||= writer.doc.checkpoint().snapshot.serverSeq !== serverSeq;
+      }
       // Nothing is written while composing.
       if (writer.composition !== undefined) assert.equal(writer.made, writer.composition.batches, context());
       continue;
@@ -222,7 +252,8 @@ function run(seed: number, steps: number, { schema, mapping, commands }: Variant
       writer.binding.startComposition(writer.state);
       const replaced = writer.state.doc.textBetween(at, end, "\n");
       // Across lines, including the lines of one code block.
-      const composition = writer.composition = { at, end, text: "", replaced, multiline: replaced.includes("\n"), batches: writer.made };
+      const composition = writer.composition = { at, end, text: "", replaced, multiline: replaced.includes("\n"), batches: writer.made,
+        marks: marksIn(writer.state.doc, at, end), received: false };
       candidate(writer, composition);
       continue;
     }
@@ -251,10 +282,10 @@ function run(seed: number, steps: number, { schema, mapping, commands }: Variant
   rebuilt(a!);
 }
 
-// More seeds locally with PROSEMIRROR_FUZZ_SEEDS=300. Seed 82 confirms a composition after the server
-// rewrote the writer's own move, which placed its later edits apart from the composed text.
-const count = Number(process.env.PROSEMIRROR_FUZZ_SEEDS ?? 0);
-const seeds = count > 0 ? Array.from({ length: count }, (_, index) => index + 1) : [1, 7, 42, 82, 2026];
+// More seeds locally with PROSEMIRROR_FUZZ_SEEDS=300. Seeds 1 and 2 confirm a composition that kept
+// text another writer deleted, and one that changed only marks.
+const count = Number(process.env.PROSEMIRROR_FUZZ_SEEDS ?? 20);
+const seeds = Array.from({ length: count }, (_, index) => index + 1);
 
 for (const [name, editor] of Object.entries(variants)) {
   describe(`${name} sync under random edits`, () => {

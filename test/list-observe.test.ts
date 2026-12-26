@@ -8,6 +8,7 @@ import {
   type ServerCommit,
 } from "@articollab/core";
 import { ListState, RuntimeList } from "../packages/core/dist/list.js";
+import { seededRandom } from "./random.ts";
 
 type Item = string | { readonly label: string };
 type Card = { readonly column: string };
@@ -702,8 +703,7 @@ describe("List visible changes", () => {
     const net = setup();
     const clients = [net.client(), net.client(), net.client()];
     let views = clients.map(({ doc }) => mirror(doc.state.items));
-    let state = seed;
-    const random = (limit: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state % limit; };
+    const random = seededRandom(seed);
     const item = (): Item => random(3) === 0 ? { label: `o${random(5)}` } : ["a", "b", "c"][random(3)]!;
     for (let step = 0; step < 200; step++) {
       const index = random(clients.length), target = clients[index]!, action = random(6);

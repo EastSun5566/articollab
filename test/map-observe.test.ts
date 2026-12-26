@@ -6,6 +6,7 @@ import {
   type ClientBatch, type ClientDocument, type DocumentOperation, type MapChangeEvent, type MapCollection,
   type ServerCommit,
 } from "@articollab/core";
+import { seededRandom } from "./random.ts";
 
 type Item = string | { readonly label: string };
 const Board = defineDocument({ fields: map<Item>(), items: list<string>(), count: value(0) });
@@ -169,8 +170,7 @@ describe("Map visible changes", () => {
     const net = setup();
     const clients = [net.client(), net.client(), net.client()];
     const views = clients.map(({ doc }) => mirror(doc.state.fields));
-    let state = seed;
-    const random = (limit: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state % limit; };
+    const random = seededRandom(seed);
     const key = () => ["a", "b", "c", "d", "__proto__"][random(5)]!;
     const item = (): Item => random(3) === 0 ? { label: `o${random(5)}` } : ["x", "y", "z"][random(3)]!;
     for (let step = 0; step < 200; step++) {

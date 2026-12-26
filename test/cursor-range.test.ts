@@ -6,6 +6,7 @@ import {
   type ClientBatch, type CursorRange, type DocumentOperation,
 } from "@articollab/core";
 import { RuntimeText } from "../packages/core/dist/text.js";
+import { seededRandom } from "./random.ts";
 
 // A range is a JSON value, so a Map can hold one, as comment threads do.
 const Note = defineDocument({ body: text(), threads: map<{ readonly range: CursorRange; readonly note: string }>() });
@@ -115,8 +116,7 @@ describe("Text ranges", () => {
 
   it("always covers the visible elements between its first and last, under random edits", () => {
     for (const seed of [1, 7, 42, 2026]) {
-      let state = seed;
-      const pick = (n: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state % n; };
+      const pick = seededRandom(seed);
       const { a, b, deliver } = network();
       a.state.body.insert(0, "abcdefghijklmnop");
       deliver();

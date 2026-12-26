@@ -8,6 +8,7 @@ import {
   type Text, type TextChangeEvent,
 } from "@articollab/core";
 import { RuntimeText, TextState } from "../packages/core/dist/text.js";
+import { seededRandom } from "./random.ts";
 
 const Board = defineDocument({ body: text(), other: text(), count: value(0), items: list<string>() });
 type Shape = typeof Board.definition;
@@ -523,8 +524,7 @@ describe("Text visible changes", () => {
     const net = setup();
     const clients = [net.client(), net.client()];
     let views = clients.map(({ doc }) => [mirror(doc.state.body), mirror(doc.state.other)]);
-    let state = seed;
-    const random = (limit: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state % limit; };
+    const random = seededRandom(seed);
     for (let step = 0; step < 160; step++) {
       const index = random(2), target = clients[index]!, action = random(6);
       try {

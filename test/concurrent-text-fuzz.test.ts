@@ -10,6 +10,7 @@ import {
 } from "@articollab/core";
 
 import { Draft, resolveConcurrent } from "./fixtures/concurrent-policies.ts";
+import { seededRandom } from "./random.ts";
 
 type Shape = typeof Draft.definition;
 
@@ -17,8 +18,7 @@ const visible = (doc: { readonly state: { readonly body: { toDelta(): unknown };
   JSON.stringify([doc.state.body.toDelta(), doc.state.proposals.toObject()]);
 
 function run(seed: number, steps: number) {
-  let state = seed >>> 0;
-  const pick = (n: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state % n; };
+  const pick = seededRandom(seed);
   const acted = { stranded: 0, proposals: 0 };
   const resolve: ServerResolver<Shape> = (context) => {
     const operations = resolveConcurrent(context);
@@ -74,9 +74,10 @@ function run(seed: number, steps: number) {
   return acted;
 }
 
-// More seeds locally with CONCURRENT_TEXT_FUZZ_SEEDS=200.
+// More seeds locally with CONCURRENT_TEXT_FUZZ_SEEDS=200. Seed 8 types in a paragraph and moves it in one
+// batch that loses to another writer's move.
 const count = Number(process.env.CONCURRENT_TEXT_FUZZ_SEEDS ?? 0);
-const seeds = count > 0 ? Array.from({ length: count }, (_, index) => index + 1) : [1, 7, 13, 42, 165, 2026];
+const seeds = count > 0 ? Array.from({ length: count }, (_, index) => index + 1) : [1, 7, 8, 42, 165, 2026];
 
 describe("text policies on concurrent edits, under random edits", () => {
   it("converge every writer to the server without blocking any, and act along the way", () => {
@@ -114,8 +115,7 @@ interface MoveMode {
  * another paragraph is typing left behind by a move. Checked after every commit.
  */
 function runMoves(seed: number, steps: number, mode: MoveMode) {
-  let state = seed >>> 0;
-  const pick = (n: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state % n; };
+  const pick = seededRandom(seed);
   let followed = 0;
   const resolve: ServerResolver<Shape> = (context) => {
     const operations = context.concurrent?.followMoves("body", context.batch.operations) ?? context.batch.operations;
