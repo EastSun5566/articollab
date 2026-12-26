@@ -11,6 +11,7 @@
     "lint": "oxlint --disable-nested-config --deny-warnings --report-unused-disable-directives",
     "knip": "knip --no-progress --treat-config-hints-as-errors",
     "docs:check": "markdownlint-cli2 && node scripts/docs.ts check",
+    "models:check": "node scripts/check-models.ts",
     "docs:serve": "node scripts/docs.ts serve",
     "build": "pnpm --filter './packages/*' --fail-if-no-match build",
     "bench": "pnpm --silent build && node --expose-gc scripts/bench.ts",

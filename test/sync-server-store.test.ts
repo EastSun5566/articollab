@@ -943,6 +943,99 @@ describe("Postgres server store details", () => {
       assert.deepEqual(await replacement.load(), { checkpoint: { checkpoint: "new" }, entries: [{ index: 12 }] });
     });
 
+  // What test/tla/Lease.tla assumes of Postgres: a write and a takeover have an order, and the later one sees the earlier one.
+  for (const kind of ["append", "compact"] as const) for (const order of ["write", "takeover"] as const) {
+    it(`${order === "write" ? "shows a new holder a write it had to wait for" : "refuses a write that waited for a takeover"}: ${kind}`,
+      { skip: url === undefined && "ARTICOLLAB_POSTGRES_URL is not set", timeout: 15_000 }, async (t) => {
+        const table = "order_" + crypto.randomUUID().replaceAll("-", "");
+        const admin = new pg.Pool({ connectionString: url });
+        const [writing, taking] = [new pg.Client({ connectionString: url }), new pg.Client({ connectionString: url })];
+        await Promise.all([writing.connect(), taking.connect()]);
+        const committing = { write: Promise.withResolvers<void>(), takeover: Promise.withResolvers<void>() };
+        t.after(async () => {
+          committing.write.resolve();
+          committing.takeover.resolve();
+          await Promise.all([writing.end(), taking.end()]);
+          await admin.query(`DROP TABLE IF EXISTS ${table}_leases, ${table}_entries, ${table}_checkpoints`);
+          await admin.end();
+        });
+        /** Whether the connection's query waits for another one, rather than being done. */
+        const waits = async (pid: number, query: Promise<unknown>) => {
+          let done = false;
+          query.then(() => { done = true; }, () => { done = true; });
+          for (;;) {
+            const { rows } = await admin.query<{ blocked: boolean }>("SELECT cardinality(pg_blocking_pids($1)) > 0 AS blocked", [pid]);
+            if (rows[0]!.blocked || done) return !done;
+          }
+        };
+        const pidOf = async (client: pg.Client) => (await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]!.pid;
+        const [writingPid, takingPid] = [await pidOf(writing), await pidOf(taking)];
+
+        // The first host's write runs in a transaction that is open since before its lease expired.
+        const written = Promise.withResolvers<void>(), taken = Promise.withResolvers<void>();
+        let held = false;
+        const first = await openPostgresServerStore({ table, document: "board", pool: {
+          async query(text, values) {
+            const result = await writing.query(text, values);
+            if (held) {
+              written.resolve();
+              await committing.write.promise;
+              await writing.query("COMMIT");
+            }
+            return result;
+          },
+        } });
+        await first.compact({ checkpoint: 1 });
+        await first.append([{ entry: 1 }]);
+        await admin.query(`UPDATE ${table}_leases SET expires_at = clock_timestamp() + interval '300 milliseconds'`);
+        await writing.query("BEGIN");
+        held = true;
+        const write = () => (kind === "append" ? first.append([{ entry: 2 }]) : first.compact({ checkpoint: 2 }));
+        const expired = async () => { await admin.query(`SELECT pg_sleep_until(max(expires_at) + interval '10 milliseconds') FROM ${table}_leases`); };
+        const open = () => openPostgresServerStore({ table, document: "board", pool: {
+          async query(text, values) {
+            if (!text.startsWith(`INSERT INTO ${table}_leases`)) return taking.query(text, values);
+            await taking.query("BEGIN");
+            const result = await taking.query(text, values);
+            taken.resolve();
+            await committing.takeover.promise;
+            await taking.query("COMMIT");
+            return result;
+          },
+        } });
+
+        const before = { checkpoint: { checkpoint: 1 }, entries: [{ entry: 1 }] };
+        if (order === "write") {
+          committing.takeover.resolve();
+          const writes = write();
+          await written.promise;
+          await expired();
+          const opening = open();
+          assert.ok(await waits(takingPid, opening), "the takeover waits for the write");
+          committing.write.resolve();
+          await writes;
+          const second = await opening;
+          assert.deepEqual(await second.load(), kind === "append"
+            ? { ...before, entries: [{ entry: 1 }, { entry: 2 }] } : { checkpoint: { checkpoint: 2 }, entries: [] });
+          await second.close();
+        } else {
+          committing.write.resolve();
+          await expired();
+          const opening = open();
+          await taken.promise;
+          const writes = write();
+          assert.ok(await waits(writingPid, writes), "the write waits for the takeover");
+          committing.takeover.resolve();
+          await assert.rejects(writes, CheckpointLockedError);
+          const second = await opening;
+          assert.deepEqual(await second.load(), before);
+          await second.close();
+        }
+        held = false;
+        await first.close();
+      });
+  }
+
   it("bootstraps a fresh table prefix across two pools and keeps documents apart",
     { skip: url === undefined && "ARTICOLLAB_POSTGRES_URL is not set", timeout: 15_000 }, async (t) => {
       const table = "bootstrap_" + crypto.randomUUID().replaceAll("-", "");
