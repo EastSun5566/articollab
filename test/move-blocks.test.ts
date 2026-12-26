@@ -54,6 +54,27 @@ function build(seed: number, count: number, onBatch: (batch: ClientBatch<Documen
 }
 
 describe("Text moveBlocks", () => {
+  it("is undone and redone exactly, also past empty paragraphs", () => {
+    const texts = (count: number): string[][] =>
+      count === 0 ? [[]] : texts(count - 1).flatMap((lines) => ["", "ABCD"[count - 1]!].map((line) => [...lines, line]));
+    for (const lines of [2, 3, 4].flatMap(texts)) for (const headings of [false, true]) {
+      const size = lines.length;
+      for (let index = 0; index < size; index++) for (let count = 1; index + count <= size; count++) for (let to = 0; to <= size; to++) {
+        if (to >= index && to <= index + count) continue;
+        const doc = createClient(Doc, { clientId: "client-1", onBatch() {} }), { body } = doc.state;
+        body.insert(0, lines.join("\n"));
+        if (headings) body.blocks().forEach((block, at) => { body.formatBlocks(block.index, 0, "heading", at + 1); });
+        const undo = createUndoManager(doc), before = paragraphs(doc), name = JSON.stringify({ lines, headings, index, count, to });
+        body.moveBlocks(index, count, to);
+        const after = paragraphs(doc);
+        for (const [direction, wanted] of [["undo", before], ["redo", after], ["undo", before]] as const) {
+          assert.equal(undo[direction](), true, name);
+          assert.deepEqual(paragraphs(doc), wanted, `${direction} ${name}`);
+        }
+      }
+    }
+  });
+
   it("moves and restores own formatting keys without copying inherited values", () => {
     const server = createServer(Doc);
     const batches: ClientBatch<DocumentOperation<Shape>>[] = [];
