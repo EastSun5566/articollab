@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [0.24.0](https://github.com/EastSun5566/articollab/compare/v0.23.0...v0.24.0) (2026-12-25)
+
+### Upgrading from 0.23
+
+* The protocol, commits and saved data are unchanged, so clients and servers can upgrade in either order and roll back. See the [upgrade guide](docs/upgrading.md#upgrading-from-023-to-024).
+* `authorize`, and a host's `authorizeDocument`, are now asked again every 5 minutes about each open event stream and socket, with the request that opened it. If its token has expired by then, the client connects again, so give it a fresh one. `reauthorizeInterval` changes the time, and `0` turns it off.
+* `SyncStatus` has a new value, `"read-only"`, so a `switch` over every status needs it. You only meet it once your `authorize` returns `readOnly`.
+* A `SyncClient`, `SyncHandler` or `SyncHost` you write yourself, such as a test double, needs the new members. Catch-up, event stream and socket URLs have a new parameter, `articollab-access=1`.
+
+### Features
+
+* **sync:** Let some people only read. Return `readOnly: true` from `authorize`: the server refuses their edits, and the page knows it through `sync.readOnly`, `doc.readOnly` and React's `useSyncStatus()`. Editing throws, and the CodeMirror, ProseMirror and Tiptap extensions refuse typing. When an editor becomes a viewer, unsent edits are kept, and sent if they may edit again. See [Let some people only read](docs/sync.md#let-some-people-only-read) ([#214](https://github.com/EastSun5566/articollab/pull/214)).
+* **sync:** Apply a change of permissions to open pages at once with `handler.reauthorize()` or `host.reauthorize(id)`. See [When permissions change](docs/sync.md#when-permissions-change) ([#214](https://github.com/EastSun5566/articollab/pull/214)).
+
+### Bug Fixes
+
+* **sync:** Someone whose access was removed no longer keeps receiving changes for as long as their page stays connected. Open connections are asked about again every 5 minutes, and those refused are closed ([#214](https://github.com/EastSun5566/articollab/pull/214)).
+* **sync:** Over WebSocket, a page that a host's `authorizeDocument` refuses now stops in `failed` with status 403, as over HTTP. Before, it tried to connect again for ever ([#215](https://github.com/EastSun5566/articollab/pull/215)).
+
+### Documentation
+
+* Which rule goes where: who may open a document, edit it, make one kind of edit, or see a part of it. See [Which rule goes where](docs/sync.md#which-rule-goes-where) ([#214](https://github.com/EastSun5566/articollab/pull/214)).
+
 ## [0.23.0](https://github.com/EastSun5566/articollab/compare/v0.22.0...v0.23.0) (2026-12-25)
 
 ### Upgrading from 0.22

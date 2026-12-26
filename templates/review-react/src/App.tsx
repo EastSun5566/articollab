@@ -66,6 +66,8 @@ function statusText(status: SyncStatus): string {
     // Blocked only until the edits that depend on a refused one are cancelled, see refusals.ts.
     case "syncing": case "blocked": return "Saving…";
     case "retrying": return "Offline: your edits are kept and sent when the connection returns";
+    // Only once authorize() in server/ returns readOnly for someone.
+    case "read-only": return "You can only read now: your unsent edits are kept";
     default: return `Stopped (${status}): reload the page`;
   }
 }

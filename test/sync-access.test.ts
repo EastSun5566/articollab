@@ -60,16 +60,16 @@ function transportTo(handle: Served, user: string, kind: Kind, path = "/sync/"):
       queueMicrotask(() => {
         this.peer = handle.accept({
           send: (data) => { queueMicrotask(() => { if (this.open) this.emit("message", { data }); }); },
-          close: () => { queueMicrotask(() => { this.ended(); }); },
+          close: (code, reason) => { queueMicrotask(() => { this.ended({ code, reason }); }); },
         }, as(user, url.replace("ws:", "http:")));
         this.emit("open", {});
       });
     }
     private emit(type: string, event: unknown) { for (const listener of this.listeners.get(type) ?? []) listener(event); }
-    private ended() { if (this.open) { this.open = false; this.emit("close", {}); } }
+    private ended(event: unknown) { if (this.open) { this.open = false; this.emit("close", event); } }
     addEventListener(type: string, listener: (event: unknown) => void) { this.listeners.set(type, [...this.listeners.get(type) ?? [], listener]); }
     send(data: string) { this.peer?.message(data); }
-    close() { this.peer?.close(); this.ended(); }
+    close() { this.peer?.close(); this.ended({}); }
   }
   return createWebSocketTransport({ url: `ws://sync.test${path}socket`, WebSocket: Socket });
 }
@@ -433,7 +433,8 @@ describe("a host asked again", () => {
       await until(() => sync.push === "open", "the subscription");
       return sync;
     };
-    const ana = await connect("ana", "one", "http"), one = await connect("vic", "one", "http"), two = await connect("vic", "two", "socket");
+    const ana = await connect("ana", "one", "http"), one = await connect("vic", "one", "http"),
+      socket = await connect("vic", "one", "socket"), two = await connect("vic", "two", "socket");
     assert.equal(opened, 2);
     await host.reauthorize("three");
     assert.equal(opened, 2, "asking opens no document");
@@ -450,11 +451,36 @@ describe("a host asked again", () => {
     assert.equal(one.push, "open");
     members.get("one")!.delete("vic");
     await host.reauthorize("one");
-    await until(() => one.status === "failed", "authorizeDocument to end it");
+    await until(() => one.status === "failed" && socket.status === "failed", "authorizeDocument to end both");
+    assert.ok(socket.error instanceof SyncRequestError && socket.error.status === 403);
+    await assert.rejects(connect("vic", "one", "socket"), (error) => error instanceof SyncRequestError && error.status === 403);
     ana.doc.state.items.push("secret");
     assert.equal(await ana.sync(), true);
-    assert.deepEqual([items(one), two.push, errors], [[], "open", []]);
+    assert.deepEqual([items(one), items(socket), two.push, errors], [[], [], "open", []]);
   });
+
+  for (const kind of ["http", "socket"] as const) {
+    it(`lets a page back in whose request expired and comes with a new one, over ${kind}`, async (t) => {
+      const seen = new Set<Request>(), expired = new Set<Request>();
+      const host = createSyncHost(Board, {
+        reauthorizeInterval: 0, open: async () => openServer(Board, emptyStore()),
+        authorizeDocument: (request) => { seen.add(request); return !expired.has(request); },
+      });
+      const sync = await connectSync(Board, { transport: transportTo(host, "ana", kind, "/sync/one/"), pollInterval: 0, retry: { initialDelay: 5, maxDelay: 20 } });
+      t.after(async () => { sync.close(); await host.close(); });
+      await until(() => sync.push === "open", "the subscription");
+      const statuses = new Set<SyncStatus>();
+      let ends = 0;
+      sync.on("status", (status) => { statuses.add(status); });
+      sync.on("push", (push) => { if (push !== "open") ends++; });
+      for (const request of seen) expired.add(request);
+      await host.reauthorize("one");
+      await until(() => ends > 0 && sync.push === "open", "the new connection");
+      sync.doc.state.items.push("a");
+      assert.equal(await sync.sync(), true);
+      assert.ok(!statuses.has("failed"));
+    });
+  }
 
   it("reports an authorize that throws on its own round to onError", async (t) => {
     const errors: [unknown, string][] = [];

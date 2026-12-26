@@ -56,6 +56,7 @@ import {
   decodeClientBatch, decodeServerCommit, decodeClientCheckpoint, decodeServerCheckpoint, decodeCursor, decodeCursorRange, counter, counterMap,
   CollectionConflictError, decodeSnapshot, restoreSnapshot,
 } from "@articollab/core";
+import { testRules } from "@articollab/core/testing";
 import {
   CheckpointLockedError, connectSync, createHttpTransport, createSyncHandler, createSyncHost, createWebSocketTransport, openIndexedDbStore, openServer, SyncRequestError,
   forwardRequest,
@@ -387,6 +388,9 @@ assert.deepEqual(overSocket.doc.state.items.toArray(), ["synced", "pushed"]);
 overSocket.close();
 assert.equal(new SyncRequestError(503).retryable, true);
 assert.equal(new SyncRequestError(409, "schema_version").code, "schema_version");
+
+assert.ok(testRules(Board, { rules: { short({ after }) { assert.ok(after.items.length < 1000); } }, samples: { items: ["a"] } }).commits > 0);
+assert.throws(() => testRules(Board, { rules: { none({ after }) { assert.equal(after.items.length, 0); } }, samples: { items: ["a"] } }), /none does not hold after:/);
 
 assert.equal(NodeLockedError, CheckpointLockedError, "both entrypoints share one error class");
 assert.equal(typeof toNodeListener(() => new Response()), "function", "the Node adapter is exported");

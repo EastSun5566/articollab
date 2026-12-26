@@ -75,7 +75,8 @@
     "packages/core": {
       "entry": [
         "src/index.ts",
-        "src/adapter.ts"
+        "src/adapter.ts",
+        "src/testing.ts"
       ],
       "project": [
         "src/**/*.ts"

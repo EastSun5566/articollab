@@ -4,7 +4,9 @@ import {
   counterMap, createClient, createUndoManager, decodeClientBatch, decodeClientCheckpoint, defineDocument, map, PayloadValidationError,
   type ServerDocument,
 } from "@articollab/core";
+import { testRules } from "@articollab/core/testing";
 import { actions, Board, cardsIn, COLUMNS, describeRefusal, type Column, type Shape } from "../board.js";
+import { checks } from "../policy.ts";
 import { createBoardServer } from "../server.ts";
 
 /** Explicit, ordered delivery: tests decide when each writer sends and receives. */
@@ -228,4 +230,30 @@ describe("Undo on the board", () => {
     ]);
     assert.deepEqual([a.title("new"), a.doc.state.votes.toObject()], ["new", { new: 1 }]);
   });
+});
+
+it("keeps every vote with a card, whatever writers send", () => {
+  const { actions: made, reasons } = testRules(Board, {
+    server: { actions, checks },
+    start(state) {
+      state.cards.set("a", { title: "A", column: "todo", rank: "a" });
+      state.cards.set("b", { title: "B", column: "doing", rank: "b" });
+      state.votes.add("a", 1);
+    },
+    args: {
+      addCard: [{ id: "c", title: "C", column: "done" }],
+      moveCard: [{ id: "a", column: "doing", before: "b" }],
+      renameCard: [{ id: "a", title: "New" }],
+      voteCard: [{ id: "a" }],
+      deleteCard: [{ id: "a" }],
+    },
+    rules: {
+      votesHaveCards({ after }) {
+        for (const id of after.votes.keys()) assert.ok(after.cards.has(id), `${id} has votes and no card`);
+      },
+    },
+  });
+  // The random edits got as far as every action and check.
+  for (const name of Object.keys(actions)) assert.ok((made[name] ?? 0) > 0, name);
+  for (const name of Object.keys(checks)) assert.ok((reasons[name] ?? 0) > 0, name);
 });

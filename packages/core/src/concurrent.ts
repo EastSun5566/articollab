@@ -745,9 +745,10 @@ function rangesOf(ids: readonly ElementId[]): TextIdRange[] {
   return ranges;
 }
 
+/** The Text once `operations` applied; those of other paths do not concern it. */
 function textAfter(state: TextState, path: string, operations: TextOperations): TextState {
   const next = new Map<string, CollectionState>([[path, state]]);
-  applyOperations(next, operations);
+  applyOperations(next, operations.filter((operation) => operation.path === path));
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Text operations keep a Text a Text.
   return next.get(path) as TextState;
 }
