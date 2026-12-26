@@ -206,6 +206,68 @@ describe("connectSync", () => {
       [[0, 0], [2, 0], [2, 1], [2, 2]]);
   });
 
+  it("flushes an edit from this turn before close without waiting for the network", async (t) => {
+    const h = harness(), offline = Promise.withResolvers<unknown>();
+    const saved: ClientCheckpoint<Shape>[] = [];
+    const a = await connectSync(Board, {
+      pollInterval: 0, transport: { ...h.transport(), commitsSince: () => offline.promise },
+      save(checkpoint) { saved.push(checkpoint); },
+    });
+    t.after(() => { a.close(); offline.resolve([]); });
+    a.doc.state.items.push("draft");
+    await Promise.all([a.flushLocal(), a.flushLocal()]);
+    a.close();
+    assert.deepEqual(saved.map((each) => each.lastLocalSeq), [0, 1]);
+    const b = await connectSync(Board, { transport: h.transport(), checkpoint: saved.at(-1)!, pollInterval: 0 });
+    t.after(() => b.close());
+    assert.deepEqual(b.doc.state.items.toArray(), ["draft"]);
+    assert.equal(b.doc.checkpoint().pendingBatches.length, 1);
+    await assert.rejects(a.flushLocal(), /closed/);
+  });
+
+  it("flushes the latest edit behind a slow store write before switching documents", async (t) => {
+    const h = harness(), started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const saved: number[] = [];
+    const a = await connectSync(Board, { pollInterval: 0, transport: h.transport(), store: {
+      async load() { return undefined; }, async clear() {}, close() {},
+      async save(stored) {
+        const { lastLocalSeq } = decodeClientCheckpoint(Board, stored);
+        if (lastLocalSeq === 1) { started.resolve(); await release.promise; }
+        saved.push(lastLocalSeq);
+      },
+    } });
+    t.after(() => { a.close(); release.resolve(); });
+    a.doc.state.count.value = 1;
+    await started.promise;
+    a.doc.state.count.value = 2;
+    const flushed = a.flushLocal();
+    await tick();
+    assert.deepEqual(saved, [0]);
+    release.resolve();
+    await flushed;
+    a.close();
+    assert.deepEqual(saved, [0, 1, 2]);
+  });
+
+  it("rejects a local flush without persistence and preserves a failed draft for export", async (t) => {
+    const h = harness(), failure = new Error("storage full");
+    const memory = await connectSync(Board, { pollInterval: 0, transport: h.transport() });
+    t.after(() => memory.close());
+    await assert.rejects(memory.flushLocal(), /store or save/);
+    assert.equal(memory.status, "idle");
+    const a = await connectSync(Board, { pollInterval: 0, transport: h.transport(), save(checkpoint) {
+      if (checkpoint.pendingBatches.length > 0) throw failure;
+    } });
+    t.after(() => a.close());
+    a.doc.state.items.push("unsaved");
+    await assert.rejects(a.flushLocal(), (error) => error === failure);
+    assert.equal(a.status, "failed");
+    await assert.rejects(a.flushLocal(), (error) => error === failure);
+    const exported = decodeClientCheckpoint(Board, wire(a.doc.checkpoint()));
+    assert.equal(exported.pendingBatches.length, 1);
+    assert.deepEqual(h.server.snapshot().data.items.values, []);
+  });
+
   it("saves an edit made during a pending save before submitting that edit", async (t) => {
     const h = harness(), transport = h.transport();
     const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
@@ -616,7 +678,7 @@ describe("connectSync", () => {
     assert.equal(a.doc.state.count.value, 0);
   });
 
-  it("does not start saving or transport work when a status listener stops the pass", async (t) => {
+  it("saves the last edit but starts no transport work when a status listener stops the pass", async (t) => {
     const h = harness();
     let saves = 0;
     const a = await connectSync(Board, { pollInterval: 0, transport: h.transport(), save() { saves++; } });
@@ -625,9 +687,46 @@ describe("connectSync", () => {
     a.doc.state.count.value = 1;
     assert.equal(await a.sync(), false);
     assert.equal(a.status, "closed");
-    assert.equal(saves, 1, "only the initial checkpoint was saved");
+    assert.equal(saves, 2, "the initial checkpoint and the edit at close");
     assert.deepEqual(h.calls, ["register"]);
     assert.equal(a.doc.checkpoint().pendingBatches.length, 1);
+  });
+
+  for (const rejectFinal of [false, true]) it(`closes the store once after a queued final save ${rejectFinal ? "fails" : "succeeds"}`, async (t) => {
+    const h = harness(), started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const a = await connectSync(Board, { pollInterval: 0, transport: {
+      ...h.transport(), close() { events.push("transport"); },
+    }, store: {
+      async load() { return undefined; }, async clear() {},
+      async save(stored) {
+        const { lastLocalSeq } = decodeClientCheckpoint(Board, stored);
+        events.push(`save ${lastLocalSeq}`);
+        if (lastLocalSeq === 1) { started.resolve(); await release.promise; }
+        await tick();
+        events.push(`end ${lastLocalSeq}`);
+        if (rejectFinal && lastLocalSeq === 3) throw new Error("storage full");
+      },
+      close() { events.push("store"); closed.resolve(); },
+    } });
+    t.after(() => { a.close(); release.resolve(); });
+    a.doc.state.count.value = 1;
+    await started.promise;
+    a.doc.state.count.value = 2;
+    await tick();
+    a.doc.state.count.value = 3;
+    a.on("status", (status) => { if (status === "closed") a.doc.state.count.value = 4; });
+    a.close();
+    a.close();
+    assert.equal(a.status, "closed");
+    assert.deepEqual(events, ["save 0", "end 0", "save 1", "transport"]);
+    release.resolve();
+    await closed.promise;
+    assert.deepEqual(events, ["save 0", "end 0", "save 1", "transport", "end 1", "save 3", "end 3", "store"]);
+    assert.deepEqual(h.calls, ["register"]);
+    assert.equal(a.status, "closed");
+    assert.equal(a.error, undefined);
   });
 
   for (const rejectSave of [false, true]) it(`ignores a save that ${rejectSave ? "rejects" : "resolves"} after stop`, async (t) => {
@@ -643,7 +742,9 @@ describe("connectSync", () => {
     const syncing = a.sync();
     await entered.promise;
     const saved = a.doc.checkpoint();
+    const flushing = a.flushLocal();
     a.close(); gate.resolve();
+    await assert.rejects(flushing, /closed/);
     assert.equal(await syncing, false);
     assert.equal(a.status, "closed");
     assert.equal(a.error, undefined);

@@ -963,6 +963,7 @@ Import from `"@articollab/sync"`. It uses Core's document and adapter interfaces
 | `client.doc`, `client.status`, `client.error`, `client.push` | The document, the current `SyncStatus`, the failure while `status` is `"failed"`, and the push channel's `SyncPushState`. |
 | `client.readOnly` | Whether the server lets this writer only read; the same as `client.doc.readOnly`. The status is `"read-only"` while such a writer has unsent edits. |
 | `client.sync()`, `client.rejectPending()` | Run a pass now, or confirm cancellation of the pending batches that exist when called. Both resolve `true` on success. |
+| `client.flushLocal()` | Wait for the configured `store` or `save` to save local edits through this call. Returns a `Promise<void>`. |
 | `client.rejectConflicting()` | Cancel, of the pending batches that exist when called, those that cannot apply, and submit the others. Resolves like `sync()`. |
 | `client.restartFromSnapshot()`, `client.on("status" \| "push" \| "readOnly", listener)`, `client.close()` | Recover from a gap without pending work, observe status, push-channel or access changes, stop polling, retries and push and close the store and transport. |
 | `createHttpTransport({ url, fetch?, headers? })` | A `SyncTransport` for the handler's routes under `url`. Every request URL names its sync protocol: `articollab-protocol=3` for a batch with an `action`, `articollab-protocol=2` otherwise. |
@@ -989,18 +990,22 @@ Types: `SyncClient`, `PresenceSyncClient`, `SyncStatus`, `SyncPushState`, `SyncT
 
 #### Saves
 
-- Saves run one at a time. Each reads the checkpoint when it starts and is skipped if neither the last local sequence nor the watermark changed since the last save, so an older checkpoint never replaces a newer one.
+- Saves run one at a time. While the client is open, each save reads the checkpoint when it starts and is skipped if neither the last local sequence nor the watermark changed since the last save, so an older checkpoint never replaces a newer one.
 - A save is queued after every local edit (one per microtask), at the start of each pass, before each submission and after commits are applied.
+- `flushLocal()` queues a save immediately, including edits committed in the current turn, and waits behind earlier saves. It neither starts a sync pass nor waits for the network. Edits made later may need another call.
+- Without a `store` or `save`, `flushLocal()` rejects and the client keeps running. It also rejects during a restart, after close or with the original error on failure. A local save error puts the client in `failed`.
+- To switch documents, stop editing, await `flushLocal()` and then call `close()`. If the save fails, keep the document open so the user can export `client.doc.checkpoint()`.
+- With a `store` or `save`, `close()` tries to save any local edits committed since the last write began. It captures the checkpoint before notifying listeners and starts the write immediately or after the active write finishes. It returns synchronously, does not report final save errors and does not retry a failed client.
 
 #### Stores and ownership
 
 - `store` replaces `checkpoint` and `save`; passing either with it throws `TypeError`.
 - `connectSync` loads the store and decodes a saved value with `decodeClientCheckpoint`. An invalid value rejects the call instead of starting over.
-- The client saves through the store and closes it in `close()`.
+- If a final save is waiting behind an active write, the client keeps the store open until the final save settles. Reopening the same key during this time can fail with `CheckpointLockedError`.
 - If `connectSync()` fails, it calls `close()` on the supplied store and on the transport if it has `close()`. The original startup error is reported even if cleanup throws. Before retrying, reopen the store if you supplied one and replace any closed transport.
-- Concurrent calls to `restartFromSnapshot()` share one restart. While it runs, the old client rejects document edits, `sync()`, `rejectPending()` and `rejectConflicting()`. The new client registers without loading the store and takes over the store and transport after its first save. On failure, the old client keeps both resources and can try again.
+- Concurrent calls to `restartFromSnapshot()` share one restart. While it runs, the old client rejects document edits, `sync()`, `flushLocal()`, `rejectPending()` and `rejectConflicting()`. The new client registers without loading the store and takes over the store and transport after its first save. On failure, the old client keeps both resources and can try again.
 - Calling `close()` during a restart cancels the handoff. A save already in progress can still finish. The restart rejects and no replacement starts syncing.
-- `client.close()` ends polling, push and presence, and attempts to close the store and transport once. If a listener or cleanup throws, it finishes the other cleanup steps and then throws the first error.
+- `client.close()` ends polling, push and presence, and attempts to close the store and transport once. If a listener or synchronous cleanup throws, it finishes the other cleanup steps and then throws the first error.
 
 #### `openIndexedDbStore`
 
@@ -1156,10 +1161,11 @@ If `open` throws a `CheckpointLockedError` with a `holder`, the host treats that
 - If a cancellation request fails with a retryable error, `rejectPending()` rejects with that error and the client resumes receiving commits. Its status is `"blocked"` if a replay conflict remains, or `"idle"` otherwise. A later cancellation catches up first to confirm any work the server already processed.
 - `rejectConflicting()` runs a pass that cancels a conflicting batch instead of stopping at it, up to the last batch that existed when it was called. It catches up after each batch, so a later batch is cancelled only if it still conflicts then, and a batch the server refuses during the pass can make later ones conflict.
 - A network error during `rejectConflicting()` resolves it `false`, like `sync()`, and the retries go on cancelling. The request is not saved with the checkpoint: a restored client that is blocked needs a new call.
-- Work checks terminal state again after waiting in the queue: closing interrupts queued and running work with `false`, while failure rejects it with the original `client.error`.
+- Work checks terminal state again after waiting in the queue. Closing interrupts sync and cancellation passes with `false`. A local flush interrupted by close rejects. Failure rejects queued work with the original `client.error`.
 - New calls after `close()` reject, and no queued work can turn a closed or failed client back to syncing or idle.
 - I/O already started may complete, but late results are ignored, and no new transport call, save or commit delivery starts after termination.
 - Completed document changes and unconfirmed pending work remain. Calling `close()` after a failure does not replace the failure.
+- `client.readOnly` reports server permissions. A failed or closed client can still have a writable document. Disable editing in your app when sync stops, because further edits will stay in memory.
 
 ### Push and polling
 
