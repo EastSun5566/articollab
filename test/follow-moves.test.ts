@@ -256,6 +256,35 @@ describe("concurrent.followMoves()", () => {
       }
     });
 
+    it("and what it typed at the start of any paragraph before it learned that", () => {
+      // Moved from the top, the line breaks that start two paragraphs change places.
+      for (const target of [2, 3]) for (const label of ["One", "Two", "Three"]) {
+        const { a, b, send, settled } = writers(Rich, follow, setup);
+        a.doc.state.body.moveBlocks(0, 1, 2);
+        b.doc.state.body.moveBlocks(0, 1, target);
+        b.doc.state.body.insert(b.doc.state.body.toString().indexOf(label), "X");
+        send(a);
+        send(b);
+        const wanted = ["Two", "One", "Three"].map((each) => (each === label ? `X${each}` : each)).join("\n");
+        assert.deepEqual(settled(view), { text: wanted, headings: [2, null, null] }, `${label}, moved to ${target}`);
+      }
+    });
+
+    it("with an embed in the paragraph", () => {
+      const { a, b, send, settled } = writers(Rich, follow, (doc) => {
+        setup(doc);
+        doc.state.body.insertEmbed(1, "image", "cat.png");
+      });
+      a.doc.state.body.moveBlocks(0, 1, 2);
+      b.doc.state.body.moveBlocks(0, 1, 3);
+      b.doc.state.body.insert(0, "X");
+      b.doc.state.body.insert(b.doc.state.body.length - 4, "Y");
+      const sent = b.doc.state.body.toString().split("\n");
+      send(a);
+      send(b);
+      assert.deepEqual(settled((doc) => doc.state.body.toString()).split("\n").toSorted(), sent.toSorted());
+    });
+
     it("with a mark over the typing and the text around it", () => {
       const { a, b, send, settled } = writers(Rich, follow, setup);
       a.doc.state.body.moveBlocks(1, 1, 0);
@@ -276,7 +305,7 @@ describe("concurrent.followMoves()", () => {
     const targets = [0, 1, 2, 3, 4];
     const moves = labels.flatMap((_, index) => targets.map((to) => [index, to] as const));
     /** What each pair of moves in one batch leaves, with `other` sent first, and what the batch's writer saw. */
-    const every = (other: (doc: Doc) => void, check: (text: string, name: string, sent: string) => void, act: (doc: Doc) => void = () => {}) => {
+    const every = (other: (doc: Doc) => void, check: (text: string, name: string, sent: string) => void, act: (doc: Doc) => void = () => {}, later: (doc: Doc) => void = () => {}) => {
       for (const first of moves) for (const second of moves) {
         const { a, b, send, settled } = writers(Rich, follow, (doc) => { doc.state.body.insert(0, labels.join("\n")); });
         other(a.doc);
@@ -285,6 +314,7 @@ describe("concurrent.followMoves()", () => {
           b.doc.state.body.moveBlocks(second[0], 1, second[1]);
           act(b.doc);
         });
+        later(b.doc);
         const sent = b.doc.state.body.toString();
         send(a);
         send(b);
@@ -305,6 +335,16 @@ describe("concurrent.followMoves()", () => {
           every(other, (result, pair, sent) => {
             assert.deepEqual(result.replace("z", "").split("\n").toSorted(), sent.split("\n").toSorted(), `${pair}, typed at ${at}`);
           }, (doc) => { doc.state.body.insert(at, "X"); });
+        }
+      });
+      it(`${name}, with typing there in later transactions`, () => {
+        for (const at of [0, 4, 8, 12]) {
+          every(other, (result, pair, sent) => {
+            assert.deepEqual(result.replace("z", "").split("\n").toSorted(), sent.split("\n").toSorted(), `${pair}, typed at ${at}`);
+          }, undefined, (doc) => {
+            doc.state.body.insert(at, "X");
+            doc.state.body.insert(at, "Y");
+          });
         }
       });
     }
