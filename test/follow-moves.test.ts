@@ -300,6 +300,96 @@ describe("concurrent.followMoves()", () => {
     });
   });
 
+  describe("keeps paragraphs apart when one is split while it moves", () => {
+    const labels = ["Aaa", "Bbb", "Ccc"];
+    const typings = ["\n", "X\nY", "\n\n"];
+    const open = () => writers(Rich, follow, (doc) => { doc.state.body.insert(0, labels.join("\n")); });
+    const body = (doc: Doc) => doc.state.body.toString();
+    const sorted = (value: string) => value.split("\n").toSorted();
+    /** Every move of one or two of `count` paragraphs that changes their order. */
+    const moves = (count: number) => Array.from({ length: count }, (_, from) => [1, 2].flatMap((moved) => from + moved > count ? []
+      : Array.from({ length: count + 1 }, (__, to) => [from, moved, to] as const).filter(([, , to]) => to < from || to > from + moved))).flat();
+
+    it("by another writer, whichever arrives first", () => {
+      for (const typed of typings) for (const move of moves(3)) for (let at = 0; at <= 11; at++) for (const typingFirst of [true, false]) {
+        const { a, b, send, settled } = open();
+        a.doc.state.body.moveBlocks(...move);
+        b.doc.state.body.insert(at, typed);
+        const sent = body(b.doc);
+        for (const writer of typingFirst ? [b, a] : [a, b]) send(writer);
+        assert.deepEqual(sorted(settled(body)), sorted(sent), `${JSON.stringify(typed)} at ${at}, move ${move.join(", ")}, typing first: ${typingFirst}`);
+      }
+    });
+
+    it("by its own writer, before the server answers", () => {
+      for (const typed of typings) for (const move of moves(2 + typed.split("\n").length)) for (let at = 0; at <= 11; at++) {
+        const { a, send, settled } = open();
+        a.doc.state.body.insert(at, typed);
+        a.doc.state.body.moveBlocks(...move);
+        const sent = body(a.doc);
+        send(a);
+        assert.equal(settled(body), sent, `${JSON.stringify(typed)} at ${at}, move ${move.join(", ")}`);
+      }
+    });
+
+    it("by another writer before an undo of the move", () => {
+      for (const received of [true, false]) for (const move of moves(3)) for (let at = 0; at <= 11; at++) {
+        const { a, b, send, sync, settled } = open();
+        a.doc.state.body.moveBlocks(...move);
+        sync();
+        b.doc.state.body.insert(at, "\n");
+        if (received) sync(); else send(b);
+        a.history.undo();
+        send(a);
+        for (const paragraph of settled(body).split("\n")) {
+          assert.ok(new Set(paragraph.toLowerCase()).size <= 1, `${paragraph}: line break at ${at}, move ${move.join(", ")}, received: ${received}`);
+        }
+      }
+    });
+
+    it("by a writer that also moves paragraphs between the parts, which hold the other writer's typing", () => {
+      for (const typed of ["x", "\n"]) {
+        const { a, b, send, settled } = open();
+        // Splits the last paragraph and moves the one before it in between.
+        a.doc.state.body.insert(9, "\n");
+        a.doc.state.body.moveBlocks(1, 1, 3);
+        // Types in the paragraph that moved, then moves the one that was split.
+        b.doc.state.body.insert(6, typed);
+        b.doc.state.body.moveBlocks(typed === "x" ? 2 : 3, 1, 1);
+        send(a);
+        send(b);
+        assert.deepEqual(settled(body).split("\n"), ["Aaa", "C", "cc", ...`Bb${typed}b`.split("\n")]);
+      }
+    });
+
+    it("by each of two writers, who both move paragraphs after it", () => {
+      for (const first of [3, 4, 6, 7]) for (const move of moves(4)) for (const second of [3, 4, 6, 7]) for (const other of moves(4)) {
+        const { a, b, send, settled } = writers(Rich, follow, (doc) => { doc.state.body.insert(0, "Aa\nBb\nCc"); });
+        a.doc.state.body.insert(first, "\n");
+        a.doc.state.body.moveBlocks(...move);
+        b.doc.state.body.insert(second, "\n");
+        b.doc.state.body.moveBlocks(...other);
+        send(a);
+        send(b);
+        const result = settled(body), name = `${JSON.stringify(result)}: at ${first}, move ${move.join(", ")}, then at ${second}, move ${other.join(", ")}`;
+        assert.equal(Array.from(result.replaceAll("\n", "")).sort().join(""), "ABCabc", name);
+        for (const paragraph of result.split("\n")) assert.ok(new Set(paragraph.toLowerCase()).size <= 1, name);
+      }
+    });
+
+    it("by a long paste, without searching it again for each line", () => {
+      const { a, b, send, settled } = open();
+      a.doc.state.body.insert(5, "a line\n".repeat(3000));
+      b.doc.state.body.moveBlocks(1, 1, 3);
+      const sent = body(a.doc);
+      send(a);
+      const started = performance.now();
+      send(b);
+      assert.ok(performance.now() - started < 5000, "the move is resolved in time");
+      assert.deepEqual(sorted(settled(body)), sorted(sent));
+    });
+  });
+
   describe("keeps every paragraph once and apart when a batch moves twice", () => {
     const labels = ["Aaa", "Bbb", "Ccc", "Ddd"];
     const targets = [0, 1, 2, 3, 4];
