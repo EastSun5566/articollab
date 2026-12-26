@@ -555,7 +555,9 @@ A non-number option throws `TypeError`, and an out-of-range one `RangeError`. A 
 | Paragraph attributes | the paragraph still exists and still has the value the step left for that key | `text/block` of the earlier value; a joined paragraph that undo splits again gets its attributes back |
 | Text marks | an element still has the value the step left for that key; text typed into the mark since follows its neighbor | `text/mark` over the step's own range with the most common earlier value, so the old mark stops expanding, then `text/mark` on exactly each run that needs another value |
 
-- All writes of one undo form one transaction, so one batch, except in a [step with actions](#undoing-an-action).
+- All writes of one undo form one transaction, so one batch, except in a [step with actions](#undoing-an-action) or when a pending counter edit needs a later correction.
+- For each Counter or CounterMap key, the manager replaces each batch's local addition with the amount the server committed. A refusal contributes zero. A reset that removed 5 on the server restores 5, even if the page showed only 2.
+- If you undo before the answer, the first batch reverses what you saw. If the server accepts that undo as sent but kept a different amount of the original edit, the manager sends the difference in a separate batch. For example, after +5 became +2 and the server accepted −5, it sends +3. The server can refuse that correction. A refused or rewritten plain undo gets no automatic retry.
 - Undo and redo split large Counter and CounterMap deltas into safe integer additions in the same batch. If the resulting total would be unsafe, they throw `RangeError`, roll back the transaction and keep the step.
 - A reinserted element or text gets new IDs. The manager maps old IDs to new ones for the steps recorded before, so they keep following it; cursors and application references to the old IDs do not. A step recorded after names the old ID only when the element is there again, after the server dropped its deletion, and keeps it.
 - A step with nothing left to revert, because others changed or deleted all of it or the server never applied it, is dropped, and `undo()` tries the next one. It returns whether it changed anything.
@@ -636,6 +638,7 @@ An operation that is well formed but cannot apply to the current state is a coll
 `doc.rebase(snapshot, processedSeq)` starts a writer again from a newer snapshot when `commitsSince` returns `null` for its watermark. `processedSeq` is the writer's session `lastSeq` from `server.listClients()`. Read it in the same turn as the snapshot, with no batch from this writer processed between them.
 
 - Pending batches with `seq <= processedSeq` are dropped: the snapshot holds their effect. Their `settled` promises resolve with `status: "unknown"`, before any `change` listener runs.
+- Undo skips actions and counter contributions with unknown results. A snapshot alone cannot say whose votes it holds. Other known contributions in the same group stay undoable.
 - The rest are replayed on top of the snapshot, as after any commit, and can set a replay conflict. Local sequences and ID allocation continue; the session is the same.
 - Collections are compared in full. Observers get the visible difference, elements both states hold keep their identity, and `change` listeners get `{ origin: "rebase", serverSeq }` when anything visible or the replay conflict changed.
 - It throws, changing nothing:
