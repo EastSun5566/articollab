@@ -1277,7 +1277,7 @@ function withoutRepeatedMoves(operations: TextOperations, path: string): TextOpe
 /** Operations that keep in this batch's copies what concurrent commits did to the text it moves. */
 function followIntoCopies(
   own: TextOperations, path: string, moves: CommitMoves, before: TextState, commits: readonly TextOperations[],
-  unseen: ReadonlySet<string>, copied: ReadonlySet<string>, breaks: ReadonlySet<string>, newBunch: () => string
+  unseen: ReadonlySet<string>, copied: ReadonlySet<string>, newBunch: () => string
 ): DocumentOperation<SchemaShape>[] {
   const follow: Follow = { edges: new Map(), swaps: [] };
   addMoves(follow, moves, false);
@@ -1294,18 +1294,15 @@ function followIntoCopies(
   // Text typed meanwhile in what this batch moves, typed again in the copy, in the order it was typed.
   const typed = new Map<string, Anchor>();
   /**
-   * Whether typing starts a paragraph of its own that no longer follows the text it was typed
-   * after: a move took that text, with the line break before it that `breaks` holds. The typed line
-   * break does not end the paragraph before, which this batch may move.
+   * Whether a typed line break starts text that stays, so it stays too: without it, that text would
+   * join the paragraph before. Typing in between tells nothing, as it may go or stay with it.
    */
-  const startsOwn = ({ before: anchor, ...operation }: InsertOperation): boolean => {
-    if (operation.type !== "text/insert" || anchor === null || !before.knows(anchor)) return false;
-    const first = Array.from(operation.value).find((_, offset) => before.has(copyId(operation.id, offset)));
-    if (first !== "\n") return false;
-    for (let index = before.knownIndexOf(anchor); index >= 0; index--) {
-      const id = before.knownIdAt(index);
-      if (before.has(id) || typed.has(elementKey(id)) || hasMoved(follow, id)) return false;
-      if (breaks.has(elementKey(id))) return true;
+  const startsStaying = (id: ElementId): boolean => {
+    for (let index = before.knownIndexOf(id) + 1; index < before.knownLength; index++) {
+      const next = before.knownIdAt(index), key = elementKey(next);
+      if (!before.has(next)) continue;
+      if (before.valueFor(next) === "\n" || hasMoved(follow, next) || ownDeleted.has(key)) return false;
+      if (!unseen.has(key)) return true;
     }
     return false;
   };
@@ -1322,7 +1319,6 @@ function followIntoCopies(
       if (operation.type !== "text/insert" && operation.type !== "text/embed") continue;
       // A copy that another move made stays where that move put it.
       if (copied.has(elementKey(operation.id))) continue;
-      if (startsOwn(operation)) continue;
       // What this batch deletes, its writer saw: text typed after it goes with the text before it.
       const target = movedAnchor(follow, before, operation.before, typed, unseen, undefined, ownDeleted);
       if (target === undefined) continue;
@@ -1346,12 +1342,13 @@ function followIntoCopies(
         at = copyId(id, run.length - 1);
         run = [];
       };
-      values.forEach((value, offset) => {
+      for (const [offset, value] of values.entries()) {
         const id = copyId(operation.id, offset);
         // Typed and deleted meanwhile, or typed again already: what was typed after it follows the text before it.
-        if (!before.has(id) || ownDeleted.has(elementKey(id))) { flush(); typed.set(elementKey(id), at); return; }
+        if (!before.has(id) || ownDeleted.has(elementKey(id))) { flush(); typed.set(elementKey(id), at); continue; }
+        if (value === "\n" && startsStaying(id)) break;
         run.push({ id, value });
-      });
+      }
       flush();
     }
   }
@@ -1446,7 +1443,7 @@ function atParagraphEnd(
  */
 function movedParagraphs(
   source: ConcurrentSource<SchemaShape>, path: string, before: TextState, operations: TextOperations, own: CommitMoves,
-  ownMoved: ReadonlySet<string>, dropped: ReadonlySet<string>, edits: TextEdits, typing: ReadonlySet<string>
+  ownMoved: ReadonlySet<string>, dropped: ReadonlySet<string>, edits: TextEdits, typing: ReadonlySet<string>, placed: Placed
 ): ReadonlySet<string> | undefined {
   const stray = (id: ElementId) => {
     if (!edits.seen(edits.current, id)) return false;
@@ -1470,12 +1467,14 @@ function movedParagraphs(
     }
     return false;
   };
+  /** Whether the writer saw the element where it stands: its own typing that went into another move's copy, it saw elsewhere. */
+  const sawThere = (id: ElementId) => edits.seen(edits.current, id) && !placed.home.has(elementKey(id));
   /**
    * Whether the line break at a known index splits a paragraph the batch moves, which its writer
    * saw whole: the text its writer saw next is text it moves.
    */
   const splits = (at: number): boolean => {
-    if (edits.seen(edits.current, before.knownIdAt(at))) return false;
+    if (sawThere(before.knownIdAt(at))) return false;
     // All line breaks up to that text have one answer: a long paste has many.
     if (at < known.from || at >= known.to) known = { from: at, ...nextSeen(at + 1) };
     return known.moved;
@@ -1487,7 +1486,7 @@ function movedParagraphs(
       const id = before.knownIdAt(index);
       if (!before.has(id)) continue;
       if (moves(id)) return { to: index, moved: before.valueFor(id) !== "\n" };
-      if (!deletes.has(elementKey(id)) && edits.seen(edits.current, id)) return { to: index, moved: false };
+      if (!deletes.has(elementKey(id)) && sawThere(id)) return { to: index, moved: false };
     }
     return { to: before.knownLength, moved: false };
   };
@@ -1619,13 +1618,9 @@ function followMoves(
   // Typing at the text start that the server typed again after paragraphs another writer moved to
   // the top, to keep it with the first paragraph, which did not move: where its writer saw it.
   const stayed = new Map<string, ElementId>();
-  // The line breaks that concurrent moves took.
-  const breaks = new Set<string>();
   for (const { commit, copies } of commits) {
     const moves = commitMoves(commit.operations, copies ?? [], path, before);
     if (moves === undefined) continue;
-    for (const id of moves.lineBreaks) breaks.add(elementKey(id));
-    if (moves.swap !== undefined) breaks.add(elementKey(moves.swap.taker));
     const mine = commit.source.clientId === source.clientId;
     addMoves(follow, moves, mine);
     if (!mine && moves.swap !== undefined && before.knows(moves.swap.start)) {
@@ -1717,7 +1712,7 @@ function followMoves(
     return lost();
   }
   // What the batch deletes with its copy goes with the move: it stays behind nowhere.
-  const inside = movedParagraphs(source, path, before, operations, own, ownMoved, new Set(own.dropped.map(elementKey)), edits!, typing);
+  const inside = movedParagraphs(source, path, before, operations, own, ownMoved, new Set(own.dropped.map(elementKey)), edits!, typing, placed);
   if (inside === undefined) return lost();
   // A move to or from the top relies on which paragraph comes next to what it moves: it loses to
   // a concurrent move that placed paragraphs there.
@@ -1745,7 +1740,7 @@ function followMoves(
   const kept = withoutStrays(followed, path, strays);
   const taken: CommitMoves = strays.length === 0 ? own : { ...own, moved: own.moved.filter((pair) => !strays.includes(pair)) };
   // The writer's own typing does not count: what it saw in the text it moves, this batch copies.
-  return [...kept, ...followIntoCopies(kept, path, taken, before, unseen, typing, copied, breaks, newBunch)];
+  return [...kept, ...followIntoCopies(kept, path, taken, before, unseen, typing, copied, newBunch)];
 }
 
 /** The changes concurrent with a batch, each path's indexed when it is first asked about. */

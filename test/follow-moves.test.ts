@@ -347,6 +347,36 @@ describe("concurrent.followMoves()", () => {
       }
     });
 
+    it("by a writer that also moves paragraphs between the parts, which hold the other writer's typing", () => {
+      for (const typed of ["x", "\n"]) {
+        const { a, b, send, settled } = open();
+        // Splits the last paragraph and moves the one before it in between.
+        a.doc.state.body.insert(9, "\n");
+        a.doc.state.body.moveBlocks(1, 1, 3);
+        // Types in the paragraph that moved, then moves the one that was split.
+        b.doc.state.body.insert(6, typed);
+        b.doc.state.body.moveBlocks(typed === "x" ? 2 : 3, 1, 1);
+        send(a);
+        send(b);
+        assert.deepEqual(settled(body).split("\n"), ["Aaa", "C", "cc", ...`Bb${typed}b`.split("\n")]);
+      }
+    });
+
+    it("by each of two writers, who both move paragraphs after it", () => {
+      for (const first of [3, 4, 6, 7]) for (const move of moves(4)) for (const second of [3, 4, 6, 7]) for (const other of moves(4)) {
+        const { a, b, send, settled } = writers(Rich, follow, (doc) => { doc.state.body.insert(0, "Aa\nBb\nCc"); });
+        a.doc.state.body.insert(first, "\n");
+        a.doc.state.body.moveBlocks(...move);
+        b.doc.state.body.insert(second, "\n");
+        b.doc.state.body.moveBlocks(...other);
+        send(a);
+        send(b);
+        const result = settled(body), name = `${JSON.stringify(result)}: at ${first}, move ${move.join(", ")}, then at ${second}, move ${other.join(", ")}`;
+        assert.equal(Array.from(result.replaceAll("\n", "")).sort().join(""), "ABCabc", name);
+        for (const paragraph of result.split("\n")) assert.ok(new Set(paragraph.toLowerCase()).size <= 1, name);
+      }
+    });
+
     it("by a long paste, without searching it again for each line", () => {
       const { a, b, send, settled } = open();
       a.doc.state.body.insert(5, "a line\n".repeat(3000));
