@@ -422,6 +422,8 @@ sync.close();
 
 If the save fails, the first line rejects. Keep the page open and offer to download `JSON.stringify(sync.doc.checkpoint())` for manual recovery. It includes the document, writer session and pending edits. Treat the file as private. A browser can end the page before an asynchronous save finishes, so do this before navigating away.
 
+If the page is already leaving, `sync.close()` still tries to save the latest local edits. For example, if a second edit arrives while the first is being saved, the client keeps the store open to save the second edit after the first. `close()` returns immediately, so use `flushLocal()` first whenever you need confirmation or plan to reopen the same store.
+
 ### Open the same key in several tabs
 
 One stored writer belongs to one tab at a time. Set `slots` to give each tab its own writer and pending edits.

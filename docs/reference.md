@@ -954,21 +954,22 @@ Types: `SyncClient`, `PresenceSyncClient`, `SyncStatus`, `SyncPushState`, `SyncT
 
 #### Saves
 
-- Saves run one at a time. Each reads the checkpoint when it starts and is skipped if neither the last local sequence nor the watermark changed since the last save, so an older checkpoint never replaces a newer one.
+- Saves run one at a time. While the client is open, each save reads the checkpoint when it starts and is skipped if neither the last local sequence nor the watermark changed since the last save, so an older checkpoint never replaces a newer one.
 - A save is queued after every local edit (one per microtask), at the start of each pass, before each submission and after commits are applied.
 - `flushLocal()` queues a save immediately, including edits committed in the current turn, and waits behind earlier saves. It neither starts a sync pass nor waits for the network. Edits made later may need another call.
 - Without a `store` or `save`, `flushLocal()` rejects and the client keeps running. It also rejects during a restart, after close or with the original error on failure. A local save error puts the client in `failed`.
-- To switch documents, stop editing, await `flushLocal()` and then call `close()`. Closing immediately can skip queued saves. If the save fails, keep the document open so the user can export `client.doc.checkpoint()`.
+- To switch documents, stop editing, await `flushLocal()` and then call `close()`. If the save fails, keep the document open so the user can export `client.doc.checkpoint()`.
+- With a `store` or `save`, `close()` tries to save any local edits committed since the last write began. It captures the checkpoint before notifying listeners and starts the write immediately or after the active write finishes. It returns synchronously, does not report final save errors and does not retry a failed client.
 
 #### Stores and ownership
 
 - `store` replaces `checkpoint` and `save`; passing either with it throws `TypeError`.
 - `connectSync` loads the store and decodes a saved value with `decodeClientCheckpoint`. An invalid value rejects the call instead of starting over.
-- The client saves through the store and closes it in `close()`.
+- If a final save is waiting behind an active write, the client keeps the store open until the final save settles. Reopening the same key during this time can fail with `CheckpointLockedError`.
 - If `connectSync()` fails, it calls `close()` on the supplied store and on the transport if it has `close()`. The original startup error is reported even if cleanup throws. Before retrying, reopen the store if you supplied one and replace any closed transport.
 - Concurrent calls to `restartFromSnapshot()` share one restart. While it runs, the old client rejects document edits, `sync()`, `flushLocal()`, `rejectPending()` and `rejectConflicting()`. The new client registers without loading the store and takes over the store and transport after its first save. On failure, the old client keeps both resources and can try again.
 - Calling `close()` during a restart cancels the handoff. A save already in progress can still finish. The restart rejects and no replacement starts syncing.
-- `client.close()` ends polling, push and presence, and attempts to close the store and transport once. If a listener or cleanup throws, it finishes the other cleanup steps and then throws the first error.
+- `client.close()` ends polling, push and presence, and attempts to close the store and transport once. If a listener or synchronous cleanup throws, it finishes the other cleanup steps and then throws the first error.
 
 #### `openIndexedDbStore`
 

@@ -147,7 +147,7 @@ export interface SyncClient<S extends SchemaShape> {
   on(event: "status", listener: (status: SyncStatus) => void): () => void;
   on(event: "push", listener: (push: SyncPushState) => void): () => void;
   on(event: "readOnly", listener: (readOnly: boolean) => void): () => void;
-  /** Stops polling, retries and push and closes the store and transport. Await flushLocal() first to preserve queued edits. */
+  /** Stops sync immediately and attempts a final local save. Await flushLocal() first to confirm the save. */
   close(): void;
 }
 
@@ -252,6 +252,8 @@ async function start<S extends SchemaShape>(
   /** `rejectConflicting()` cancels conflicting batches up to this one, also in later passes. */
   let rejectThrough = 0;
   let savedVersion = "";
+  let lastStartedLocalSeq = 0;
+  let writing = false;
   let saving: Promise<void> = Promise.resolve();
   const listeners = new Set<(status: SyncStatus) => void>();
   let push: SyncPushState = "off";
@@ -380,13 +382,40 @@ async function start<S extends SchemaShape>(
       const version = `${lastLocalSeq}:${serverSeq}`;
       if (version === savedVersion) return;
       const checkpoint = document.checkpoint();
+      lastStartedLocalSeq = lastLocalSeq;
+      writing = true;
       try { await save(checkpoint); }
       catch (cause) { fail(cause); }
+      finally { writing = false; }
       usable();
       savedVersion = version;
     });
     saving = next.catch(() => {});
     return next;
+  }
+
+  /** Capture before close listeners run. A write already started covers its own edits. */
+  function finalCheckpoint(): ClientCheckpoint<S> | undefined {
+    if (save === undefined || !ownsTransport || status === "failed") return undefined;
+    try {
+      if (readClientProgress(document).lastLocalSeq > lastStartedLocalSeq) return document.checkpoint();
+    } catch { /* A transaction in progress cannot be checkpointed. Still release the resources. */ }
+    return undefined;
+  }
+
+  function closePersistence(final: ClientCheckpoint<S> | undefined, closeStore: boolean): void {
+    const release = () => { if (closeStore) store?.close(); };
+    if (final !== undefined && save !== undefined) {
+      // Queued passes stop at usable(). Only the frozen draft may follow an active write.
+      if (writing) {
+        void saving.then(() => save(final)).finally(release).catch(() => {});
+        return;
+      }
+      // Start the write during pagehide. Stores finish started operations before unlocking.
+      try { void Promise.resolve(save(final)).catch(() => {}); }
+      catch { /* Only flushLocal() can report a save failure to the caller. */ }
+    }
+    release();
   }
 
   /** Applies every missing commit in order; false when history no longer covers the watermark. */
@@ -796,6 +825,7 @@ async function start<S extends SchemaShape>(
     close() {
       if (disposed) return;
       disposed = true;
+      const final = finalCheckpoint();
       const notifyClosed = status !== "failed";
       if (notifyClosed) status = "closed";
       clearTimer();
@@ -806,7 +836,7 @@ async function start<S extends SchemaShape>(
         shutdownPush,
         () => { presence?.close(); },
         () => { if (notifyClosed) notifyStatus("closed"); },
-        () => { if (closeStore) store?.close(); },
+        () => { closePersistence(final, closeStore); },
         () => {
           mayPublishPresence = false;
           if (closeTransport) transport.close?.();

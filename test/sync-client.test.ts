@@ -678,7 +678,7 @@ describe("connectSync", () => {
     assert.equal(a.doc.state.count.value, 0);
   });
 
-  it("does not start saving or transport work when a status listener stops the pass", async (t) => {
+  it("saves the last edit but starts no transport work when a status listener stops the pass", async (t) => {
     const h = harness();
     let saves = 0;
     const a = await connectSync(Board, { pollInterval: 0, transport: h.transport(), save() { saves++; } });
@@ -687,9 +687,46 @@ describe("connectSync", () => {
     a.doc.state.count.value = 1;
     assert.equal(await a.sync(), false);
     assert.equal(a.status, "closed");
-    assert.equal(saves, 1, "only the initial checkpoint was saved");
+    assert.equal(saves, 2, "the initial checkpoint and the edit at close");
     assert.deepEqual(h.calls, ["register"]);
     assert.equal(a.doc.checkpoint().pendingBatches.length, 1);
+  });
+
+  for (const rejectFinal of [false, true]) it(`closes the store once after a queued final save ${rejectFinal ? "fails" : "succeeds"}`, async (t) => {
+    const h = harness(), started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const a = await connectSync(Board, { pollInterval: 0, transport: {
+      ...h.transport(), close() { events.push("transport"); },
+    }, store: {
+      async load() { return undefined; }, async clear() {},
+      async save(stored) {
+        const { lastLocalSeq } = decodeClientCheckpoint(Board, stored);
+        events.push(`save ${lastLocalSeq}`);
+        if (lastLocalSeq === 1) { started.resolve(); await release.promise; }
+        await tick();
+        events.push(`end ${lastLocalSeq}`);
+        if (rejectFinal && lastLocalSeq === 3) throw new Error("storage full");
+      },
+      close() { events.push("store"); closed.resolve(); },
+    } });
+    t.after(() => { a.close(); release.resolve(); });
+    a.doc.state.count.value = 1;
+    await started.promise;
+    a.doc.state.count.value = 2;
+    await tick();
+    a.doc.state.count.value = 3;
+    a.on("status", (status) => { if (status === "closed") a.doc.state.count.value = 4; });
+    a.close();
+    a.close();
+    assert.equal(a.status, "closed");
+    assert.deepEqual(events, ["save 0", "end 0", "save 1", "transport"]);
+    release.resolve();
+    await closed.promise;
+    assert.deepEqual(events, ["save 0", "end 0", "save 1", "transport", "end 1", "save 3", "end 3", "store"]);
+    assert.deepEqual(h.calls, ["register"]);
+    assert.equal(a.status, "closed");
+    assert.equal(a.error, undefined);
   });
 
   for (const rejectSave of [false, true]) it(`ignores a save that ${rejectSave ? "rejects" : "resolves"} after stop`, async (t) => {
