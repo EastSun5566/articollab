@@ -441,7 +441,8 @@ describe("connectSync with a store", () => {
     await tick();
     assert.equal(first.status, "gap");
     assert.equal(save.mock.callCount(), 1, "the edit still queues a save");
-    await save.mock.calls[0]!.result;
+    await first.flushLocal();
+    assert.equal(save.mock.callCount(), 1, "flushing during a gap reuses the existing save");
     const saved = decodeClientCheckpoint(Board, await store.load());
     assert.deepEqual(saved, first.doc.checkpoint());
     assert.equal(saved.lastLocalSeq, 1);
@@ -507,6 +508,7 @@ describe("connectSync with a store", () => {
     await entered.promise;
     assert.throws(() => { first.doc.state.items.push("too late"); }, /restart is in progress/);
     await assert.rejects(first.sync(), /restart is in progress/);
+    await assert.rejects(first.flushLocal(), /restart is in progress/);
     await assert.rejects(first.rejectPending(), /restart is in progress/);
     assert.deepEqual(first.doc.checkpoint().pendingBatches, []);
     assert.deepEqual(await store.load(), before);

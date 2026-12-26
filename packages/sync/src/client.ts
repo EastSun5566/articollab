@@ -133,6 +133,8 @@ export interface SyncClient<S extends SchemaShape> {
   readonly readOnly: boolean;
   /** Catches up and submits pending work now; true when everything pending was acknowledged. */
   sync(): Promise<boolean>;
+  /** Waits for local saves through the edits already made, without waiting for the network. Requires store or save. */
+  flushLocal(): Promise<void>;
   /** Confirms cancellation of the pending batches that exist when it is called. */
   rejectPending(): Promise<boolean>;
   /**
@@ -145,7 +147,7 @@ export interface SyncClient<S extends SchemaShape> {
   on(event: "status", listener: (status: SyncStatus) => void): () => void;
   on(event: "push", listener: (push: SyncPushState) => void): () => void;
   on(event: "readOnly", listener: (readOnly: boolean) => void): () => void;
-  /** Stops polling, retries and push and closes the store and transport; final. Responses that arrive later are ignored. */
+  /** Stops polling, retries and push and closes the store and transport. Await flushLocal() first to preserve queued edits. */
   close(): void;
 }
 
@@ -769,6 +771,12 @@ async function start<S extends SchemaShape>(
     get push() { return push; },
     get readOnly() { return document.readOnly; },
     sync,
+    async flushLocal() {
+      usable();
+      requireNoRestart();
+      if (save === undefined) throw new Error("flushLocal() requires a store or save callback");
+      await persist();
+    },
     rejectPending,
     rejectConflicting,
     restartFromSnapshot() {

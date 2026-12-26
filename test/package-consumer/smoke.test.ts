@@ -453,11 +453,13 @@ await assert.rejects(openFileStore("checkpoint.json"), CheckpointLockedError);
 const stored = await connectSync(Board, { transport: createHttpTransport({ url: "http://sync.local/api/", fetch: viaHandler }), pollInterval: 0, push: false, store: fileStore });
 stored.doc.state.items.push("persisted");
 await stored.sync();
+stored.doc.state.items.push("local draft");
+await stored.flushLocal();
 stored.close();
 const reopened = await openFileStore("checkpoint.json");
 const resumed = await connectSync(Board, { transport: createHttpTransport({ url: "http://sync.local/api/", fetch: viaHandler }), pollInterval: 0, push: false, store: reopened });
 assert.equal(resumed.doc.checkpoint().clientId, stored.doc.checkpoint().clientId, "the same writer resumes");
-assert.equal(resumed.doc.state.items.toArray().at(-1), "persisted");
+assert.deepEqual(resumed.doc.state.items.toArray().slice(-2), ["persisted", "local draft"]);
 resumed.close();
 
 const sessionServer = createServer(Board);
@@ -787,6 +789,7 @@ type PresenceApi = Expect<Equal<SyncPresence<{ name: string }>["state"], { name:
 const handlerPresence: SyncHandlerPresenceOptions = { schema: presenceSchema, ttl: 1000 };
 const clientPresence: SyncPresenceOptions<{ name: string }> = { schema: presenceSchema, republishInterval: 1000 };
 type Status = Expect<Equal<SyncClient<Shape>["status"], SyncStatus>>;
+type FlushLocal = Expect<Equal<SyncClient<Shape>["flushLocal"], () => Promise<void>>>;
 type Handler = Expect<Equal<ReturnType<typeof createSyncHandler<Shape>>, SyncHandler>>;
 const asPlainHandler: (request: Request) => Promise<Response> = createSyncHandler(Board, server);
 type Notify = Expect<Equal<ReturnType<SyncHandler["notify"]>, Promise<void>>>;
