@@ -126,6 +126,10 @@ interface PendingCounters {
   readonly shown: Map<string, Map<string, bigint>>;
   /** When this batch reverses counter edits that were still pending. */
   undoOf?: Part;
+  /** A redo already sent before this undo was answered. */
+  reversedBy?: PendingCounters;
+  /** What the original edit and its early undo left on the server before this redo. */
+  remainder?: Part;
 }
 
 /** One the server answered, whose `undone`, what it did, is not what reverts `part`. */
@@ -454,7 +458,7 @@ export function createUndoManager<S extends SchemaShape>(
     const pending = counters.get(seq);
     if (pending === undefined) return;
     counters.delete(seq);
-    const { part, shown, undoOf } = pending;
+    const { part, shown, undoOf, reversedBy, remainder } = pending;
     if (committed === undefined) part.unknownCounter = true;
     if (committed === undefined || transformed || committed.operations.some((op) => op.type === "counterMap/delete")) {
       for (const [path, deltas] of shown) {
@@ -463,13 +467,24 @@ export function createUndoManager<S extends SchemaShape>(
       }
       if (committed !== undefined) addCounters(part, capture(committed));
     }
+    // An unchanged redo cancels the early undo. The next undo must reverse the net of all three.
+    // A rewritten or refused redo stands on its own, so the earlier undo still needs its correction.
+    if (remainder !== undefined && committed !== undefined) {
+      if (transformed) unfinished.push({ part: remainder, undone: { paths: new Map(), stamp: part.stamp }, redo: undefined });
+      else addCounters(part, remainder.paths);
+    }
     // The undo went out before we knew the original amount. Correct only an undo accepted as sent.
     // Never retry a refused undo or guess what a missing commit did.
     if (undoOf !== undefined && !undoOf.unknownCounter && committed !== undefined && !transformed) {
       const rest: Part = { paths: new Map(), stamp: undoOf.stamp };
       addCounters(rest, undoOf.paths);
       addCounters(rest, part.paths);
-      if (reverts(rest).length > 0) unfinished.push({ part: rest, undone: { paths: new Map(), stamp: part.stamp }, redo: part });
+      if (reverts(rest).length > 0) {
+        if (reversedBy !== undefined) {
+          delete reversedBy.undoOf;
+          reversedBy.remainder = rest;
+        } else unfinished.push({ part: rest, undone: { paths: new Map(), stamp: part.stamp }, redo: part });
+      }
     }
     if (part.lastCounterSeq !== seq) return;
     delete part.lastCounterSeq;
@@ -1438,6 +1453,8 @@ export function createUndoManager<S extends SchemaShape>(
                 // Contributions lost to an earlier rebase were already excluded from this undo.
                 delete part.unknownCounter;
                 pending.undoOf = part;
+                const previous = counters.get(part.lastCounterSeq);
+                if (previous !== undefined) previous.reversedBy = pending;
               }
             }
           }

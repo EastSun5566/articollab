@@ -234,6 +234,27 @@ describe("Counter outcomes and undo", () => {
   });
 
   for (const kept of [0, 2]) {
+    it(`counts an offline undo and redo only once when the server kept ${kept}`, () => {
+      const { client, server, submit } = setup(({ seq, operations }) => seq !== 1 ? operations : kept === 0 ? [] : [
+        { type: "counter/add", path: "stock", delta: kept },
+        { type: "counterMap/add", path: "votes", key: "card", delta: kept },
+      ]);
+      const a = client();
+      const history = createUndoManager(a.doc);
+      const totals = () => {
+        const { stock, votes } = server.snapshot().data;
+        return [stock, votes.card ?? 0];
+      };
+      a.doc.transact(() => { a.doc.state.stock.add(5); a.doc.state.votes.add("card", 5); });
+      assert.equal(history.undo(), true);
+      assert.equal(history.redo(), true);
+      while (a.batches.length > 0) submit(a, a.doc);
+      assert.deepEqual(totals(), [10 + kept, kept]);
+      assert.equal(history.undo(), kept > 0);
+      while (a.batches.length > 0) submit(a, a.doc);
+      assert.deepEqual(totals(), [10, 0]);
+    });
+
     it(`corrects an offline undo of 5 votes when the server kept ${kept}`, () => {
       const { client, server, submit } = setup((batch) => batch.seq !== 1 ? batch.operations :
         kept === 0 ? [] : [{ type: "counter/add", path: "stock", delta: kept }]);
@@ -252,6 +273,32 @@ describe("Counter outcomes and undo", () => {
       assert.equal(a.batches.length, 0);
     });
   }
+
+  it("corrects the earlier undo once when the server refuses an offline redo", () => {
+    const { client, server, submit } = setup(({ seq, operations }) => {
+      if (seq === 1) return [{ type: "counter/add", path: "stock", delta: 2 }];
+      return seq === 3 ? [] : operations;
+    });
+    const a = client();
+    const history = createUndoManager(a.doc);
+    a.doc.state.stock.add(5);
+    history.undo();
+    history.redo();
+    while (a.batches.length > 0) submit(a, a.doc);
+    assert.equal(server.snapshot().data.stock, 10);
+    assert.equal(history.canUndo, false);
+  });
+
+  it("still corrects an offline undo when a new edit clears redo", () => {
+    const { client, server, submit } = setup(({ seq, operations }) => seq === 1 ? [] : operations);
+    const a = client();
+    const history = createUndoManager(a.doc);
+    a.doc.state.stock.add(5);
+    history.undo();
+    a.doc.state.stock.add(1);
+    while (a.batches.length > 0) submit(a, a.doc);
+    assert.equal(server.snapshot().data.stock, 11);
+  });
 
   it("undoes the committed deltas of a group with accepted, changed and refused batches", () => {
     const { client, server, submit } = setup(({ seq, operations }) => {
