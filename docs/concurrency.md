@@ -132,6 +132,7 @@ What it does not cover:
 - A transaction that moves the same paragraphs twice, or moves paragraphs to the top and then others to or from it, keeps its moves only when nobody else changed the Text meanwhile. Otherwise they are all taken back, and every paragraph stays where it was. Make each move its own transaction to keep them.
 - When the server takes back only some of the moves a writer sent since it last heard from the server, text it typed at the start of a paragraph meanwhile can land in the paragraph next to it. Every writer still converges.
 - Only whole paragraphs move: `moveBlocks()` has no form for an arbitrary range.
+- A transaction that types a line break and moves a paragraph it starts, or joins a paragraph to one it just moved, keeps the move only when nobody else changed the Text meanwhile. Otherwise the move is taken back, and with it a line break it typed there, or a deletion beside it. Make them separate transactions to keep them.
 - A mark whose ends moves took apart the other way round keeps to the old place, where it marks nothing of the moved text. Where the server placed a writer's typing apart from text the writer saw next to it, a mark over both can end before it starts wherever it goes: `followMoves` drops that mark rather than have the batch rejected.
 
 ### Merge Map values set at the same time

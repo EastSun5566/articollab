@@ -197,6 +197,17 @@ describe("testRules()", () => {
     })).message, /shirts\.(insert|set)\(\d, \{"size":"small","color":"blue"\}\)/);
   });
 
+  it("keeps a format of the start whole when it is an array", () => {
+    const Tagged = defineDocument({ body: text({ marks: { tags: { expand: "none", payload: schema<string[]>(Array.isArray) } } }) });
+    assert.match(errorOf(() => testRules(Tagged, {
+      start(state) {
+        state.body.insert(0, "Hello");
+        state.body.format(0, 1, "tags", ["a", "b"]);
+      },
+      rules: { lastUntagged({ after }) { if (after.body.length === 5) assert.equal(after.body.attributesAt(4).tags, undefined); } },
+    })).message, /body\.format\(\d, \d, "tags", \["a","b"\]\)/);
+  });
+
   it("sends each writer's edits as its own user", () => {
     const users = new Map<string, Set<string>>();
     testRules(Board, { ...board, rules: { record({ batch, user }) { users.set(batch.clientId, (users.get(batch.clientId) ?? new Set()).add(user.id)); } } });

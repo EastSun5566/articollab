@@ -591,7 +591,7 @@ function collectText(
     const own = given?.[key] ?? [];
     for (const value of own) checkPayload(payload, value, ["samples", path, key]);
     const accepted = simple.filter((value) => accepts(payload, value));
-    const all = unique([...own, ...used.flatMap((attributes) => attributes[key] ?? []), ...accepted]);
+    const all = unique([...own, ...used.flatMap(({ [key]: value }) => value === undefined ? [] : [value]), ...accepted]);
     return all.length === 0 ? [] : [[key, all] as const];
   });
   return {
