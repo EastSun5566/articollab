@@ -4,7 +4,7 @@ import { connectSync, createWebSocketTransport, openIndexedDbStore } from "@arti
 import { Note } from "./schema.ts";
 import { presenceSchema } from "./presence.ts";
 import { App } from "./App.tsx";
-import { startOrRecover, type CheckpointRecovery } from "./checkpoint-recovery.ts";
+import { downloadCheckpoint, startOrRecover, type CheckpointRecovery } from "./checkpoint-recovery.ts";
 
 // Each path is a document: /welcome, /meeting-notes, … Names starting with "." are the server's own files.
 const documentId = decodeURIComponent(location.pathname.slice(1)) || "welcome";
@@ -69,13 +69,7 @@ function RecoveryScreen({ recovery, filename }: { recovery: CheckpointRecovery; 
 
   function download(): void {
     if (leaving) return;
-    const file = new Blob([JSON.stringify(recovery.saved)], { type: "application/json" });
-    const url = URL.createObjectURL(file);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 0);
+    downloadCheckpoint(recovery.saved, filename);
   }
 
   function discard(): void {

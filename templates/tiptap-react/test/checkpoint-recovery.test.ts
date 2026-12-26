@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createClient, createServer } from "@articollab/core";
-import { startOrRecover } from "../src/checkpoint-recovery.ts";
+import { startOrRecover, syncStopped } from "../src/checkpoint-recovery.ts";
 import { Note } from "../src/schema.ts";
+
+test("offers draft recovery when sync stops and keeps ordinary offline edits available", () => {
+  for (const status of ["failed", "gap", "closed"] as const) assert.equal(syncStopped(status), true, status);
+  for (const status of ["idle", "syncing", "retrying"] as const) assert.equal(syncStopped(status), false, status);
+});
 
 function checkpoint() {
   const server = createServer(Note);
