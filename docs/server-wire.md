@@ -263,6 +263,63 @@ See the [exact contract](reference.md#the-user).
 doc.state.proposals.set(crypto.randomUUID(), { by: doc.clientId, text: "Monday" });
 ```
 
+## Look for gaps in the rules
+
+A missing rule is hard to notice, because your own page never sends the edit that breaks it. `testRules()` looks for one. Random writers edit a real server, sometimes offline, and a test of yours says what must hold for everything it commits:
+
+```ts
+import assert from "node:assert/strict";
+import { it } from "node:test";
+import { counterMap, defineDocument, map } from "@articollab/core";
+import { testRules } from "@articollab/core/testing";
+
+const Board = defineDocument({ cards: map<{ title: string }>(), votes: counterMap() });
+
+it("keeps every vote with a card", () => {
+  testRules(Board, {
+    server: {
+      checks: {
+        cardGone: {
+          paths: ["votes"],
+          test({ after, changedKeys, reject }) {
+            for (const id of changedKeys("votes")) if (after.votes.has(id) && !after.cards.has(id)) reject({ id });
+          },
+        },
+      },
+    },
+    start(state) {
+      state.cards.set("a", { title: "A" });
+      state.votes.add("a", 1);
+    },
+    rules: {
+      votesHaveCards({ after }) {
+        for (const id of after.votes.keys()) assert.ok(after.cards.has(id), `${id} has votes and no card`);
+      },
+    },
+  });
+});
+```
+
+The check covers a vote for a card that is gone, but not deleting a card that has votes. The test fails, with the shortest steps it found:
+
+```text
+votesHaveCards does not hold after:
+  writer 2: cards.delete("a")
+
+AssertionError [ERR_ASSERTION]: a has votes and no card
+```
+
+- **Write a rule over the whole document**, in the plainest way. The check looks only at what changed, to be fast, and that is where the mistakes are. A rule gets [what a check gets](#check-the-result), so it can compare with `before`, or ask who the `user` is.
+- **Pass the same `actions`, `checks` and `resolve` as your server.** The edits are plain ones, which a modified page can send, and actions.
+- **Give an example of the arguments for each action to run**: `args: { voteCard: [{ id: "a" }] }`. Without any, the action does not run.
+- **Put one of everything in `start`.** The edits use its keys and values, and others like them. Add more with `samples`, such as a link your rule must refuse.
+- **If the document declares a user, list some**: `users: [{ id: "ann" }, { id: "bo" }]`. Each is a writer.
+- **An action, a resolver or a check that throws** on the server is reported too, without a rule for it.
+
+Finding nothing proves nothing. `testRules()` returns how often each action was committed and each reason was given, so a test can see that the edits got that far. It makes the same edits every time; for a longer search, raise `runs` or change `seed`. Each run starts from `start` again.
+
+It does not test `server.write()`, `server.act()` or `authorize`. See the [exact contract](reference.md#testing-the-rules), and the tests of the [Kanban](https://github.com/EastSun5566/articollab/blob/main/examples/kanban/test/policy.test.ts) and [folder tree](https://github.com/EastSun5566/articollab/blob/main/examples/file-tree/test/tree.test.ts) examples.
+
 ## Write from the server
 
 `server.write(edit)` makes a change on the server itself and skips the document's rules, such as filling a new document or repairing one. For a job, an agent or an approval, which should keep the rules, [run an action](actions.md#run-one-on-the-server) instead. `edit` gets the current document as `state`, makes its changes, and returns a value. The changes become one batch, which the server commits and sends to every writer like any other.

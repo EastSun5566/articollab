@@ -3,6 +3,8 @@ import { describe, it } from "node:test";
 import {
   createClient, createUndoManager, decodeClientBatch, defineDocument, map, PayloadValidationError, type ServerDocument,
 } from "@articollab/core";
+import { testRules } from "@articollab/core/testing";
+import { checks, resolveNames } from "../policy.ts";
 import { createTreeServer } from "../server.ts";
 import {
   actions, childrenOf, describeEdit, pathOf, ROOT, Tree, uniqueName, type Kind, type Shape, type State,
@@ -307,4 +309,36 @@ describe("Undo in the tree", () => {
     }
     assert.ok(undone > 500, `${undone} undone of ${edits}`);
   });
+});
+
+it("keeps a tree with names of their own, whatever writers send", () => {
+  const { actions: made, reasons } = testRules(Tree, {
+    server: { actions, checks, resolve: resolveNames },
+    start(state) {
+      state.nodes.set("docs", { parent: ROOT, kind: "folder", name: "docs" });
+      state.nodes.set("img", { parent: "docs", kind: "folder", name: "img" });
+      state.nodes.set("logo", { parent: "img", kind: "file", name: "logo.svg" });
+    },
+    args: {
+      createNode: [{ id: "new", parent: "docs", kind: "file", name: "logo.svg" }],
+      moveNode: [{ id: "logo", parent: "docs" }],
+      renameNode: [{ id: "logo", name: "img" }],
+      deleteNode: [{ id: "img" }],
+    },
+    rules: {
+      reachesRoot({ after }) {
+        for (const id of after.nodes.keys()) assert.notEqual(pathOf(after, id), undefined, id);
+      },
+      onlyFoldersHoldNodes({ after }) {
+        for (const { parent } of after.nodes.values()) assert.ok(parent === ROOT || after.nodes.get(parent)?.kind === "folder", parent);
+      },
+      ownNames({ after }) {
+        const names = [...after.nodes.values()].map(({ parent, name }) => `${parent}/${name}`);
+        assert.equal(new Set(names).size, names.length, names.join(", "));
+      },
+    },
+  });
+  // The random edits got as far as every action and check.
+  for (const name of Object.keys(actions)) assert.ok((made[name] ?? 0) > 0, name);
+  for (const name of Object.keys(checks)) assert.ok((reasons[name] ?? 0) > 0, name);
 });
