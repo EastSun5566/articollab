@@ -32,6 +32,19 @@ These numbers come from Articollab 0.17 with Node 26, on a 4-core Intel Xeon (2.
 | Memory the client keeps | 23 MB | 45 MB |
 | Server checkpoint size as JSON / gzip | 4.6 MB / 0.24 MB | 9.3 MB / 0.5 MB |
 
+### Growing with every edit
+
+A Text keeps the ID of every deleted character, so a document that is edited for years keeps growing even when its text stays the same length. The page below always shows 5,000 characters. The numbers come from Articollab 0.25 with Node 26, on a 4-core Intel Xeon (2.1 GHz) Linux virtual machine.
+
+| Edits to the page | Characters deleted | Snapshot as JSON / gzip | Open it in a client |
+| --- | ---: | ---: | ---: |
+| None | 0 | 5 KB / 0.2 KB | 1.5 ms |
+| 1,000 sentences rewritten, key by key | 40,000 | 180 KB / 12 KB | 6 ms |
+| 5,000 sentences rewritten, key by key | 200,000 | 840 KB / 54 KB | 23 ms |
+| 40,000 times, 8 characters deleted and 8 inserted at random places | 320,000 | 6.1 MB / 0.36 MB | 220 ms |
+
+The size follows the number of separate edits, not the number of deleted characters: a range of neighboring IDs is saved as one entry.
+
 ## What to do
 
 **Several moves in one transaction.** A single `move()` on an observed List reports only that move. When one transaction moves more than once, or moves and also edits the same List, observers compare the whole List, which takes about 300 ms at 50,000 items. If the moves need not be one batch, make them one at a time. Articollab 0.17.1 and earlier compare the whole List for every local move on an observed List.
@@ -43,6 +56,8 @@ These numbers come from Articollab 0.17 with Node 26, on a 4-core Intel Xeon (2.
 **Text with many scattered deletions.** A Text keeps every deleted character's ID, so later edits can be placed correctly. When deletions are scattered, typing slows down. In the table above, at 8,192 characters, typing is about 100 times slower when every other character was deleted than when one block was deleted, and the gap grows with the document. This happens with long, heavily edited documents. Splitting one very long Text into several, such as one per section, keeps each part smaller.
 
 **Restoring a checkpoint.** Pass the object `decodeClientCheckpoint` or `decodeServerCheckpoint` returned straight to `createClient` or `createServer`. They then skip checking it again. A copy of it, even an identical one, is checked again, which doubles the time. Articollab 0.17.1 and earlier check every checkpoint twice, which makes restoring take about twice as long and briefly holds two copies of its state in memory.
+
+**Documents edited for years.** Ordinary writing rarely needs anything: rewriting the page above 40 times over adds about 20 ms to opening it. Compress snapshots when you send them, which makes them about 16 times smaller. If a document still gets too large, split it into several documents, such as one per chapter, and open only the ones on screen. Articollab does not remove old IDs, because an edit made offline may still be placed next to them.
 
 **Saved size.** Checkpoints are JSON with repeated field names, and gzip makes them about 19 times smaller. Restoring takes about the same time either way, because decoding takes most of it. Compress checkpoints in your store if storage or transfer size matters.
 
