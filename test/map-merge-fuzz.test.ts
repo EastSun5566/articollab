@@ -10,6 +10,7 @@ import {
   createClient, createServer, createUndoManager, decodeServerCheckpoint, defineDocument, map,
   type ClientBatch, type DocumentOperation, type ServerResolver,
 } from "@articollab/core";
+import { seededRandom } from "./random.ts";
 
 const Board = defineDocument({ cards: map<Readonly<Record<string, string>>>() });
 type Shape = typeof Board.definition;
@@ -19,8 +20,7 @@ const visible = (doc: { readonly state: { readonly cards: { toObject(): unknown 
 
 /** "own": writers only change their own field and "title", by set or update, of keys that all exist. */
 function run(seed: number, steps: number, mode: "own" | "all") {
-  let state = seed >>> 0;
-  const pick = (n: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state % n; };
+  const pick = seededRandom(seed);
   let server = createServer(Board, { resolve: merge });
   const keys = ["a", "b", "c"];
   server.write((cards) => { for (const key of keys) cards.cards.set(key, { title: "t" }); });
@@ -112,8 +112,8 @@ function restart(server: ReturnType<typeof createServer<Shape>>) {
 }
 
 // More seeds locally with MAP_MERGE_FUZZ_SEEDS=200.
-const count = Number(process.env.MAP_MERGE_FUZZ_SEEDS ?? 0);
-const seeds = count > 0 ? Array.from({ length: count }, (_, index) => index + 1) : [1, 7, 42, 2026];
+const count = Number(process.env.MAP_MERGE_FUZZ_SEEDS ?? 20);
+const seeds = Array.from({ length: count }, (_, index) => index + 1);
 
 describe("Map sets merged under random concurrent edits", () => {
   it("keep each writer's last value of its own field", () => {

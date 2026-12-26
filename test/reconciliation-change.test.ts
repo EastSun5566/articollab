@@ -10,6 +10,7 @@ import {
 import { initialStates, replayPending } from "../packages/core/dist/state.js";
 import { ListState } from "../packages/core/dist/list.js";
 import { TextState } from "../packages/core/dist/text.js";
+import { seededRandom } from "./random.ts";
 
 const Board = defineDocument({ count: value(0), items: list<{ label: string } | number | null>(),
   body: text({ marks: { bold: { expand: "after" }, link: { expand: "none" } }, blocks: { heading: {} } }),
@@ -144,14 +145,6 @@ function setup() {
     return (reject ? server.reject(input) : server.receive(input)).commit;
   }
   return { server, clients, coverage, receive, catchUp, submit };
-}
-
-function random(seed: number) {
-  let state = seed >>> 0;
-  return (limit: number) => {
-    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-    return state % limit;
-  };
 }
 
 describe("full visible change comparison", () => {
@@ -406,8 +399,8 @@ describe("full visible change comparison", () => {
   });
 
   for (const seed of [1, 42, 2026]) it(`matches full comparison across interleavings seed=${seed}`, () => {
-    const network = setup(), choose = random(seed), trace: string[] = [];
-    let step = 0, submissions = 0;
+    const network = setup(), choose = seededRandom(seed), trace: string[] = [];
+    let step = 0, submissions = 0, formats = 0;
     try {
       for (; step < 120; step++) {
         const target = network.clients[choose(network.clients.length)]!;
@@ -450,11 +443,12 @@ describe("full visible change comparison", () => {
               network.coverage.add("text-cancel");
             } else {
               const count = 1 + choose(length - position);
-              if (step % 5 === 0) {
+              const kind = formats++ % 3;
+              if (kind === 0) {
                 if (step % 2 === 0) target.doc.state.body.insert(position, "\n");
                 target.doc.state.body.formatBlocks(position, 0, "heading", step % 4 === 0 ? null : 1);
                 network.coverage.add("text-block");
-              } else if (step % 3 === 0) target.doc.state.body.format(position, count, "bold", step % 2 === 0 ? true : null);
+              } else if (kind === 1) target.doc.state.body.format(position, count, "bold", step % 2 === 0 ? true : null);
               else target.doc.state.body.format(position, count, "link", step % 4 === 0 ? null : String(step));
               network.coverage.add("text-format");
             }

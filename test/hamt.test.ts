@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { HamtMap } from "../packages/core/dist/vendor/hamt.js";
+import { seededRandom } from "./random.ts";
 
 describe("vendored HAMT", () => {
   it("handles equal-hash keys and collision collapse without changing older versions", () => {
@@ -53,11 +54,10 @@ describe("vendored HAMT", () => {
       ...Array.from({ length: 256 }, (_, index) => `key-${index}`)];
     let map = HamtMap.empty<number | null>();
     const expected = new Map<string, number | null>();
-    let seed = 0xdeadbeef;
+    const pick = seededRandom(0xdeadbeef);
     for (let step = 0; step < 4_000; step++) {
-      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-      const key = keys[seed % keys.length]!;
-      if ((seed >>> 16) % 3 === 0) {
+      const key = keys[pick(keys.length)]!;
+      if (pick(3) === 0) {
         map = map.delete(key);
         expected.delete(key);
       } else {
@@ -168,8 +168,7 @@ describe("vendored HAMT", () => {
 
   it("finds the keys that differ between two versions, up to a limit", () => {
     const keys = ["AaAa", "AaBB", "BBAa", "BBBB", ...Array.from({ length: 300 }, (_, index) => `key-${index}`)];
-    let seed = 7;
-    const pick = (n: number) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return (seed >>> 8) % n; };
+    const pick = seededRandom(7);
     const versions = [HamtMap.empty<number>()];
     // Sizes from empty to full and back pass through every node type, and versions share some nodes or none.
     for (let step = 0; step < 1_500; step++) {

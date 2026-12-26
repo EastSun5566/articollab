@@ -209,6 +209,124 @@ describe("concurrent.followMoves()", () => {
     assert.deepEqual(result.ba.view, { text: "Two\nOne\nThree", headings: [2, 1, null] });
   });
 
+  describe("when a move loses, keeps what its batch typed in the copy in the paragraph", () => {
+    // Every pair of targets for a paragraph from the top, the middle and the end.
+    const targets = [0, 1, 2, 3].flatMap((first) => [0, 1, 2, 3].map((second) => [first, second] as const));
+    const labels = ["One", "Two", "Three"];
+    for (const [name, act, expected] of [
+      ["after its first letter", (doc: Doc, at: number) => { doc.state.body.insert(at + 1, "X"); }, (label: string) => `${label[0]}X${label.slice(1)}`],
+      ["at its start", (doc: Doc, at: number) => { doc.state.body.insert(at, "X"); }, (label: string) => `X${label}`],
+      ["at its end", (doc: Doc, at: number, label: string) => { doc.state.body.insert(at + label.length, "X"); }, (label: string) => `${label}X`],
+      ["in several places, with a letter deleted", (doc: Doc, at: number) => {
+        doc.state.body.insert(at + 1, "X");
+        doc.state.body.insert(at + 2, "Y");
+        doc.state.body.delete(at + 3, 1);
+      }, (label: string) => `${label[0]}XY${label.slice(2)}`],
+    ] as const) {
+      it(name, () => {
+        for (const [index, label] of labels.entries()) {
+          for (const [first, second] of targets) {
+            const { a, b, send, settled } = writers(Rich, follow, setup);
+            a.doc.state.body.moveBlocks(index, 1, first);
+            b.doc.transact(() => {
+              b.doc.state.body.moveBlocks(index, 1, second);
+              act(b.doc, b.doc.state.body.toString().indexOf(label), label);
+            });
+            send(a);
+            send(b);
+            const paragraphs = settled(view).text.split("\n");
+            const wanted = labels.map((each) => (each === label ? expected(label) : each));
+            assert.deepEqual(paragraphs.toSorted(), wanted.toSorted(), `${label} to ${first} and ${second}`);
+          }
+        }
+      });
+    }
+
+    it("and what it typed at the start of the paragraph that became first in that one", () => {
+      for (const target of [2, 3]) {
+        const { a, b, send, settled } = writers(Rich, follow, setup);
+        a.doc.state.body.moveBlocks(0, 1, 3);
+        b.doc.transact(() => {
+          b.doc.state.body.moveBlocks(0, 1, target);
+          b.doc.state.body.insert(0, "X");
+        });
+        send(a);
+        send(b);
+        assert.deepEqual(settled(view), { text: "XTwo\nThree\nOne", headings: [2, null, null] }, `to ${target}`);
+      }
+    });
+
+    it("with a mark over the typing and the text around it", () => {
+      const { a, b, send, settled } = writers(Rich, follow, setup);
+      a.doc.state.body.moveBlocks(1, 1, 0);
+      b.doc.transact(() => {
+        b.doc.state.body.moveBlocks(1, 1, 3);
+        b.doc.state.body.insert(11, "X");
+        b.doc.state.body.format(10, 3, "bold", true);
+      });
+      send(a);
+      send(b);
+      assert.deepEqual(settled((doc) => doc.state.body.toDelta()),
+        [{ insert: "TXw", attributes: { bold: true } }, { insert: "o\nOne\nThree" }]);
+    });
+  });
+
+  describe("keeps every paragraph once and apart when a batch moves twice", () => {
+    const labels = ["Aaa", "Bbb", "Ccc", "Ddd"];
+    const targets = [0, 1, 2, 3, 4];
+    const moves = labels.flatMap((_, index) => targets.map((to) => [index, to] as const));
+    /** What each pair of moves in one batch leaves, with `other` sent first, and what the batch's writer saw. */
+    const every = (other: (doc: Doc) => void, check: (text: string, name: string, sent: string) => void, act: (doc: Doc) => void = () => {}) => {
+      for (const first of moves) for (const second of moves) {
+        const { a, b, send, settled } = writers(Rich, follow, (doc) => { doc.state.body.insert(0, labels.join("\n")); });
+        other(a.doc);
+        b.doc.transact(() => {
+          b.doc.state.body.moveBlocks(first[0], 1, first[1]);
+          b.doc.state.body.moveBlocks(second[0], 1, second[1]);
+          act(b.doc);
+        });
+        const sent = b.doc.state.body.toString();
+        send(a);
+        send(b);
+        check(settled((doc) => doc.state.body.toString()), `${first.join(" to ")}, then ${second.join(" to ")}`, sent);
+      }
+    };
+
+    for (const [name, other] of [
+      ["another writer typed in one of them", (doc: Doc) => { doc.state.body.insert(9, "z"); }],
+      ["another writer moved another paragraph", (doc: Doc) => { doc.state.body.moveBlocks(0, 1, 2); }],
+      ["another writer moved one of them to the top", (doc: Doc) => { doc.state.body.moveBlocks(2, 1, 0); }],
+    ] as const) {
+      it(name, () => {
+        every(other, (result, pair) => { assert.deepEqual(result.replace("z", "").split("\n").toSorted(), labels, pair); });
+      });
+      it(`${name}, with typing at the start of a paragraph after the moves`, () => {
+        for (const at of [0, 4, 8, 12]) {
+          every(other, (result, pair, sent) => {
+            assert.deepEqual(result.replace("z", "").split("\n").toSorted(), sent.split("\n").toSorted(), `${pair}, typed at ${at}`);
+          }, (doc) => { doc.state.body.insert(at, "X"); });
+        }
+      });
+    }
+
+    it("and keeps the moves when nobody else changed the Text", () => {
+      const Two = defineDocument({ body: text(), title: text() });
+      for (const first of moves) for (const second of moves) {
+        const { a, b, send, settled } = writers(Two, ({ batch, concurrent: changes }) => changes?.followMoves("body", batch.operations) ?? batch.operations,
+          (doc) => { doc.state.body.insert(0, labels.join("\n")); });
+        a.doc.state.title.insert(0, "z");
+        b.doc.transact(() => {
+          b.doc.state.body.moveBlocks(first[0], 1, first[1]);
+          b.doc.state.body.moveBlocks(second[0], 1, second[1]);
+        });
+        const sent = b.doc.state.body.toString();
+        send(a);
+        send(b);
+        assert.equal(settled((doc) => doc.state.body.toString()), sent, `${first.join(" to ")}, then ${second.join(" to ")}`);
+      }
+    });
+  });
+
   it("keeps only the first of two moves to the top", () => {
     // Which paragraph a move to the top swaps with depends on the paragraph it finds there: the
     // later move loses as a whole, and every paragraph stays once.

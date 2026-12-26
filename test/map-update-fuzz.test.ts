@@ -8,6 +8,7 @@ import {
   createClient, createServer, createUndoManager, defineDocument, list, map, PayloadValidationError,
   type ClientBatch, type DocumentOperation, type PayloadSchema,
 } from "@articollab/core";
+import { seededRandom } from "./random.ts";
 
 type Card = { title: string; column: "todo" | "done"; owner: string | null; note?: string };
 
@@ -29,8 +30,7 @@ const visible = (doc: { readonly state: { readonly cards: { toObject(): unknown 
   JSON.stringify([doc.state.cards.toObject(), doc.state.log.toArray()]);
 
 async function run(seed: number, steps: number) {
-  let state = seed >>> 0;
-  const pick = (n: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state % n; };
+  const pick = seededRandom(seed);
   const server = createServer(Board);
   const outcomes: Promise<string>[] = [];
   const writers = ["ann", "bo", "cy"].map((name) => {
@@ -108,8 +108,8 @@ async function run(seed: number, steps: number) {
 }
 
 // More seeds locally with MAP_UPDATE_FUZZ_SEEDS=200.
-const count = Number(process.env.MAP_UPDATE_FUZZ_SEEDS ?? 0);
-const seeds = count > 0 ? Array.from({ length: count }, (_, index) => index + 1) : [1, 7, 42, 2026];
+const count = Number(process.env.MAP_UPDATE_FUZZ_SEEDS ?? 20);
+const seeds = Array.from({ length: count }, (_, index) => index + 1);
 
 describe("Map field updates under random concurrent edits", () => {
   it("converge every writer to the server, keep every value valid and reject some batches", async () => {

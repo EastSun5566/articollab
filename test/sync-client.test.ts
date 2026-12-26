@@ -6,6 +6,7 @@ import {
   type ClientBatch, type ClientCheckpoint, type CreateServerOptions,
 } from "@articollab/core";
 import { connectSync, type ConnectSyncOptions, type SyncClient, type SyncStatus, type SyncSubscription, type SyncTransport } from "@articollab/sync";
+import { seededRandom } from "./random.ts";
 
 const Board = defineDocument({ items: list<string>(), count: value(0) });
 type Shape = typeof Board.definition;
@@ -731,8 +732,7 @@ describe("connectSync", () => {
 
   for (const seed of [1, 42, 2026]) it(`delivers every batch exactly once over a lossy transport seed=${seed}`, async () => {
     const h = harness();
-    let state = seed;
-    const random = (limit: number) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state % limit; };
+    const random = seededRandom(seed);
     const clients: SyncClient<Shape>[] = [];
     for (let index = 0; index < 3; index++) {
       clients.push(await connectSync(Board, { transport: h.transport(), pollInterval: 0, retry: { initialDelay: 60_000 } }));
