@@ -110,6 +110,45 @@ describe("actions", () => {
     assert.deepEqual(a.doc.checkpoint().snapshot, server.snapshot());
   });
 
+  it("keeps a pending rename on its own ticket when the server assigns a different number", async () => {
+    const Tickets = defineDocument({ tickets: map<{ number: number; title: string }>() });
+    const ticket = args<{ id: string; title: string }>();
+    const edits = defineActions(Tickets, {
+      add: {
+        args: ticket,
+        run({ tickets }, { id, title }, { refuse }) {
+          if (tickets.has(id)) refuse("ticketExists", { id });
+          const taken = new Set([...tickets.values()].map((item) => item.number));
+          let number = 1;
+          while (taken.has(number)) number++;
+          tickets.set(id, { number, title });
+        },
+      },
+      rename: {
+        args: ticket,
+        run({ tickets }, { id, title }, { refuse }) {
+          if (!tickets.update(id, { title })) refuse("ticketGone", { id });
+        },
+      },
+    });
+    const server = createServer(Tickets, { actions: edits });
+    const connect = () => createClient(Tickets, { clientId: server.openClient(), onBatch() {} });
+    const ann = connect(), bob = connect();
+    const first = bob.act(edits.add, { id: "b", title: "Bob" });
+    const second = ann.act(edits.add, { id: "a", title: "Ann" });
+    assert.equal(ann.state.tickets.get("a")?.number, 1);
+    const rename = ann.act(edits.rename, { id: "a", title: "Ann edited" });
+    for (const { batch } of [first, second, rename]) {
+      const { commit } = server.receive(batch!);
+      for (const doc of [ann, bob]) doc.receive(commit);
+    }
+    assert.equal((await second.settled)?.status, "transformed");
+    assert.equal((await rename.settled)?.status, "accepted");
+    const expected = { b: { number: 1, title: "Bob" }, a: { number: 2, title: "Ann edited" } };
+    assert.deepEqual(server.snapshot().data.tickets, expected);
+    for (const doc of [ann, bob]) assert.deepEqual(doc.state.tickets.toObject(), expected);
+  });
+
   it("undoes a refused action on the page and sends nothing", async () => {
     const server = setup(), a = writer(server);
     a.doc.act(actions.addCard, { id: "one", title: "First" });
