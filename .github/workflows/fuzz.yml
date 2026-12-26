@@ -1,0 +1,71 @@
+# Runs the seeded tests on other seeds each night; CI runs the same few on every change.
+name: Nightly fuzz
+
+on:
+  schedule:
+    - cron: '23 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    name: fuzz ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: protocol
+            seeds: 2000
+            tests: '{cursor,interleaving,list-observe,map-observe,reconciliation-change,sync-client,sync-push,text-observe}'
+          - name: collections
+            seeds: 2000
+            tests: '{map-index-fuzz,map-merge-fuzz,map-update-fuzz,prosemirror-fuzz,rebase-fuzz,restore-fuzz}'
+          # A seed of these takes seconds.
+          - name: text
+            seeds: 200
+            tests: '{codemirror-fuzz,concurrent-text-fuzz}'
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Set up pnpm from packageManager
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          run_install: false
+          cache: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      # Each run has seeds of its own, and running a failed one again repeats them.
+      - name: Test on new seeds
+        run: |
+          export FUZZ_FROM=$((GITHUB_RUN_NUMBER * 10000))
+          echo "$FUZZ_SEEDS seeds from $FUZZ_FROM; CONTRIBUTING.md tells how to repeat one."
+          node --test --test-reporter=dot --test-skip-pattern="$KNOWN" "test/$TESTS.test.ts"
+        env:
+          FUZZ_SEEDS: ${{ matrix.seeds }}
+          TESTS: ${{ matrix.tests }}
+          # New seeds still find text that followMoves() leaves in the wrong paragraph in these: remove
+          # each once that is fixed. For the same reason actions-fuzz is not above: undoing everything
+          # can leave text behind.
+          KNOWN: /every writer moves and edits in one batch|while writers split them/

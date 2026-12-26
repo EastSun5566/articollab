@@ -7,7 +7,7 @@ import {
   type ClientBatch, type ClientDocument, type Cursor, type DocumentOperation, type ServerCommit,
 } from "@articollab/core";
 import type { RuntimeList, SavedIdRange } from "../packages/core/dist/list.js";
-import { seededRandom } from "./random.ts";
+import { fuzzSeeds, seededRandom } from "./random.ts";
 
 const Board = defineDocument({ items: list<string>(), body: text(), title: text() });
 type Shape = typeof Board.definition;
@@ -222,7 +222,7 @@ describe("Cursors", () => {
     }
   });
 
-  for (const seed of [1, 42, 2026]) it(`matches a tombstone-order oracle under interleaving seed=${seed}`, () => {
+  for (const seed of fuzzSeeds([1, 42, 2026])) it(`matches a tombstone-order oracle under interleaving seed=${seed}`, () => {
     const net = setup();
     const clients = [net.client(), net.client(), net.client()];
     const cursors: Cursor[] = [];

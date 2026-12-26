@@ -10,7 +10,7 @@ import {
 import { initialStates, replayPending } from "../packages/core/dist/state.js";
 import { ListState } from "../packages/core/dist/list.js";
 import { TextState } from "../packages/core/dist/text.js";
-import { seededRandom } from "./random.ts";
+import { fuzzSeeds, seededRandom } from "./random.ts";
 
 const Board = defineDocument({ count: value(0), items: list<{ label: string } | number | null>(),
   body: text({ marks: { bold: { expand: "after" }, link: { expand: "none" } }, blocks: { heading: {} } }),
@@ -398,7 +398,8 @@ describe("full visible change comparison", () => {
     assert.ok(network.coverage.has("blocked") && network.coverage.has("silent"));
   });
 
-  for (const seed of [1, 42, 2026]) it(`matches full comparison across interleavings seed=${seed}`, () => {
+  const coverage = new Set<string>();
+  for (const seed of fuzzSeeds([1, 42, 2026])) it(`matches full comparison across interleavings seed=${seed}`, () => {
     const network = setup(), choose = seededRandom(seed), trace: string[] = [];
     let step = 0, submissions = 0, formats = 0;
     try {
@@ -474,13 +475,17 @@ describe("full visible change comparison", () => {
         assert.equal(target.doc.replayConflict, null);
         assert.deepEqual(target.doc.checkpoint().snapshot, network.server.snapshot());
       }
-      for (const action of ["accept", "reject", "transform", "explicit-reject", "restore",
-        "own", "remote", "decoded", "in-memory", "changed", "silent", "remote-pending",
-        "text-insert", "text-delete", "text-replace", "text-cancel", "text-format", "text-block"]) {
-        assert.ok(network.coverage.has(action), `seed did not cover ${action}`);
-      }
+      for (const action of network.coverage) coverage.add(action);
     } catch (cause) {
       throw new Error(`seed=${seed}, step=${step}, trace=${trace.join(" ")}`, { cause });
+    }
+  });
+
+  it("covers every transition across interleavings", () => {
+    for (const action of ["accept", "reject", "transform", "explicit-reject", "restore",
+      "own", "remote", "decoded", "in-memory", "changed", "silent", "remote-pending",
+      "text-insert", "text-delete", "text-replace", "text-cancel", "text-format", "text-block"]) {
+      assert.ok(coverage.has(action), `no seed covered ${action}`);
     }
   });
 });

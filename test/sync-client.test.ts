@@ -6,7 +6,7 @@ import {
   type ClientBatch, type ClientCheckpoint, type CreateServerOptions,
 } from "@articollab/core";
 import { connectSync, type ConnectSyncOptions, type SyncClient, type SyncStatus, type SyncSubscription, type SyncTransport } from "@articollab/sync";
-import { seededRandom } from "./random.ts";
+import { fuzzSeeds, seededRandom } from "./random.ts";
 
 const Board = defineDocument({ items: list<string>(), count: value(0) });
 type Shape = typeof Board.definition;
@@ -730,7 +730,7 @@ describe("connectSync", () => {
     resumed.close();
   });
 
-  for (const seed of [1, 42, 2026]) it(`delivers every batch exactly once over a lossy transport seed=${seed}`, async () => {
+  for (const seed of fuzzSeeds([1, 42, 2026])) it(`delivers every batch exactly once over a lossy transport seed=${seed}`, async () => {
     const h = harness();
     const random = seededRandom(seed);
     const clients: SyncClient<Shape>[] = [];
@@ -745,6 +745,8 @@ describe("connectSync", () => {
       else client.doc.state.items.push(`item-${next++}`);
     }
     h.fault(() => undefined);
+    // A pass that met a fault may still be ending, and a sync() that joins it reports that.
+    for (const client of clients) await client.sync();
     for (let round = 0; round < 2; round++) for (const client of clients) assert.equal(await client.sync(), true);
     const values = h.server.snapshot().data.items.values;
     assert.deepEqual([...values].sort(), Array.from({ length: next }, (_, index) => `item-${index}`).sort(), "no loss and no duplicates");

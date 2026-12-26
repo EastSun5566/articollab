@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, describe, it } from "node:test";
+import { afterEach, describe, it } from "node:test";
 import { baseKeymap, lift, setBlockType, toggleMark, wrapIn } from "prosemirror-commands";
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirror-schema-list";
 import type { Node, Schema } from "prosemirror-model";
@@ -7,7 +7,7 @@ import { EditorState, NodeSelection, Selection, TextSelection, type Command } fr
 
 import { selectionCursors, textToDoc, type TextMapping } from "@articollab/prosemirror";
 import { followMovesSafely, json, network, ruleMapping, taskSchema } from "./prosemirror-helpers.ts";
-import { seededRandom } from "./random.ts";
+import { fuzzSeeds, seededRandom } from "./random.ts";
 
 // Loaded after the helpers set up a DOM.
 const { getSchema } = await import("@tiptap/core");
@@ -150,7 +150,7 @@ const marksIn = (doc: EditorState["doc"], from: number, to: number): string[] =>
 };
 
 const networks: ReturnType<typeof network>[] = [];
-after(() => { for (const each of networks) each.destroy(); });
+afterEach(() => { for (const each of networks.splice(0)) each.destroy(); });
 
 /**
  * Runs `steps` random edits by two writers with random delivery. After every step that is not inside
@@ -203,12 +203,20 @@ function run(seed: number, steps: number, { schema, mapping, commands }: Variant
       assert.ok(composition.multiline || (composition.received && composition.marks.some((mark) => !marks.includes(mark))), `unsent ${context()}`);
     } else if (composition.received) {
       // What it kept of the replaced text can be deleted meanwhile, and stays so: all else is written,
-      // with the line break between the paragraphs it joined or kept apart.
+      // with the line break between the paragraphs it joined or kept apart. Joining paragraphs can
+      // write the rest of the joined one again, on either side of the caret.
       const written = writer.outbox.slice(batchesBefore).flatMap((batch) => batch.operations)
         .map((operation) => (operation.type === "text/insert" ? operation.value : "")).join("").replaceAll("\n", "");
-      const { text, replaced } = composition;
-      assert.ok(Array.from({ length: text.length - written.length + 1 }, (_, at) => [text.slice(0, at), text.slice(at + written.length)] as const)
-        .some(([start, end]) => start + written + end === text && replaced.startsWith(start) && replaced.endsWith(end)), `wrote ${written} ${context()}`);
+      const { text } = composition, replaced = composition.replaced.replaceAll("\n", "");
+      const { parent, parentOffset } = writer.state.selection.$from;
+      const left = parent.textBetween(0, parentOffset), right = parent.textBetween(parentOffset, parent.content.size);
+      const heads = composition.multiline && left.endsWith(text) ? ["", left.slice(0, left.length - text.length)] : [""];
+      const tails = composition.multiline ? ["", right] : [""];
+      /** Whether `part` is `text` without what it kept of the start and end of the replaced text. */
+      const wrote = (part: string) => Array.from({ length: Math.max(0, text.length - part.length + 1) }, (_, at) => [text.slice(0, at), text.slice(at + part.length)] as const)
+        .some(([start, end]) => start + part + end === text && replaced.startsWith(start) && replaced.endsWith(end));
+      assert.ok(heads.some((head) => tails.some((tail) => written.length >= head.length + tail.length && written.startsWith(head) && written.endsWith(tail)
+        && wrote(written.slice(head.length, written.length - tail.length)))), `wrote ${written} ${context()}`);
     }
     else if (composition.text !== composition.replaced) {
       // The confirmed text is in the Text, just before the caret.
@@ -282,13 +290,12 @@ function run(seed: number, steps: number, { schema, mapping, commands }: Variant
   rebuilt(a!);
 }
 
-// More seeds locally with PROSEMIRROR_FUZZ_SEEDS=300. Seeds 1 and 2 confirm a composition that kept
+// Seeds 1 and 2 confirm a composition that kept
 // text another writer deleted, and one that changed only marks.
-const count = Number(process.env.PROSEMIRROR_FUZZ_SEEDS ?? 20);
-const seeds = Array.from({ length: count }, (_, index) => index + 1);
+const seeds = fuzzSeeds(20);
 
 for (const [name, editor] of Object.entries(variants)) {
   describe(`${name} sync under random edits`, () => {
-    for (const seed of seeds) it(`matches a full rebuild and converges for seed ${seed}`, () => { run(seed, 300, editor); });
+    for (const seed of seeds) it(`matches a full rebuild and converges seed=${seed}`, () => { run(seed, 300, editor); });
   });
 }

@@ -8,7 +8,7 @@ import {
   type ServerCommit,
 } from "@articollab/core";
 import { ListState, RuntimeList } from "../packages/core/dist/list.js";
-import { seededRandom } from "./random.ts";
+import { fuzzSeeds, seededRandom } from "./random.ts";
 
 type Item = string | { readonly label: string };
 type Card = { readonly column: string };
@@ -699,7 +699,7 @@ describe("List visible changes", () => {
     assert.deepEqual(events[0]?.changes, [{ type: "set", index: 1, value: "B" }]);
   });
 
-  for (const seed of [1, 42, 2026]) it(`keeps independent mirrors correct under interleaving seed=${seed}`, () => {
+  for (const seed of fuzzSeeds([1, 42, 2026])) it(`keeps independent mirrors correct under interleaving seed=${seed}`, () => {
     const net = setup();
     const clients = [net.client(), net.client(), net.client()];
     let views = clients.map(({ doc }) => mirror(doc.state.items));

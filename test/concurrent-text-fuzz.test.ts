@@ -10,7 +10,7 @@ import {
 } from "@articollab/core";
 
 import { Draft, resolveConcurrent } from "./fixtures/concurrent-policies.ts";
-import { seededRandom } from "./random.ts";
+import { fuzzSeeds, seededRandom } from "./random.ts";
 
 type Shape = typeof Draft.definition;
 
@@ -74,19 +74,18 @@ function run(seed: number, steps: number) {
   return acted;
 }
 
-// More seeds locally with CONCURRENT_TEXT_FUZZ_SEEDS=200. Seed 8 types in a paragraph and moves it in one
-// batch that loses to another writer's move.
-const count = Number(process.env.CONCURRENT_TEXT_FUZZ_SEEDS ?? 0);
-const seeds = count > 0 ? Array.from({ length: count }, (_, index) => index + 1) : [1, 7, 8, 42, 165, 2026];
+// Seed 8 types in a paragraph and moves it in one batch that loses to another writer's move.
+const seeds = fuzzSeeds([1, 7, 8, 42, 165, 2026]);
 
 describe("text policies on concurrent edits, under random edits", () => {
-  it("converge every writer to the server without blocking any, and act along the way", () => {
-    const acted = { stranded: 0, proposals: 0 };
-    for (const seed of seeds) {
-      const result = run(seed, 300);
-      acted.stranded += result.stranded;
-      acted.proposals += result.proposals;
-    }
+  const acted = { stranded: 0, proposals: 0 };
+  for (const seed of seeds) it(`converge every writer to the server without blocking any seed=${seed}`, () => {
+    const result = run(seed, 300);
+    acted.stranded += result.stranded;
+    acted.proposals += result.proposals;
+  });
+
+  it("act along the way", () => {
     assert.ok(acted.stranded > 0, `text inside deletions was dropped (${acted.stranded} batches)`);
     assert.ok(acted.proposals > 0, `replacements became proposals (${acted.proposals} batches)`);
   });
@@ -294,31 +293,21 @@ function runSplits(seed: number, rounds: number, movers: "one" | "every") {
 }
 
 describe("followMoves on concurrent edits, under random edits and moves", () => {
-  const runAll = (mode: MoveMode) => {
-    let followed = 0;
-    for (const seed of seeds) followed += runMoves(seed, 300, mode);
-    assert.ok(followed > 0, `moves were followed (${followed} batches)`);
+  const modes: Readonly<Record<string, MoveMode>> = {
+    "keeps typing in its paragraph while one writer moves paragraphs, converging every writer": { movers: "one", current: true },
+    "keeps typing in its paragraph and every paragraph once while every writer moves": { movers: "every", current: true },
+    "keeps every paragraph's text once, converging every writer, when writers move with batches pending": { movers: "every", current: false },
+    "keeps typing in its paragraph while one writer moves and edits in one batch, undone": { movers: "one", current: true, transact: true },
+    "keeps typing in its paragraph while every writer moves and edits in one batch, undoing one's": { movers: "every", current: true, transact: true },
   };
+  for (const [name, mode] of Object.entries(modes)) {
+    let followed = 0;
+    for (const seed of seeds) it(`${name} seed=${seed}`, () => { followed += runMoves(seed, 300, mode); });
+    it(`${name}: moves were followed`, () => { assert.ok(followed > 0); });
+  }
 
-  it("keeps typing in its paragraph while one writer moves paragraphs, converging every writer", () => {
-    runAll({ movers: "one", current: true });
-  });
-
-  it("keeps typing in its paragraph and every paragraph once while every writer moves", () => {
-    runAll({ movers: "every", current: true });
-  });
-
-  it("keeps every paragraph's text once, converging every writer, when writers move with batches pending", () => {
-    runAll({ movers: "every", current: false });
-  });
-
-  it("keeps typing in its paragraph while writers move and edit in one batch, undoing one writer's", () => {
-    runAll({ movers: "one", current: true, transact: true });
-    runAll({ movers: "every", current: true, transact: true });
-  });
-
-  it("keeps paragraphs apart while writers split them, moved by one or by every writer", () => {
-    for (const seed of seeds) for (let index = 0; index < 50; index++) {
+  for (const seed of seeds) it(`keeps paragraphs apart while writers split them, moved by one or by every writer seed=${seed}`, () => {
+    for (let index = 0; index < 50; index++) {
       runSplits(seed * 1000 + index, 4, "one");
       runSplits(seed * 1000 + index, 4, "every");
     }

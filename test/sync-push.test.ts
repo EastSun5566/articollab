@@ -8,7 +8,7 @@ import {
   connectSync, createHttpTransport, SyncRequestError,
   type SyncClient, type SyncPushState, type SyncSubscription, type SyncTransport,
 } from "@articollab/sync";
-import { seededRandom } from "./random.ts";
+import { fuzzSeeds, seededRandom } from "./random.ts";
 
 const Board = defineDocument({ items: list<string>(), count: value(0) });
 type Shape = typeof Board.definition;
@@ -620,7 +620,7 @@ describe("connectSync push", () => {
     b.close();
   });
 
-  for (const seed of [1, 42, 2026]) it(`converges with lossy, duplicated and reordered pushes seed=${seed}`, async () => {
+  for (const seed of fuzzSeeds([1, 42, 2026])) it(`converges with lossy, duplicated and reordered pushes seed=${seed}`, async () => {
     const h = hub();
     const random = seededRandom(seed);
     const clients: SyncClient<Shape>[] = [];
@@ -641,6 +641,8 @@ describe("connectSync push", () => {
     }
     h.deliver(() => "deliver");
     h.faults(() => undefined);
+    // A pass that met a fault may still be ending, and a sync() that joins it reports that.
+    for (const client of clients) await client.sync();
     for (let round = 0; round < 2; round++) for (const client of clients) assert.equal(await client.sync(), true);
     await settle();
     const values = h.server.snapshot().data.items.values;

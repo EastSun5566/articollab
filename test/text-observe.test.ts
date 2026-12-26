@@ -8,7 +8,7 @@ import {
   type Text, type TextChangeEvent,
 } from "@articollab/core";
 import { RuntimeText, TextState } from "../packages/core/dist/text.js";
-import { seededRandom } from "./random.ts";
+import { fuzzSeeds, seededRandom } from "./random.ts";
 
 const Board = defineDocument({ body: text(), other: text(), count: value(0), items: list<string>() });
 type Shape = typeof Board.definition;
@@ -520,7 +520,7 @@ describe("Text visible changes", () => {
     assert.deepEqual(view.elements, ["X", "B"]);
   });
 
-  for (const seed of [1, 42, 2026]) it(`keeps independent mirrors correct under interleaving seed=${seed}`, () => {
+  for (const seed of fuzzSeeds([1, 42, 2026])) it(`keeps independent mirrors correct under interleaving seed=${seed}`, () => {
     const net = setup();
     const clients = [net.client(), net.client()];
     let views = clients.map(({ doc }) => [mirror(doc.state.body), mirror(doc.state.other)]);
