@@ -21,7 +21,7 @@ Private implementation details, exact runtime error wording, performance figures
 
 ## Public API
 
-Import from `"@articollab/core"`; internal modules and example helpers are not package entrypoints. The factories are the recommended starting point. `ClientDocument` and `ServerDocument` constructors take the same schema/options as their factories; `DocumentSchema` is the exported schema container.
+Import from `"@articollab/core"`, and [`testRules()`](#testing-the-rules) from `"@articollab/core/testing"`; internal modules and example helpers are not package entrypoints. The factories are the recommended starting point. `ClientDocument` and `ServerDocument` constructors take the same schema/options as their factories; `DocumentSchema` is the exported schema container.
 
 | API | Purpose |
 | --- | --- |
@@ -673,6 +673,21 @@ An operation that is well formed but cannot apply to the current state is a coll
 - A `test` that throws anything else makes `receive()` throw it and, like a throwing resolver, leaves state, sequences, retry entries and history unchanged.
 - Checks do not run for `server.write()`, `reject()`, a retry, or the operations of a restored checkpoint or log. They do run for a handler's or host's `restore()`, which makes an ordinary batch: a refused restore changes nothing, and its `commit` has no operations.
 - `openServer()` takes `checks` too, and `actions` and `onActionError`.
+
+#### Testing the rules
+
+`testRules(schema, options)` is in `"@articollab/core/testing"`, for tests only. See the [guide](server-wire.md#look-for-gaps-in-the-rules).
+
+- It makes `runs` runs (300), each on a new server with `options.server`'s `actions`, `checks` and `resolve`. A run has `steps` steps (12), each an action or up to three plain edits in one transaction, by a random writer. In a third of them the writer is offline: it neither receives nor sends until its next step online, or the end of the run.
+- `rules` run after the app's checks, in every `server.receive()` whose operations are about to commit, so a refused batch does not reach them. Each gets [what a check gets](#checks). It does not hold if it throws or calls `reject()`. Returning anything fails too.
+- Before the first run, each rule runs on the document that `start(state)` writes, as both `before` and `after`, with the first user.
+- `args` has examples for each action to run, by name. Keys, List elements and the fields of objects, in `args` too, are replaced by others at random: any string that is a key or a List element by another one, a field by the value of that field elsewhere, and numbers and booleans by others. What a schema refuses is not sent.
+- `samples` adds values by path: an object for a Map or `counterMap()`, an array for a Value, List or Counter, and `{ text, marks, blocks, embeds }` for a Text, of which the last three have an array for each key. An embed needs one, here or in the start.
+- `users` has a writer for each user, and two for a single one. It is needed when the document [declares a user](#the-user), and an error when it does not. Without it there are two writers.
+- When a rule does not hold, or an action, a check or `resolve` throws on the server, it leaves out steps and edits for as long as the same one fails, and throws an `Error` with the rest. Its `cause` is what was thrown.
+- Otherwise it returns `{ commits, actions, reasons }`, frozen: the batches that changed the document, how many of them each action with `args` made, and how often the server gave each [reason](#reasons), by code. It throws when nothing was committed.
+- The same `seed` (1) makes the same edits in the same release. An action or a rule that uses random values or the time can still differ.
+- An example or sample its schema refuses throws `PayloadValidationError`; an unknown path or action, no rule, or a missing user also throws before the first run.
 
 #### Reasons
 

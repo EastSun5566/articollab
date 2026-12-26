@@ -116,6 +116,8 @@ An error thrown on the page comes out of `act()`, and nothing is sent. On the se
 
 Checks run on what the server's run leaves, so an action can break a rule and be refused by the check. Give both the same code if the page shows the same message.
 
+To find a rule that is only in an action, [test the rules with random edits](server-wire.md#look-for-gaps-in-the-rules).
+
 ### Know the user
 
 An ID in the arguments is only a claim. Declare what a user is with the document, and `run` gets the `user` next to `refuse`:
