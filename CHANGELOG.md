@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [0.25.0](https://github.com/EastSun5566/articollab/compare/v0.24.0...v0.25.0) (2026-12-26)
+
+### Upgrading from 0.24
+
+* The protocol, commits and saved data are unchanged, so clients and servers can upgrade in either order and roll back. Existing code needs no change. See the [upgrade guide](docs/upgrading.md#upgrading-from-024-to-025).
+* If your server's `resolve` uses `concurrent.followMoves()`, upgrade the server soon: it could lose text. All the fixes below are in the server.
+* A transaction that moves the same paragraphs more than once, or paragraphs to the top and others to or from it, now has all its moves taken back when another writer changed the Text meanwhile. Before, that could lose text or join paragraphs.
+
+### Features
+
+* **core:** Look for gaps in your rules with `testRules()`, from the new entry point `@articollab/core/testing`. Random writers edit a real server, sometimes offline, and the test fails with the shortest steps that break a rule. See [Look for gaps in the rules](docs/server-wire.md#look-for-gaps-in-the-rules) ([#222](https://github.com/EastSun5566/articollab/pull/222)).
+
+### Bug Fixes
+
+All in `concurrent.followMoves()`:
+
+* **core:** Text or an embed typed in a paragraph that the same transaction then moves is no longer lost. It was, even with one writer ([#223](https://github.com/EastSun5566/articollab/pull/223)).
+* **core:** A transaction that moves a paragraph and also edits another collection no longer makes the server throw. The page stopped in `failed` ([#222](https://github.com/EastSun5566/articollab/pull/222)).
+* **core:** Pressing Enter in a paragraph that is moved, by the same writer or another, no longer joins it to the paragraph next to it ([#224](https://github.com/EastSun5566/articollab/pull/224)).
+* **core:** When the server takes a move back, what its writer typed in the moved paragraph, or at the start of one, stays in that paragraph ([#218](https://github.com/EastSun5566/articollab/pull/218), [#221](https://github.com/EastSun5566/articollab/pull/221)).
+* **core:** Two moves in one transaction no longer lose text or join paragraphs when another commit arrives first ([#218](https://github.com/EastSun5566/articollab/pull/218)).
+* **core:** Moves with empty paragraphs, and moves next to line breaks that the same transaction typed or deleted, no longer have no effect. One limit is left when another writer changed the Text meanwhile: see [Keep typing in a moved paragraph](docs/concurrency.md#keep-typing-in-a-moved-paragraph) ([#223](https://github.com/EastSun5566/articollab/pull/223), [#224](https://github.com/EastSun5566/articollab/pull/224)).
+
 ## [0.24.0](https://github.com/EastSun5566/articollab/compare/v0.23.0...v0.24.0) (2026-12-25)
 
 ### Upgrading from 0.23

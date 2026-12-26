@@ -345,6 +345,38 @@ describe("undoing an action", () => {
     }
   });
 
+  it("undoes what the writer added after it undid a move offline", () => {
+    type Edit = (body: DocumentState<Shape>["body"], label: string) => void;
+    const type: Edit = (body, label) => { body.insert(body.length, label); };
+    const line: Edit = (body, label) => { body.insert(0, `${label}\n`); };
+    const around: Edit = (body, label) => { body.insert(body.length, `\n${label}\n`); body.moveBlocks(0, 1, 3); };
+    const down: Edit = (body) => { body.moveBlocks(0, 1, 2); };
+    // The server's run writes the same, or other labels.
+    for (const same of [true, false]) for (const steps of [[type, around, type], [line, down, type], [type, around, line]]) {
+      const cased = (shown: string) => (same ? shown : shown.toLowerCase());
+      const define = (label: (shown: string) => string) => defineActions(Board, {
+        edit: { args: any<number>(), run({ body }, step) { steps[step]!(body, label("ABC"[step]!)); } },
+      });
+      const page = define((shown) => shown), server = createServer(Board, { actions: define(cased) });
+      const { doc, state, undo, send } = writer(server);
+      doc.act(page.edit, 0);
+      const start = state.body.toString();
+      doc.act(page.edit, 1);
+      undo.undo();
+      assert.equal(state.body.toString(), start);
+      doc.act(page.edit, 2);
+      const all = state.body.toString();
+      send();
+      if (same) assert.equal(state.body.toString(), all);
+      for (const wanted of [start, ""]) {
+        assert.equal(undo.undo(), true);
+        send();
+        assert.equal(state.body.toString(), cased(wanted));
+      }
+      assert.equal(undo.canUndo, false);
+    }
+  });
+
   it("records nothing for ignored actions, other paths, or after clear() and destroy()", () => {
     const server = setup(), ann = writer(server, { paths: ["body"] }), bob = writer(server);
     ann.doc.act(actions.addNumbered, { title: "one" });

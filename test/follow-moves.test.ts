@@ -477,6 +477,58 @@ describe("concurrent.followMoves()", () => {
     assert.deepEqual(settled(view), { text: "OneX\nThree\nTwo", headings: [null, null, 2] });
   });
 
+  describe("keeps paragraphs apart in every small case", () => {
+    const Plain = defineDocument({ body: text() });
+    type Body = ClientDocument<typeof Plain.definition>["state"]["body"];
+    const moves = (paragraphs: number) => Array.from({ length: paragraphs }, (_, from) => [1, 2].flatMap((count) =>
+      Array.from({ length: paragraphs + 1 }, (_to, to) => [from, count, to] as const)
+        .filter(([, , to]) => from + count <= paragraphs && (to < from || to > from + count)))).flat();
+    /** The paragraphs once `b`'s edits and `a`'s, which do not see each other, reached the server, in both orders. */
+    const results = (start: string, a: (body: Body, transact: (edit: () => void) => void) => void, b: (body: Body) => void) =>
+      [true, false].map((first) => {
+        const pair = writers(Plain, ({ batch, concurrent: changes }) => changes?.followMoves("body", batch.operations) ?? batch.operations,
+          (doc) => { doc.state.body.insert(0, start); });
+        a(pair.a.doc.state.body, (edit) => { pair.a.doc.transact(edit); });
+        b(pair.b.doc.state.body);
+        pair.send(first ? pair.a : pair.b);
+        return pair.settled((doc) => doc.state.body.toString()).split("\n");
+      });
+
+    it("when a transaction types at the end of a paragraph and moves another after it, where another writer types too", () => {
+      for (const at of [2, 5, 8]) for (const deleted of [false, true]) for (const move of moves(3)) {
+        const label = "abc"[(at - 2) / 3]!;
+        const all = results("Aa\nBb\nCc", (body, transact) => {
+          if (deleted) body.delete(at - 1, 1);
+          transact(() => { body.insert(deleted ? at - 1 : at, label); body.moveBlocks(...move); });
+        }, (body) => { body.insert(at, label); });
+        for (const paragraphs of all) {
+          const wanted = ["Aa", "Bb", "Cc"].map((paragraph) => (paragraph.endsWith(label) ? paragraph + (deleted ? label : label + label) : paragraph));
+          assert.deepEqual(paragraphs.toSorted(), wanted, JSON.stringify({ at, deleted, move }));
+        }
+      }
+    });
+
+    it("when one writer moves the first paragraph, and another presses Enter there and moves paragraphs next to it", () => {
+      for (const start of ["\nA\n\nB", "\nA\nB\nC", "A\n\nB"]) for (const at of [0, 1]) {
+        const count = start.split("\n").length, letters = start.split("\n").filter((line) => line !== "").toSorted();
+        for (const move of moves(count + 1)) for (const top of moves(count).filter(([from]) => from === 0)) {
+          const all = results(start, (body) => { body.insert(at, "\n"); body.moveBlocks(...move); }, (body) => { body.moveBlocks(...top); });
+          for (const paragraphs of all) {
+            const name = JSON.stringify({ start, at, move, top, paragraphs });
+            assert.deepEqual(paragraphs.filter((line) => line !== "").toSorted(), letters, name);
+            assert.equal(paragraphs.length, count + 1, name);
+          }
+        }
+      }
+    });
+
+    it("when another writer presses Enter at the end of the first paragraph, which still moves away", () => {
+      for (const paragraphs of results("A\n\nB", (body) => { body.insert(1, "\n"); }, (body) => { body.moveBlocks(0, 1, 3); })) {
+        assert.deepEqual(paragraphs, ["", "B", "A", ""]);
+      }
+    });
+  });
+
   it("leaves typing where a deletion does when a batch moves a paragraph to the top and deletes it", () => {
     // The batch deletes the new line break with the copy, so it took no line break's place: text
     // typed after the line break the move deleted does not go to the text start.

@@ -138,6 +138,18 @@ function* idsIn(ranges: readonly TextIdRange[]): IterableIterator<Readonly<Eleme
   }
 }
 
+/** The same elements in the same order, in as few ranges as they fit. */
+function joined(ranges: readonly TextIdRange[]): TextIdRange[] {
+  const result: TextIdRange[] = [];
+  for (const range of ranges) {
+    const last = result.at(-1);
+    if (last !== undefined && last.start.bunchId === range.start.bunchId && last.start.counter + last.count === range.start.counter) {
+      result[result.length - 1] = { start: last.start, count: last.count + range.count };
+    } else result.push(range);
+  }
+  return result;
+}
+
 /**
  * The fields to write to revert an update: each field the step changed, back to its old value or
  * `undefined` for absent, where nothing has changed it since. Undefined when there are none.
@@ -457,9 +469,9 @@ export function createUndoManager<S extends SchemaShape>(
   function sameEffect(path: string, page: PathStep | undefined, entry: PathStep, { batch, operations }: HistoryStep<S>): boolean {
     if (page === undefined) return false;
     if (operations !== batch.operations) {
-      // Commits do not say what was moved.
+      // Commits do not say what was moved, and can delete one run of elements in several ranges.
       const on = (all: readonly Operation[]) => all.filter((operation) => operation.path === path)
-        .map((operation) => ({ ...operation, copyOf: null }));
+        .map((operation) => ({ ...operation, copyOf: null, ...operation.type === "text/delete" ? { ranges: joined(operation.ranges) } : {} }));
       if (!jsonEquals(on(operations), on(batch.operations))) return false;
     }
     if (page.before === entry.before) return true;
@@ -945,6 +957,8 @@ export function createUndoManager<S extends SchemaShape>(
     let first = startCopy;
     if ((taker !== undefined && toTop && startCopy !== undefined) || swappedAway !== undefined) {
       const gone = new Set([...inserted, ...adopted.values(), ...moving.map(({ id }) => id)].map(idKey));
+      // Before all that stays, it is the one, also when an empty paragraph follows it.
+      if (startCopy !== undefined) gone.delete(idKey(startCopy));
       for (let index = 0; index < now.knownLength; index++) {
         const id = now.knownIdAt(index);
         if (!now.has(id) || gone.has(idKey(id))) continue;
@@ -1052,8 +1066,10 @@ export function createUndoManager<S extends SchemaShape>(
       }
       const top = runs.filter((run) => run.at(-1)!.index < stays);
       const opening = top[0]?.[0];
+      // After an empty first paragraph that is still there, they go back after it.
+      const afterEmpty = () => equalsId(current(path, before.idAt(0), stamp, now), opening!.target) && now.valueFor(now.knownIdAt(stays)) === "\n";
       if (opening !== undefined && opening.value === "\n" && opening.copyOf !== undefined && stays < now.knownLength &&
-        top.reduce((count, run) => count + run.length, 0) > 1) {
+        top.reduce((count, run) => count + run.length, 0) > 1 && !afterEmpty()) {
         lead = opening;
         last = top.at(-1);
         top[0]!.shift();
@@ -1080,9 +1096,10 @@ export function createUndoManager<S extends SchemaShape>(
       writes.push(() => {
         const source = copies.get(idKey(copy)) ?? deadCopies.get(idKey(copy));
         const anchor = source === null || source === undefined ? null : current(path, source, stamp, now);
-        // Carried text is not this step's: earlier steps do not name it. Typed at the start of a
-        // paragraph moved to the top, it goes to the text start.
-        const added = insertRun(anchor !== null && idKey(anchor) === leadTarget ? null : anchor, false, run);
+        // Carried text is not this step's, but a later step that typed it is still there when this one is
+        // undone again from the server's result. Typed at the start of a paragraph moved to the top, it
+        // goes to the text start.
+        const added = insertRun(anchor !== null && idKey(anchor) === leadTarget ? null : anchor, true, run);
         restore(run.map(({ attributes, block }, index) => ({ id: added[index]!, attributes, block })));
       });
     }
