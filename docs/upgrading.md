@@ -11,6 +11,17 @@ New operation types are different: a runtime that does not know an operation rej
 
 Keep the original checkpoints until you no longer need to roll back. Once saved data contains a new operation, rolling back means restoring those backups, not just installing the old package.
 
+## Upgrading from 0.24 to 0.25
+
+The protocol, commits and saved data are unchanged. Upgrade clients and servers in either order, and roll back without a backup. Existing code needs no change.
+
+If your server's `resolve` uses [`concurrent.followMoves()`](concurrency.md#keep-typing-in-a-moved-paragraph), upgrade the server soon. Before, it lost text typed in a paragraph that the same transaction then moved. The fixes are all in the server, so open pages need no update for them:
+
+- A page that stopped in `failed` because a transaction moved a paragraph and also edited another collection can send that edit after a reload, if it [saves its unsent edits](recovery.md).
+- A transaction that moves the same paragraphs more than once, or paragraphs to the top and others to or from it, now has all its moves taken back when another writer changed the Text meanwhile. Before, that could lose text or join paragraphs. Make each move its own transaction to keep them.
+
+To test your own rules for gaps, see [`testRules()`](server-wire.md#look-for-gaps-in-the-rules).
+
 ## Upgrading from 0.23 to 0.24
 
 The protocol, commits and saved data are unchanged. Upgrade clients and servers in either order, and roll back without a backup.
