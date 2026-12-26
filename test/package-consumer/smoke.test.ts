@@ -56,6 +56,7 @@ import {
   decodeClientBatch, decodeServerCommit, decodeClientCheckpoint, decodeServerCheckpoint, decodeCursor, decodeCursorRange, counter, counterMap,
   CollectionConflictError, decodeSnapshot, restoreSnapshot,
 } from "@articollab/core";
+import { defineTables } from "@articollab/core/tables";
 import { testRules } from "@articollab/core/testing";
 import {
   CheckpointLockedError, connectSync, createHttpTransport, createSyncHandler, createSyncHost, createWebSocketTransport, openIndexedDbStore, openServer, SyncRequestError,
@@ -389,6 +390,15 @@ overSocket.close();
 assert.equal(new SyncRequestError(503).retryable, true);
 assert.equal(new SyncRequestError(409, "schema_version").code, "schema_version");
 
+const tables = defineTables();
+const tableDoc = createClient(defineDocument({ ...tables.collections }), { clientId: "tables", onBatch() {} });
+tableDoc.transact(() => {
+  const table = tables.open(tableDoc.state, "t");
+  table.addRow("1");
+  table.addColumn("a");
+  table.setText("1", "a", "cell");
+});
+assert.deepEqual(tables.read(tableDoc.state, "t").toArray(), [["cell"]]);
 assert.ok(testRules(Board, { rules: { short({ after }) { assert.ok(after.items.length < 1000); } }, samples: { items: ["a"] } }).commits > 0);
 assert.throws(() => testRules(Board, { rules: { none({ after }) { assert.equal(after.items.length, 0); } }, samples: { items: ["a"] } }), /none does not hold after:/);
 

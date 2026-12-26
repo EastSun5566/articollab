@@ -4,8 +4,8 @@ import { canonicalJson, isJsonObject, jsonEquals } from "./json.ts";
 import { ListState, RuntimeList } from "./list.ts";
 import { RuntimeMap, type MapState } from "./map.ts";
 import { counterDeltas, RuntimeCounter, RuntimeCounterMap, type CounterMapState } from "./counter.ts";
-import { attachHistory, isTransacting, type ClientDocument, type HistoryStep, type Operation, type Value } from "./runtime.ts";
-import type { JsonValue, SchemaShape } from "./schema.ts";
+import { attachHistory, clientSchemas, isTransacting, type ClientDocument, type HistoryStep, type Operation, type Value } from "./runtime.ts";
+import { CELL, cellTexts, type JsonValue, type SchemaShape } from "./schema.ts";
 import type { CollectionState } from "./state.ts";
 import { RuntimeText, type EmbedJson, type TextCopyRange, type TextIdRange, TextState } from "./text.ts";
 import type { Cursor } from "./cursor.ts";
@@ -189,6 +189,14 @@ function sameEntry(left: JsonValue | undefined, right: JsonValue | undefined): b
   return left === undefined || right === undefined ? left === right : jsonEquals(left, right);
 }
 
+/** Whether an element is a line break that keeps two table cells apart. */
+function startsCell(state: TextState, id: Readonly<ElementId>): boolean {
+  if (!state.has(id) || state.valueFor(id) !== "\n") return false;
+  const cell = (start: Readonly<ElementId> | null) => attributeValue(state.blockAttributesOf(start), CELL);
+  const own = cell(id);
+  return own !== undefined && !sameEntry(own, cell(state.blockStartAt(state.indexOf(id))));
+}
+
 /** Whether two adjacent Text elements would merge into one code point if inserted together. */
 function joinsSurrogates(left: string, right: string): boolean {
   const high = left.charCodeAt(left.length - 1), low = right.charCodeAt(0);
@@ -248,6 +256,8 @@ export function createUndoManager<S extends SchemaShape>(
   for (const path of paths) {
     if (!Object.hasOwn(collections, path)) throw new Error(`Unknown document path: ${path}`);
   }
+
+  const definition = clientSchemas.get(doc)!.definition;
 
   const undoStack: Step[] = [], redoStack: Step[] = [];
   /**
@@ -918,7 +928,27 @@ export function createUndoManager<S extends SchemaShape>(
     return writes;
   }
 
+  /**
+   * A step without the line breaks it inserted that start a table cell now: with one gone, text
+   * typed in that cell since would join another cell. An emptied cell looks the same as a new one.
+   */
+  function keepingCells(path: string, entry: PathStep, stamp: number, now: TextState): PathStep {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Text paths keep TextState snapshots.
+    const after = entry.after as TextState;
+    const kept = new Set<string>();
+    for (const id of idsIn(entry.ranges)) {
+      if (after.has(id) && startsCell(now, current(path, id, stamp, now))) kept.add(idKey(id));
+    }
+    if (kept.size === 0) return entry;
+    return {
+      ...entry,
+      ranges: joined([...idsIn(entry.ranges)].filter((id) => !kept.has(idKey(id))).map((start) => ({ start, count: 1 }))),
+      blocks: entry.blocks.filter(({ id }) => id === null || !kept.has(idKey(id))),
+    };
+  }
+
   function textReverts(path: string, text: RuntimeText, entry: PathStep, stamp: number, now = text.state): (() => void)[] {
+    if (cellTexts.has(definition[path]!)) entry = keepingCells(path, entry, stamp, now);
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Text paths keep TextState snapshots.
     const before = entry.before as TextState, after = entry.after as TextState;
     const writer = text[historyWriter]();
