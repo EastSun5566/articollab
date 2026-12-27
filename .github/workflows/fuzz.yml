@@ -1,4 +1,4 @@
-# Runs the seeded tests on other seeds each night, and the exhaustive one in full; CI runs less of both on every change.
+# Runs the seeded tests on other seeds each night, and the exhaustive ones in full; CI runs less of both on every change.
 name: Nightly fuzz
 
 on:
@@ -67,9 +67,25 @@ jobs:
           TESTS: ${{ matrix.tests }}
 
   exhaustive:
-    name: exhaustive
+    name: exhaustive ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: edits
+            file: exhaustive
+            tests: .
+          - name: sync over HTTP
+            file: sync-exhaustive
+            tests: 'HTTP:'
+          - name: sync over HTTP and events
+            file: sync-exhaustive
+            tests: 'HTTP and events:'
+          - name: sync over WebSocket
+            file: sync-exhaustive
+            tests: 'WebSocket:'
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,7 +110,9 @@ jobs:
       - name: Build
         run: pnpm build
 
-      - name: Test every run of three edits
-        run: node --test test/exhaustive.test.ts
+      - name: Test every run
+        run: node --test --test-name-pattern="$TESTS" "test/$FILE.test.ts"
         env:
           EXHAUSTIVE: all
+          FILE: ${{ matrix.file }}
+          TESTS: ${{ matrix.tests }}
