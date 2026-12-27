@@ -87,7 +87,21 @@ describe("writes that arrive together", () => {
     assert.equal((await post(insert(clients[1]!, "late"))).status, 503);
   });
 
-  it("a group's failed save answers each of its writes with 500", async () => {
+  for (const fail of [false, true]) {
+    it(`answers both copies of a batch when their shared save ${fail ? "fails" : "succeeds"}`, async () => {
+      const { server, clients, post, state } = setup(1);
+      const batch = insert(clients[0]!, "once");
+      state.fail = fail;
+      state.release();
+      const replies = await Promise.all([post(batch), post(batch)]);
+      assert.deepEqual(replies.map((reply) => reply.status), fail ? [500, 500] : [204, 204]);
+      assert.equal(server.snapshot().serverSeq, 1);
+      assert.equal((await post(batch)).status, fail ? 503 : 204);
+      assert.equal(state.flushes, 1);
+    });
+  }
+
+  it("fails retries of unsaved socket and HTTP writes but keeps an earlier saved retry successful", async () => {
     const server = createServer(Board);
     const ids = [server.openClient(), server.openClient(), server.openClient()];
     let gate!: () => void;
@@ -100,13 +114,25 @@ describe("writes that arrive together", () => {
     const send = (body: unknown) => handle(new Request(base + "batches", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     }));
-    const first = send(insert(ids[0]!, "a"));
+    const saved = insert(ids[0]!, "a"), socketBatch = insert(ids[1]!, "b"), httpBatch = insert(ids[2]!, "c");
+    const sent: string[] = [];
+    let closed: number | undefined;
+    const connection = handle.accept({
+      send(message) { sent.push(message); },
+      close(code) { closed = code; },
+    }, new Request(base + "socket"));
+    const first = send(saved);
     await tick();
-    const group = [send(insert(ids[1]!, "b")), send(insert(ids[2]!, "c"))];
+    connection.message(JSON.stringify({ id: 1, type: "submit", batch: socketBatch }));
+    connection.message(JSON.stringify({ id: 2, type: "submit", batch: socketBatch }));
+    const group = [send(httpBatch), send(saved), send(socketBatch), send(httpBatch), send(insert(ids[2]!, "different"))];
     await tick();
     gate();
     assert.equal((await first).status, 204);
-    assert.deepEqual(await Promise.all(group.map(async (response) => (await response).status)), [500, 500]);
+    assert.deepEqual(await Promise.all(group.map(async (response) => (await response).status)), [500, 204, 500, 500, 409]);
+    assert.equal(closed, 1011);
+    assert.deepEqual(sent, [], "the socket closes without acknowledging unsaved writes");
+    assert.equal(server.snapshot().serverSeq, 3);
     assert.equal(calls, 2, "one save for the group");
   });
 
