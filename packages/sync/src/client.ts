@@ -666,7 +666,9 @@ async function start<S extends SchemaShape>(
         // already scheduled will send that work; rerunning now would bypass the backoff.
         // So would news of its access that came after the pass decided to wait.
         const outdated = (status === "blocked" || status === "read-only") && settled() !== status;
-        if (rerun && (status === "idle" || outdated)) { rerun = false; onBatch(); }
+        // The retry may have come while a pushed commit was being saved. Then nothing else would.
+        const due = status === "retrying" && timer === undefined;
+        if (rerun && (status === "idle" || outdated || due)) { rerun = false; onBatch(); }
       }
     })();
     running = current;
