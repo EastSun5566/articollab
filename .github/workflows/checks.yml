@@ -95,7 +95,7 @@ jobs:
         if: matrix.full
         run: pnpm --dir examples/rich-editor install:browser --with-deps
 
-      - name: Test composition in the rich text browser example
+      - name: Test composition and tables in the rich text browser example
         if: matrix.full
         run: pnpm --dir examples/rich-editor test:browser
 

@@ -5,6 +5,6 @@
     "checkJs": true,
     "lib": ["ES2024", "DOM", "DOM.Iterable"]
   },
-  "include": ["*.js", "*.ts", "test/**/*.ts"],
+  "include": ["*.js", "*.ts", "test/**/*.ts", "test/**/*.js"],
   "exclude": ["node_modules"]
 }

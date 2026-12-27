@@ -15,7 +15,7 @@ import { createBrowserAssetHandler } from "../shared/assets.ts";
 import { selectionSchema } from "../shared/presence.js";
 
 /** The ProseMirror packages the page imports, and the three packages they import. */
-function prosemirrorModules(): Map<string, string> {
+export function prosemirrorModules(): Map<string, string> {
   const modules = new Map<string, string>();
   for (const name of ["model", "state", "view", "commands", "keymap", "schema-basic", "schema-list"]) {
     modules.set(name, fileURLToPath(import.meta.resolve("prosemirror-" + name)));
