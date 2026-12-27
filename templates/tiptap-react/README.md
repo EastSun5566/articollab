@@ -56,7 +56,9 @@ From Articollab 0.17, the editor writes a paragraph you drag elsewhere as a move
 
 If the updated app cannot use a checkpoint saved in this browser, it pauses before syncing. Use **Download checkpoint** to save a JSON copy of the checkpoint and its unsent edits for manual recovery with a compatible version. The app keeps the draft in the browser until you confirm **Discard and start fresh**.
 
-Recovery covers edits already saved in IndexedDB. If the browser cannot read the stored entry, the app leaves it in place and offers to reload.
+If the browser cannot read the stored entry, the app leaves it in place and offers to reload.
+
+While the connection retries, you can keep editing offline. If sync stops, the page disables editing. Use **Download draft** before leaving to keep a JSON checkpoint of the current document and pending edits, even if the last IndexedDB save failed. Keep the file private. It includes the writer's session. Copy any input the editor reports separately, as it never reached the document. Reloading can only restore what reached IndexedDB.
 
 ## Next steps
 

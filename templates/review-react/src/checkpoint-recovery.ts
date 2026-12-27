@@ -1,5 +1,20 @@
 import { decodeClientCheckpoint, type DocumentSchema, type SchemaShape } from "@articollab/core";
-import type { CheckpointStore } from "@articollab/sync";
+import type { CheckpointStore, SyncStatus } from "@articollab/sync";
+
+/** A temporary network outage still allows offline edits. */
+export function syncStopped(status: SyncStatus): boolean {
+  return status === "failed" || status === "closed" || status === "gap";
+}
+
+export function downloadCheckpoint(checkpoint: unknown, filename: string): void {
+  const file = new Blob([JSON.stringify(checkpoint)], { type: "application/json" });
+  const url = URL.createObjectURL(file);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
 
 export interface CheckpointRecovery {
   readonly saved: unknown;

@@ -88,6 +88,8 @@ if (commits === null) {
 
 `doc.rebase(snapshot, processedSeq)` drops batches through `processedSeq` because the snapshot already accounts for them. Their `settled` promises resolve with `status: "unknown"` because the original commits are unavailable: the server may have accepted, transformed or rejected them. The client replays later batches and [blocks](#blocked-pending) at the first conflict.
 
+For example, a vote count of 5 might include your vote or someone else's. An `unknown` outcome has no `commit`. Show the current count and check the user's vote record if your app keeps one. Sending a new vote automatically could count it twice.
+
 Elements present in both versions keep their IDs. When the view changes, observers get the difference and change listeners receive `{ origin: "rebase", serverSeq }`.
 
 Then send the remaining pending batches as usual, in the same session. The [sync adapter](sync.md#status-and-failures) does all of this on its own. A session the server closed cannot resume: preserve the checkpoint.
@@ -149,32 +151,26 @@ After the reload, the saved checkpoint can still hold edits the old code made. T
 
 ```ts
 const store = await openIndexedDbStore({ database: "my-app", key: `${documentId}:writer` });
-const saved = await store.load();
-if (saved !== undefined) {
-  const { pendingBatches } = decodeClientCheckpoint(Board, saved);
-  if (pendingBatches.some((batch) => batch.version !== Board.version)) {
-    // Edits from the old code: show or copy them for the user, then start a new writer.
-    await store.clear();
+try {
+  const saved = await store.load();
+  if (saved !== undefined) {
+    const { pendingBatches } = decodeClientCheckpoint(Board, saved);
+    if (pendingBatches.some((batch) => batch.version !== Board.version)) {
+      throw new Error("Keep the draft for recovery before switching schemas");
+    }
   }
+} catch (error) {
+  store.close();
+  throw error;
 }
 const sync = await connectSync(Board, { transport, store });
 ```
 
-If the new schema cannot read the checkpoint at all, `decodeClientCheckpoint` throws `WireDecodeError`; handle it the same way. A server with `allowRejections` can instead cancel the old batches with [`rejectPending()`](#cancel-a-range-of-pending-work) from a client that has not sent them yet.
+On a mismatch the example releases the lock and leaves the draft in the store. Let the user recover or export it before starting a new writer. If the new schema cannot read the checkpoint at all, `decodeClientCheckpoint` throws `WireDecodeError`.
 
-A `WireDecodeError` with `code: "newer_format"` is different: a newer Articollab release saved the checkpoint, perhaps in another tab that already loaded a newer app. Keep it, and ask the user to reload rather than offering to discard it:
+A `WireDecodeError` with `code: "newer_format"` means a newer Articollab release saved the checkpoint, perhaps in another tab. Keep it until the app has a reader that understands it.
 
-```ts
-try {
-  decodeClientCheckpoint(Board, saved);
-} catch (error) {
-  if (error instanceof WireDecodeError && error.code === "newer_format") {
-    // Saved by a newer release: keep it and ask the user to reload once the app is updated.
-  } else {
-    // Unreadable by this schema: show or copy it for the user, then start a new writer.
-  }
-}
-```
+If the checkpoint is readable and the user chooses to cancel the old batches, a server with `allowRejections` supports [`rejectPending()`](#cancel-a-range-of-pending-work) from a client that has not sent them yet.
 
 ## Permanently retiring a writer
 

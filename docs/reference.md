@@ -4,6 +4,8 @@ Look up public APIs, data formats and sync rules. For a runnable example, start 
 
 ## Compatibility
 
+See [Compatibility before 1.0](upgrading.md#compatibility-before-10) for public API changes, saved data and mixed client and server versions.
+
 | Version | Added |
 | --- | --- |
 | 0.14 | [Host forwarding](#several-hosts), [resume after a history gap](#rebase-after-a-history-gap), [snapshot restore](#restore-a-snapshot), [Text ranges](#ranges) and [comment highlights](#highlights) |
@@ -13,7 +15,7 @@ Look up public APIs, data formats and sync rules. For a runnable example, start 
 | 0.10 | Text marks and paragraph attributes, undo and redo, `track()` and `settled()`, payload schemas, Counters, presence, store `slots` and WebSocket |
 | 0.9 | List moves and the `transform` event |
 
-Upgrade every runtime that reads a document before it exchanges new operations or snapshot formats; see [Upgrading](upgrading.md).
+Upgrade every runtime that reads a document before it exchanges new operations or snapshot formats.
 
 Numeric options, indices and counts follow one rule: a non-number throws `TypeError`, and a number that is out of range or not an integer throws `RangeError`. Size and count limits are named `max*`, and objects that hold connections, locks or storage are released with `close()`.
 
@@ -263,7 +265,7 @@ The entrypoint also exports these types, grouped by role rather than implementat
 - An index is built on its first read. A later read, on any version of the same document, calls `by` and `order` or `compare` only for values that changed since the last read, and for the ones they are compared with. After many changes at once it is built again.
 - `group()` throws `TypeError` for an index that `defineIndex()` did not make, a name that is not a string, and a wrong result of `by` or `order`. An error thrown by the index's own functions reaches the caller of `group()` and never affects an edit or a commit.
 - `rankIn(index, name, key, before?)` returns a rank that puts `key` in the group `name` right before the key `before`, or last if `before` is `null`, left out or not in the group. It writes nothing. `key` need not exist yet. If it is in the group and already there, or `before` is `key` itself, it returns the rank `key` has. It looks past values whose `order` is not a rank, and places `key` before all neighbors that share one. It throws `TypeError` for an index without `order`, or whose `order` is not a string.
-- `rankBetween(low, high, key)` returns a rank after `low` and before `high`, each a rank or `null` for no limit. It depends only on its arguments. `key` decides the last 4 characters. `low >= high` throws `RangeError`, and a string that is not a rank `TypeError`.
+- `rankBetween(low, high, key)` returns a rank after `low` and before `high`, each a rank or `null` for no limit. It depends only on its arguments. Different keys can produce the same four-character suffix and the same rank. Sort by rank, then by key as `group()` does. For two non-null bounds, `low >= high` throws `RangeError`. An invalid rank throws `TypeError`.
 - A rank is a letter that gives the length of an integer, its digits in base 62, and a fraction that does not end in 0. This is the format of [`fractional-indexing`](https://github.com/rocicorp/fractional-indexing), whose keys are valid ranks. Compare ranks by UTF-16 code unit, as `<` and `order` do, not with `localeCompare()`.
 - A Map snapshot is a frozen own-property object from key to value.
 
@@ -607,7 +609,7 @@ A non-number option throws `TypeError`, and an out-of-range one `RangeError`. A 
 - An action undone before the answer is sent, and so is its undo. If the undo did not revert exactly what the server committed, the manager makes another batch that takes back what the undo did wrong and reverts the rest. It does so once the server has answered every action and undo of this writer and pending replay is not blocked. One `redo()` brings back what both undos took.
 - Until then, a redo or a new edit can replace a Map entry or Value that such an undo wrote. Undoing that later goes back to what the undo wrote, not to what was there before the action.
 - An undo that no longer fits blocks pending replay as any plain edit does. `rejectConflicting()` cancels it, and the manager then undoes the action again.
-- `redo()` before that runs the action again. After it, redo writes back what the server had committed.
+- If you undo before the server answers, `redo()` runs the action on the current document with the frozen arguments from the original batch until the manager finishes that undo. Changes to the caller's argument object have no effect. After the manager finishes the undo, or if you undo after the answer, redo writes back what the server committed.
 - An action that shows nothing while it no longer fits stays on the undo stack. `undo()` skips it and takes the step before, and returns `false` if there is none, although `canUndo` is `true`.
 - In a step with several actions or an action among other edits, each is undone in a batch of its own.
 - Text a changed action moved comes back at its old place, but text typed in it since goes back with it only where the server's run moved the same paragraph.
@@ -763,7 +765,8 @@ An operation that is well formed but cannot apply to the current state is a coll
 #### Retries
 
 - Only the last processed batch per client is kept for retry.
-- The same payload and sequence return the saved commit with `replayed: true` through either entrypoint, without running policy or advancing state or history. An acceptance never turns into a rejection, or the other way round.
+- The same payload and sequence return the original commit with `replayed: true` through either entrypoint, without running policy or advancing state or history. An acceptance never turns into a rejection, or the other way round.
+- A replay can happen while the original commit is still waiting to be saved. If your transport groups writes, wait for the shared save before reporting success for either request.
 - Older retries, gaps and changed payloads throw. JSON object key order is ignored; array and operation order matter.
 
 #### Writer sessions
@@ -964,6 +967,7 @@ Import from `"@articollab/sync"`. It uses Core's document and adapter interfaces
 | `client.doc`, `client.status`, `client.error`, `client.push` | The document, the current `SyncStatus`, the failure while `status` is `"failed"`, and the push channel's `SyncPushState`. |
 | `client.readOnly` | Whether the server lets this writer only read; the same as `client.doc.readOnly`. The status is `"read-only"` while such a writer has unsent edits. |
 | `client.sync()`, `client.rejectPending()` | Run a pass now, or confirm cancellation of the pending batches that exist when called. Both resolve `true` on success. |
+| `client.flushLocal()` | Wait for the configured `store` or `save` to save local edits through this call. Returns a `Promise<void>`. |
 | `client.rejectConflicting()` | Cancel, of the pending batches that exist when called, those that cannot apply, and submit the others. Resolves like `sync()`. |
 | `client.restartFromSnapshot()`, `client.on("status" \| "push" \| "readOnly", listener)`, `client.close()` | Recover from a gap without pending work, observe status, push-channel or access changes, stop polling, retries and push and close the store and transport. |
 | `createHttpTransport({ url, fetch?, headers? })` | A `SyncTransport` for the handler's routes under `url`. Every request URL names its sync protocol: `articollab-protocol=3` for a batch with an `action`, `articollab-protocol=2` otherwise. |
@@ -990,18 +994,22 @@ Types: `SyncClient`, `PresenceSyncClient`, `SyncStatus`, `SyncPushState`, `SyncT
 
 #### Saves
 
-- Saves run one at a time. Each reads the checkpoint when it starts and is skipped if neither the last local sequence nor the watermark changed since the last save, so an older checkpoint never replaces a newer one.
+- Saves run one at a time. While the client is open, each save reads the checkpoint when it starts and is skipped if neither the last local sequence nor the watermark changed since the last save, so an older checkpoint never replaces a newer one.
 - A save is queued after every local edit (one per microtask), at the start of each pass, before each submission and after commits are applied.
+- `flushLocal()` queues a save immediately, including edits committed in the current turn, and waits behind earlier saves. It neither starts a sync pass nor waits for the network. Edits made later may need another call.
+- Without a `store` or `save`, `flushLocal()` rejects and the client keeps running. It also rejects during a restart, after close or with the original error on failure. A local save error puts the client in `failed`.
+- To switch documents, stop editing, await `flushLocal()` and then call `close()`. If the save fails, keep the document open so the user can export `client.doc.checkpoint()`.
+- With a `store` or `save`, `close()` tries to save any local edits committed since the last write began. It captures the checkpoint before notifying listeners and starts the write immediately or after the active write finishes. It returns synchronously, does not report final save errors and does not retry a failed client.
 
 #### Stores and ownership
 
 - `store` replaces `checkpoint` and `save`; passing either with it throws `TypeError`.
 - `connectSync` loads the store and decodes a saved value with `decodeClientCheckpoint`. An invalid value rejects the call instead of starting over.
-- The client saves through the store and closes it in `close()`.
+- If a final save is waiting behind an active write, the client keeps the store open until the final save settles. Reopening the same key during this time can fail with `CheckpointLockedError`.
 - If `connectSync()` fails, it calls `close()` on the supplied store and on the transport if it has `close()`. The original startup error is reported even if cleanup throws. Before retrying, reopen the store if you supplied one and replace any closed transport.
-- Concurrent calls to `restartFromSnapshot()` share one restart. While it runs, the old client rejects document edits, `sync()`, `rejectPending()` and `rejectConflicting()`. The new client registers without loading the store and takes over the store and transport after its first save. On failure, the old client keeps both resources and can try again.
+- Concurrent calls to `restartFromSnapshot()` share one restart. While it runs, the old client rejects document edits, `sync()`, `flushLocal()`, `rejectPending()` and `rejectConflicting()`. The new client registers without loading the store and takes over the store and transport after its first save. On failure, the old client keeps both resources and can try again.
 - Calling `close()` during a restart cancels the handoff. A save already in progress can still finish. The restart rejects and no replacement starts syncing.
-- `client.close()` ends polling, push and presence, and attempts to close the store and transport once. If a listener or cleanup throws, it finishes the other cleanup steps and then throws the first error.
+- `client.close()` ends polling, push and presence, and attempts to close the store and transport once. If a listener or synchronous cleanup throws, it finishes the other cleanup steps and then throws the first error.
 
 #### `openIndexedDbStore`
 
@@ -1157,10 +1165,11 @@ If `open` throws a `CheckpointLockedError` with a `holder`, the host treats that
 - If a cancellation request fails with a retryable error, `rejectPending()` rejects with that error and the client resumes receiving commits. Its status is `"blocked"` if a replay conflict remains, or `"idle"` otherwise. A later cancellation catches up first to confirm any work the server already processed.
 - `rejectConflicting()` runs a pass that cancels a conflicting batch instead of stopping at it, up to the last batch that existed when it was called. It catches up after each batch, so a later batch is cancelled only if it still conflicts then, and a batch the server refuses during the pass can make later ones conflict.
 - A network error during `rejectConflicting()` resolves it `false`, like `sync()`, and the retries go on cancelling. The request is not saved with the checkpoint: a restored client that is blocked needs a new call.
-- Work checks terminal state again after waiting in the queue: closing interrupts queued and running work with `false`, while failure rejects it with the original `client.error`.
+- Work checks terminal state again after waiting in the queue. Closing interrupts sync and cancellation passes with `false`. A local flush interrupted by close rejects. Failure rejects queued work with the original `client.error`.
 - New calls after `close()` reject, and no queued work can turn a closed or failed client back to syncing or idle.
 - I/O already started may complete, but late results are ignored, and no new transport call, save or commit delivery starts after termination.
 - Completed document changes and unconfirmed pending work remain. Calling `close()` after a failure does not replace the failure.
+- `client.readOnly` reports server permissions. A failed or closed client can still have a writable document. Disable editing in your app when sync stops, because further edits will stay in memory.
 
 ### Push and polling
 
@@ -1192,7 +1201,7 @@ If `open` throws a `CheckpointLockedError` with a `holder`, the host treats that
   - Batches that arrive while an earlier write or save runs join one group.
   - The group applies each batch in arrival order and then, if any changed the server, saves once and pushes.
   - Each batch gets its own answer, such as 409 for one that could not be applied.
-  - If the save fails, every batch whose commit it held answers 500.
+  - If the save fails, every HTTP request for a commit in that save gets 500, including retries in the same group. A retry of an earlier saved commit still gets 204. Open WebSockets close with 1011 before sending replies for the failed save.
 - A failed save makes it answer 503 to every later request; recreate the server from its last saved checkpoint.
 - Catch-up and event streams read commits only between queued writes and their saves, so no commit is served or pushed before it is saved.
 - Catch-up and subscription requests with malformed watermarks return 400. A valid watermark ahead of the server returns 409 with `{ error, code: "watermark_ahead" }` over HTTP and WebSocket. The client enters `"failed"` and keeps pending work. See [how to diagnose this](sync.md#status-and-failures).

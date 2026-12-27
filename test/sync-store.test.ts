@@ -411,6 +411,20 @@ describe("connectSync with a store", () => {
     assert.equal(h.submitted.filter((entry) => entry === `${closedId}:2`).length, 1, "the left-behind batch was sent once");
   });
 
+  it("restores an edit made in the same turn as close on an immediate reopen", async (t) => {
+    const h = harness(), db = idb(t);
+    const connect = async () => connectSync(Board, { transport: h.transport(), pollInterval: 0, store: await db.open() });
+    const first = await connect();
+    first.doc.state.items.push("draft");
+    first.close();
+    const next = await connect();
+    t.after(() => next.close());
+    assert.deepEqual(next.doc.state.items.toArray(), ["draft"]);
+    assert.deepEqual(h.submitted, []);
+    assert.equal(await next.sync(), true);
+    assert.equal(h.submitted.length, 1);
+  });
+
   it("releases the store's lock when the client stops", async (t) => {
     const h = harness(), db = idb(t);
     const client = await connectSync(Board, { transport: h.transport(), pollInterval: 0, store: await db.open() });
@@ -441,7 +455,8 @@ describe("connectSync with a store", () => {
     await tick();
     assert.equal(first.status, "gap");
     assert.equal(save.mock.callCount(), 1, "the edit still queues a save");
-    await save.mock.calls[0]!.result;
+    await first.flushLocal();
+    assert.equal(save.mock.callCount(), 1, "flushing during a gap reuses the existing save");
     const saved = decodeClientCheckpoint(Board, await store.load());
     assert.deepEqual(saved, first.doc.checkpoint());
     assert.equal(saved.lastLocalSeq, 1);
@@ -507,6 +522,7 @@ describe("connectSync with a store", () => {
     await entered.promise;
     assert.throws(() => { first.doc.state.items.push("too late"); }, /restart is in progress/);
     await assert.rejects(first.sync(), /restart is in progress/);
+    await assert.rejects(first.flushLocal(), /restart is in progress/);
     await assert.rejects(first.rejectPending(), /restart is in progress/);
     assert.deepEqual(first.doc.checkpoint().pendingBatches, []);
     assert.deepEqual(await store.load(), before);
