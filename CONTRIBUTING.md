@@ -43,7 +43,7 @@ pnpm --dir examples/rich-editor install:browser
 pnpm --dir examples/rich-editor test:browser
 ```
 
-The test uses Chromium's DevTools Protocol to check that candidates stay local, confirmation submits one batch, and cancellation submits none. Use the [Rich Text example](examples/README.md#rich-text-editor) to verify the native input method and candidate window on your platform.
+The test uses Chromium's DevTools Protocol to check that candidates stay local, confirmation submits one batch, and cancellation submits none. It also edits [tables](docs/prosemirror.md#tables) with an input method, the mouse and the clipboard. Use the [Rich Text example](examples/README.md#rich-text-editor) to verify the native input method and candidate window on your platform.
 
 ### Find the relevant tests
 
