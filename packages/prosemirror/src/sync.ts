@@ -658,8 +658,8 @@ export class TextBinding {
         this.writing = true;
         try {
           this.doc.transact(() => {
-            // An empty cell has no place in the Text: its first paragraph is one of its own, whatever others typed in it since.
-            if (offset === undefined) { tables.start(key, after); written = 1; } else written = tables.writer.rebase(started, offset, before, after, change);
+            // The cell was empty, so it had no place in the Text.
+            if (offset === undefined) written = tables.startBefore(key, after); else written = tables.writer.rebase(started, offset, before, after, change);
           });
         } finally { this.writing = false; }
         unsent = written === undefined;

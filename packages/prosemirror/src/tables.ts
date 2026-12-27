@@ -622,8 +622,21 @@ export class TableStore implements TableNodes {
     } });
   }
 
+  /**
+   * Gives a cell that was empty paragraphs before those others wrote in it since. In their run: a run
+   * of its own would only be next to theirs here, and joining the two could put text in another cell.
+   */
+  startBefore(key: string, lines: readonly Line[]): number {
+    const first = this.shown().get(key)?.[0];
+    if (first === undefined) { this.start(key, lines); return 1; }
+    const { at, entry: { line, length } } = first, after = length === 0 ? lines : [...lines, line];
+    this.writer.writeLines(at, [line], after, undefined, false);
+    this.mark(key, at, after);
+    return at;
+  }
+
   /** Gives a cell a first paragraph, and any others, as a run of its own. */
-  start(key: string, lines: readonly Line[]): void {
+  private start(key: string, lines: readonly Line[]): void {
     this.text.insert(0, "\n");
     this.text.formatBlocks(1, 0, CELL, key);
     this.writer.writeLines(1, [EMPTY_LINE], lines, undefined, false);

@@ -353,6 +353,23 @@ describe("composing in a table cell", () => {
     shows("top [你¶other x]", a, b);
   });
 
+  it("keeps that paragraph in its cell when it is joined while a third writer starts another cell", () => {
+    const [a, b] = two([["", ""]]), c = net.writer();
+    a.at(0, 0).compose(["ㄋ"]);
+    b.at(0, 0).run(setBlockType(tableSchema.nodes.heading!, { level: 2 }));
+    b.type("other");
+    b.send();
+    a.receive();
+    c.at(0, 1).type("third");
+    c.send();
+    a.compose(["你"]);
+    a.finish();
+    assert.equal(a.shown, "top [你¶other ·]");
+    assert.deepEqual(tableOf(a).firstChild!.firstChild!.children.map(({ type }) => type.name), ["paragraph", "heading"]);
+    a.view.dispatch(a.state.tr.join(cellBefore(a.state.doc, 0, 0) + 1 + 3));
+    shows("top [你other third]", a, b, c);
+  });
+
   it("hands back the text of a cell that was deleted", () => {
     const [a, b] = two([["one", "two"]]);
     a.at(0, 0).compose(["ㄋ", "你"]);
