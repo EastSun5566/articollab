@@ -411,6 +411,19 @@ const sync = await connectSync(Board, { transport, store });
 
 The store restores the same writer and pending edits after a reload. If another tab holds the store's Web Lock, opening it throws `CheckpointLockedError`. Call `sync.close()` when the writer is done to release the store.
 
+### Switch documents without losing the last edit
+
+Stop accepting edits while you switch. With a `store` or `save` configured, wait for the latest local checkpoint before closing the old document. This works offline, even while a network request is waiting.
+
+```ts
+await sync.flushLocal();
+sync.close();
+```
+
+If the save fails, the first line rejects. Keep the page open and offer to download `JSON.stringify(sync.doc.checkpoint())` for manual recovery. It includes the document, writer session and pending edits. Treat the file as private. A browser can end the page before an asynchronous save finishes, so do this before navigating away.
+
+If the page is already leaving, `sync.close()` still tries to save the latest local edits. For example, if a second edit arrives while the first is being saved, the client keeps the store open to save the second edit after the first. `close()` returns immediately, so use `flushLocal()` first whenever you need confirmation or plan to reopen the same store.
+
 ### Open the same key in several tabs
 
 One stored writer belongs to one tab at a time. Set `slots` to give each tab its own writer and pending edits.
@@ -529,7 +542,7 @@ Presence lives only in the handler's memory: it is not saved, not part of checkp
 | `blocked` | Pending work cannot replay (`doc.replayConflict`) | Receives commits while waiting for the conflict to clear |
 | `read-only` | There are unsent edits, and this writer may [only read](#let-some-people-only-read) now | Receives commits, and sends the edits once it may edit again |
 | `gap` | History no longer covers this writer's watermark, and it could not resume | Stops; pending work and the checkpoint are kept |
-| `failed` | An unrecoverable error | Stops syncing. Inspect `sync.error`. |
+| `failed` | An unrecoverable error | Stops syncing and saving. Disable editing and offer a [draft download](#switch-documents-without-losing-the-last-edit). Inspect `sync.error`. |
 | `closed` | `close()` was called | Later responses are ignored |
 
 A client is `blocked` when the server refused an edit and a later one builds on it. Say a writer adds a List item offline, edits that item and types in a note. If the server refuses the new item, the edit of it can never apply. Call one of these to go on; both need a handler with [`allowRejections`](reference.md#http-handler):
