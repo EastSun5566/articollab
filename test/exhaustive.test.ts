@@ -142,8 +142,8 @@ function check<S extends SchemaShape, V extends object>(scope: Scope<S, V>, edit
 
         const batch = writer.pending.at(-1)!;
         const input = parsed ? decodeClientBatch(schema, json(batch)) : batch;
-        // Refusing the last edit shows nothing that refusing an earlier one does not.
-        refuse = every && (edit < edits || edits === 1) && choices.choose(2) === 1;
+        // Runs of two edits show what refusing the last one does; with three it would only double the runs.
+        refuse = every && (edit < edits || edits < 3) && choices.choose(2) === 1;
         const outcome = refuse ? "refused" : Model.replay([...start, ...commits.map(plain), plain(batch)]).outcomes.at(-1)!;
         steps.push(`the server gets it${outcome === "applied" ? "" : `: ${outcome}`}`);
         if (outcome === "conflict") {
