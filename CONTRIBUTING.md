@@ -49,6 +49,10 @@ The test uses Chromium's DevTools Protocol to check that candidates stay local, 
 
 Before 1.0, prefer one clear API and a short [migration note](docs/upgrading.md#compatibility-before-10) over keeping two ways to do the same thing. For a breaking change, mark the commit with `!` or `BREAKING CHANGE:` and show how to update a caller. A required method can break a hand-written mock even when existing calls still work.
 
+The CI summary lists added, removed and changed public declarations on pull requests. For example, adding `flushLocal()` to `SyncClient` shows up under `@articollab/sync` even though its index only re-exports the interface. To compare locally, install and build both checkouts, then run `pnpm api:diff ../base` with the path to the base checkout.
+
+The report is advisory. It compares declarations directly, so a change inside a referenced helper type can go unnoticed. Review the effect on callers even when the report is empty.
+
 Use `test/saved-data.test.ts` to check old checkpoints and pending edits. For a protocol change, document the rollout order and test what happens to pending work on an unsupported peer.
 
 ### Find the relevant tests
