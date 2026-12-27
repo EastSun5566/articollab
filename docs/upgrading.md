@@ -23,6 +23,12 @@ A runtime that does not know an operation rejects it everywhere it appears, incl
 
 Keep the original checkpoints until you no longer need to roll back. Once saved data contains a new operation, rolling back means restoring those backups, not just installing the old package.
 
+## HTTP catch-up after 0.25
+
+Upgrade either side first. New HTTP clients send `POST batches?since=n`. Older servers answer 204 and the client follows up with a GET. New servers still answer 204 for a POST without `since`. WebSocket messages and stored checkpoints are unchanged.
+
+If your app inspects URLs, match the route by pathname and preserve the query when forwarding. A single POST can now ask `authorize` for both `submit` and `catchUp`. Custom transports that return `Promise<void>` from `submit` still work. If you wrap the method, forward the optional watermark and return its result to save the extra request.
+
 ## Upgrading from 0.24 to 0.25
 
 The protocol, commits and saved data are unchanged. Upgrade clients and servers in either order, and roll back without a backup. Existing code needs no change.

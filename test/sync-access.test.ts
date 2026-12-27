@@ -541,6 +541,20 @@ describe("what a transport says about access", () => {
     assert.equal(sync.readOnly, false);
   });
 
+  it("keeps a newer access event when a submission returns commits", async (t) => {
+    const { server, transport, push } = manual();
+    const sync = await connect(t, { ...transport, async submit(batch, watermark) {
+      assert.equal(watermark, 0);
+      await transport.submit(batch);
+      push().onAccess!({ readOnly: true });
+      return { commits: server.commitsSince(0), readOnly: false };
+    } });
+    sync.doc.state.items.push("a");
+    assert.equal(await sync.sync(), true);
+    assert.equal(sync.readOnly, true);
+    assert.deepEqual(sync.doc.checkpoint().pendingBatches, []);
+  });
+
   it("sends again when the access returned while a refusal was on its way", async (t) => {
     const { state, transport, push, server } = manual();
     const sync = await connect(t, transport);

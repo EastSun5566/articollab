@@ -71,7 +71,8 @@ export interface SyncHandlerOptions<S extends SchemaShape, U = undefined> {
   readonly persist?: { flush(): Promise<void> };
   /**
    * Decides whether the request may perform `action`, for `clientId` when the request names one, and
-   * says who sent it. It finishes before a batch enters the write queue.
+   * says who sent it. Submission is authorized before the batch enters the queue. A POST
+   * requesting commits needs a separate catchUp decision after the save.
    */
   readonly authorize?: (
     request: Request,
@@ -462,13 +463,18 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
         }).finally(() => hooks.error?.(cause));
       }
     },
-    async write(kind, input, allowed) {
+    async write(kind, input, allowed, watermark) {
       let batch: ClientBatch<DocumentOperation<S>>;
       try { batch = decodeClientBatch(schema, input); } catch { return failure(400, "Invalid batch"); }
       const writer = await allowed(kind, batch.clientId);
       if (writer === undefined) return failure(403, "Forbidden");
       // Rejecting only cancels the writer's own unsent edits, so one who may only read can still do it.
       if (writer.readOnly && kind === "submit") return { status: 403, body: { error: READ_ONLY_MESSAGE, code: READ_ONLY } };
+      // A write must not advance a rolled-back server past the writer's watermark.
+      if (watermark !== undefined) {
+        const refused = checkWatermark(watermark);
+        if (refused !== undefined) return refused;
+      }
       const { user } = writer;
       if (closing !== undefined) return failure(503, CLOSED);
       return new Promise<Reply>((resolve) => {
@@ -631,16 +637,17 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
     if (request.method !== method) return error(405, "Method not allowed", { Allow: method });
     const allowed = core.allow(request);
 
-    if (route === "commits" || route === "events") {
+    let watermark: number | undefined;
+    if (route === "commits" || route === "events" || (route === "batches" && url.searchParams.has("since"))) {
       const since = url.searchParams.getAll("since");
       if (since.length !== 1 || !WATERMARK.test(since[0]!)) return error(400, "Expected one non-negative decimal watermark");
-      let watermark = Number(since[0]);
+      watermark = Number(since[0]);
       // A reconnecting EventSource resumes after the last event it received.
       const resumed = request.headers.get("last-event-id");
       if (route === "events" && resumed !== null && WATERMARK.test(resumed)) watermark = Math.max(watermark, Number(resumed));
       if (!Number.isSafeInteger(watermark)) return error(400, "Invalid catch-up watermark");
-      return route === "commits" ? toResponse(await core.catchUp(watermark, protocol, allowed, wantsAccess(request))) :
-        openStream(request, watermark, protocol);
+      if (route === "commits") return toResponse(await core.catchUp(watermark, protocol, allowed, wantsAccess(request)));
+      if (route === "events") return openStream(request, watermark, protocol);
     }
 
     if (request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") {
@@ -669,7 +676,12 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
       }
       return toResponse(await core.register(allowed, request));
     }
-    return toResponse(await core.write(route === "rejections" ? "reject" : "submit", input, allowed));
+    const reply = await core.write(route === "rejections" ? "reject" : "submit", input, allowed, watermark);
+    if (reply.status !== 204 || watermark === undefined) return toResponse(reply);
+    // Read only after the save, through the same authorization and queue as GET commits.
+    // A policy may allow reads only on GET. Leave the writer to make that request.
+    const catchUp = await core.catchUp(watermark, protocol, allowed, true);
+    return toResponse(catchUp.status === 403 ? reply : catchUp);
   }
 
   /** Runs `work` in the write queue, then saves and pushes its changes in the same turn. */

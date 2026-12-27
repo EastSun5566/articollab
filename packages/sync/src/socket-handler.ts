@@ -76,7 +76,7 @@ export interface SyncCore {
   report(cause: unknown): void;
   /** Opens a writer session for `request`, then records it with `registered`. */
   register(allow: Allow, request: Request): Promise<Reply>;
-  write(kind: "submit" | "reject", input: unknown, allow: Allow): Promise<Reply>;
+  write(kind: "submit" | "reject", input: unknown, allow: Allow, watermark?: number): Promise<Reply>;
   /** The commits after `watermark`; with `access`, and whether the writer may only read them. */
   catchUp(watermark: number, protocol: number, allow: Allow, access: boolean): Promise<Reply>;
   /** The current snapshot and how far the server got with `clientId`'s batches, after a history gap. */

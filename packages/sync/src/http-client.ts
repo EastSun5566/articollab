@@ -60,26 +60,41 @@ export function createHttpTransport(options: HttpTransportOptions): SyncTranspor
     return url;
   };
 
-  async function request(path: string, status: number, init: RequestInit = {}, protocol?: number): Promise<string> {
+  async function request(path: string, init: RequestInit = {}, protocol?: number) {
     const headers = new Headers(await options.headers?.());
     new Headers(init.headers).forEach((value, name) => { headers.set(name, value); });
     const response = await fetch(address(path, protocol), { ...init, headers });
-    const message = await response.text(); // Consume every body, including errors.
-    if (response.status !== status) throw readRequestError(response.status, message);
-    return message;
+    return { status: response.status, message: await response.text() };
   }
-  const post = (path: string, status: number, body: unknown, protocol?: number) =>
-    request(path, status, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, protocol);
+  const post = (path: string, body: unknown, protocol?: number) =>
+    request(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, protocol);
+
+  function expect(reply: { status: number; message: string }, status: number): string {
+    if (reply.status !== status) throw readRequestError(reply.status, reply.message);
+    return reply.message;
+  }
 
   return {
-    async register() { return readRegistration(parse(await post("clients", 201, {}), "registration")); },
-    async submit(batch: ClientBatch) { await post("batches", 204, batch, batch.action === undefined ? undefined : SYNC_PROTOCOL); },
-    async reject(batch: ClientBatch) { await post("rejections", 204, batch); },
-    async publishPresence(clientId: string, state: JsonValue | null) { await post("presence", 204, { clientId, state }); },
-    async commitsSince(watermark: number) {
-      return parse(await request(`commits?since=${watermark}&${ACCESS_PARAMETER}=1`, 200), "catch-up");
+    async register() { return readRegistration(parse(expect(await post("clients", {}), 201), "registration")); },
+    async submit(batch: ClientBatch, watermark?: number) {
+      const path = watermark === undefined ? "batches" : `batches?since=${watermark}`;
+      const reply = await post(path, batch, batch.action === undefined ? undefined : SYNC_PROTOCOL);
+      if (watermark === undefined || reply.status === 204) {
+        expect(reply, 204);
+        return undefined;
+      }
+      const input = parse(expect(reply, 200), "catch-up");
+      if (!isJsonObject(input) || typeof input.readOnly !== "boolean" || !("commits" in input)) {
+        throw new SyncResponseError("Invalid submission response");
+      }
+      return { commits: input.commits, readOnly: input.readOnly };
     },
-    async resume(clientId: string) { return readResume(parse(await post("resume", 200, { clientId }), "resume")); },
+    async reject(batch: ClientBatch) { expect(await post("rejections", batch), 204); },
+    async publishPresence(clientId: string, state: JsonValue | null) { expect(await post("presence", { clientId, state }), 204); },
+    async commitsSince(watermark: number) {
+      return parse(expect(await request(`commits?since=${watermark}&${ACCESS_PARAMETER}=1`), 200), "catch-up");
+    },
+    async resume(clientId: string) { return readResume(parse(expect(await post("resume", { clientId }), 200), "resume")); },
     subscribe(watermark: number, handlers: SyncSubscription) {
       const abort = new AbortController();
       void (async () => {
