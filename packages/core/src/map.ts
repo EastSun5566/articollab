@@ -4,7 +4,7 @@ import { isJsonObject, jsonEquals, validateJsonValue } from "./json.ts";
 import { checkPayload, PayloadValidationError, type PayloadSchema } from "./payload.ts";
 import { CollectionObservers, type ObserverTargets } from "./observe.ts";
 import { compareKeys, MapIndex, MapIndexes } from "./map-index.ts";
-import { isRank, rankBetween } from "./rank.ts";
+import { rankInto } from "./rank.ts";
 
 export interface MapSetOperation<
   Path extends string = string,
@@ -486,17 +486,11 @@ export class RuntimeMap<T extends JsonValue> implements MapCollection<T> {
     requireKey(key);
     const keys = this.group(index, name), here = keys.indexOf(key);
     const target = before === null ? -1 : keys.indexOf(before), end = target === -1 ? keys.length : target;
-    // Any writer can store any string: skip what is not a rank, and keep equal ones on one side.
-    const rankAt = (at: number, below: string | null): string | null => {
+    return rankInto((at) => {
       const rank = index.orderOf(this.current.get(keys[at]!)!);
       if (typeof rank !== "string") throw new TypeError("rankIn() needs an index whose order is a string");
-      return isRank(rank) && (below === null || rank < below) ? rank : null;
-    };
-    let high: string | null = null, low: string | null = null;
-    for (let at = end; high === null && at < keys.length; at++) if (at !== here) high = rankAt(at, null);
-    for (let at = end - 1; low === null && at >= 0; at--) if (at !== here) low = rankAt(at, high);
-    const current = here === -1 ? null : rankAt(here, high);
-    return current !== null && (low === null || low < current) ? current : rankBetween(low, high, key);
+      return rank;
+    }, keys.length, here, end, key);
   }
 
   toObject(): Record<string, T> {

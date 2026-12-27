@@ -92,6 +92,11 @@ export interface CounterMapSchema {
   readonly kind: "counterMap";
 }
 
+/** The paragraph attribute that names the table cell a paragraph belongs to. */
+export const CELL = "cell";
+/** Internal: the Texts from `defineTables()`, whose paragraphs belong to cells. Undo keeps cells apart in them. */
+export const cellTexts = new WeakSet<CollectionSchema>();
+
 export type CollectionSchema = ValueSchema | ListSchema | TextSchema<MarkShape, BlockShape, EmbedShape> | MapSchema | CounterSchema | CounterMapSchema;
 
 export type SchemaShape = Record<string, CollectionSchema>;

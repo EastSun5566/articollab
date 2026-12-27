@@ -36,6 +36,23 @@ export function rankBetween(low: string | null, high: string | null, key: string
   return placeBetween(low, high) + keyDigits(key);
 }
 
+/**
+ * A rank for `key` at place `end` among `count` ranks in order, where `here` is its own place, or -1.
+ * It keeps its rank if that fits there. Any writer can store any string: what is not a rank is
+ * skipped, and equal ones are kept on one side.
+ */
+export function rankInto(rankOf: (at: number) => string, count: number, here: number, end: number, key: string): string {
+  const rankAt = (at: number, below: string | null): string | null => {
+    const rank = rankOf(at);
+    return isRank(rank) && (below === null || rank < below) ? rank : null;
+  };
+  let high: string | null = null, low: string | null = null;
+  for (let at = end; high === null && at < count; at++) if (at !== here) high = rankAt(at, null);
+  for (let at = end - 1; low === null && at >= 0; at--) if (at !== here) low = rankAt(at, high);
+  const current = here === -1 ? null : rankAt(here, high);
+  return current !== null && (low === null || low < current) ? current : rankBetween(low, high, key);
+}
+
 /** Digits that sort between `low` and `high` whatever follows them. */
 function placeBetween(low: string | null, high: string | null): string {
   if (low === null && high === null) return "a0";

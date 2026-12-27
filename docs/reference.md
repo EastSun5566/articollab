@@ -21,7 +21,7 @@ Private implementation details, exact runtime error wording, performance figures
 
 ## Public API
 
-Import from `"@articollab/core"`, and [`testRules()`](#testing-the-rules) from `"@articollab/core/testing"`; internal modules and example helpers are not package entrypoints. The factories are the recommended starting point. `ClientDocument` and `ServerDocument` constructors take the same schema/options as their factories; `DocumentSchema` is the exported schema container.
+Import from `"@articollab/core"`, [`defineTables()`](#tables) from `"@articollab/core/tables"` and [`testRules()`](#testing-the-rules) from `"@articollab/core/testing"`; internal modules and example helpers are not package entrypoints. The factories are the recommended starting point. `ClientDocument` and `ServerDocument` constructors take the same schema/options as their factories; `DocumentSchema` is the exported schema container.
 
 | API | Purpose |
 | --- | --- |
@@ -49,6 +49,7 @@ Import from `"@articollab/core"`, and [`testRules()`](#testing-the-rules) from `
 | `moveBlocks(index, count, to)` on Text | Move paragraphs, with their marks, embeds and attributes, to right before another paragraph or to the end. |
 | `doc.state.items.observe(listener)` | Opt-in visible List moves, splices and in-place sets; returns an unsubscribe function. |
 | `defineIndex({ by, order? })`, `defineIndex({ by, compare })` | Describes how to group and order a Map's keys for its `group()`; see [Map](#map). |
+| `defineTables(options?)` from `"@articollab/core/tables"` | Tables that several people edit at once: the collections that hold them, and how to read and change one; see [Tables](#tables). |
 | `rankBetween(low, high, key)` | A string that sorts between two others, for ordering by hand; see [Map](#map). |
 | `doc.state.settings.observe(listener)` | Opt-in visible Map sets and deletes, with previous values; returns an unsubscribe function. |
 | `doc.state.votes.observe(listener)` | Opt-in visible `counterMap()` changes, each key's new and previous count; returns an unsubscribe function. |
@@ -321,6 +322,40 @@ Edge cases:
 - Cursors and insertion anchors name positions, so a cursor bound to a moved element stays at its old gap.
 - `assertClientBatchNamespace` checks `position` like an insertion ID.
 
+#### Tables
+
+`defineTables({ marks?, blocks?, embeds? })`, from `"@articollab/core/tables"`, takes what `text()` takes, for the text in cells. The editors do not show these tables yet.
+
+```ts
+import { defineDocument, text } from "@articollab/core";
+import { defineTables } from "@articollab/core/tables";
+
+const tables = defineTables();
+const Note = defineDocument({ body: text({ embeds: { table: {} } }), ...tables.collections });
+```
+
+- `tables.collections` holds `tables`, a Map with a rank for each row and column, and `tableCells`, a Text with the paragraphs of every cell. All tables of a document share them. Change them only through `open()`.
+- `tables.open(state, id)` returns a table to change, in a transaction, an action or `server.write()`. `tables.read(state, id)` returns one that can only be read, also in a check. Both always show the current document. A table exists as soon as it has a row or a column.
+
+| On a table | |
+| --- | --- |
+| `rows`, `columns` | The IDs, in order, as frozen arrays. |
+| `headerRows`, `headerColumns` | The IDs of those added with `header: true`. |
+| `text(row, column)`, `toArray()` | The text of one cell, or of all of them row by row. `"\n"` separates paragraphs. An empty cell reads `""`, and so does one that is not there. |
+| `addRow(id, { before?, header? })`, `addColumn(…)` | Adds one before another, or last. Throws if the ID is there already. |
+| `moveRow(id, before)`, `moveColumn(id, before)` | Moves one before another; `null` makes it the last. Throws if `id` is not there. |
+| `deleteRow(id)`, `deleteColumn(id)` | Deletes one, if it is there. |
+| `setText(row, column, value)` | Replaces the text of a cell. What stays the same at its start and end keeps its marks and embeds. Throws if the row or column is not there. |
+
+- IDs of tables, rows and columns are nonempty strings without `"/"`, and the caller makes them. In an action, pass them as arguments: `run` executes twice.
+- A cell is a row and a column, so nothing creates it: a row and a column added at the same time have their cell.
+- The text of a deleted row or column stays in the document, and undo brings it back. Nothing removes it yet.
+- Concurrent `setText()` calls on one cell in plain edits keep what both inserted. In an action, the last one the server runs replaces the text.
+- Two writers who fill an empty cell at the same time each make a paragraph.
+- Moving a row or column that another writer deleted first rejects the batch, as for a Map `update()`.
+- If two writers each delete one of the last two columns, no column is left. A [check](server-wire.md#check-the-result) can refuse the second delete.
+- An undo manager with `paths` needs both `tables` and `tableCells`. For what undo keeps in a cell, see [Undoing](#undoing).
+
 ### Mutations, transactions and events
 
 #### Batches
@@ -555,6 +590,7 @@ A non-number option throws `TypeError`, and an out-of-range one `RangeError`. A 
 | Paragraph attributes | the paragraph still exists and still has the value the step left for that key | `text/block` of the earlier value; a joined paragraph that undo splits again gets its attributes back |
 | Text marks | an element still has the value the step left for that key; text typed into the mark since follows its neighbor | `text/mark` over the step's own range with the most common earlier value, so the old mark stops expanding, then `text/mark` on exactly each run that needs another value |
 
+- In the cells of [tables](#tables), a line break the step inserted stays while it keeps the text of two cells apart. So when others typed in a cell the step started, their text stays in that cell. An emptied cell reads as `""`.
 - All writes of one undo form one transaction, so one batch, except in a [step with actions](#undoing-an-action) or when a pending counter edit needs a later correction.
 - For each Counter or CounterMap key, the manager replaces each batch's local addition with the amount the server committed. A refusal contributes zero. A reset that removed 5 on the server restores 5, even if the page showed only 2.
 - If you undo before the answer, the first batch reverses what you saw. If the server accepts that undo as sent but kept a different amount of the original edit, the manager sends the difference in a separate batch. For example, after +5 became +2 and the server accepted −5, it sends +3. If you already redid the edit and the server accepts the +5 redo, that cancels the −5 and leaves +2 without a correction. The server can refuse a correction. A refused or rewritten plain undo gets no automatic retry.

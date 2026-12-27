@@ -27,7 +27,7 @@ jobs:
             tests: '{cursor,cursor-range,interleaving,list-observe,map-observe,reconciliation-change,server-log,sync-client,sync-push,text-observe}'
           - name: collections
             seeds: 2000
-            tests: '{actions-fuzz,map-index-fuzz,map-merge-fuzz,map-update-fuzz,prosemirror-fuzz,rebase-fuzz,restore-fuzz}'
+            tests: '{actions-fuzz,map-index-fuzz,map-merge-fuzz,map-update-fuzz,prosemirror-fuzz,rebase-fuzz,restore-fuzz,tables}'
           # A seed of these takes seconds.
           - name: text
             seeds: 200
