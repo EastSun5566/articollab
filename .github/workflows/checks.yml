@@ -40,6 +40,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
 
       - name: Lint GitHub Actions workflows
         if: matrix.full
@@ -72,6 +73,19 @@ jobs:
         run: pnpm check
         env:
           ARTICOLLAB_POSTGRES_URL: postgresql://postgres:articollab@localhost:5432/postgres
+
+      # On a pull request the checkout is the test merge. Its first parent is the base.
+      - name: Report public TypeScript changes
+        if: matrix.full && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          base="$RUNNER_TEMP/api-base"
+          git worktree add --detach "$base" "$BASE_SHA"
+          pnpm --dir "$base" install --frozen-lockfile --ignore-scripts
+          pnpm --dir "$base" build
+          pnpm --silent api:diff "$base" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Test and typecheck on the minimum supported Node.js major
         if: ${{ !matrix.full }}
