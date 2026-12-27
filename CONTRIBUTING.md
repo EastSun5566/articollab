@@ -51,6 +51,8 @@ Before 1.0, prefer one clear API and a short [migration note](docs/upgrading.md#
 
 Use `test/saved-data.test.ts` to check old checkpoints and pending edits. For a protocol change, document the rollout order and test what happens to pending work on an unsupported peer.
 
+After building, run `node --test test/sync-releases.test.ts` to try both upgrade orders over HTTP and WebSocket. The test uses published `core` and `sync` pairs pinned as dev dependencies. It covers ordinary edits, actions on 0.24 and 0.25, and resending a pending action after a 0.20 server upgrades. These cases check specific rollout paths. They do not guarantee every feature works across releases.
+
 ### Find the relevant tests
 
 - Collections, transactions and callbacks: `runtime.test.ts`, `list.test.ts`, `text.test.ts`, `text-marks.test.ts`, `text-blocks.test.ts`, `text-observe.test.ts`, `map.test.ts`, `counter.test.ts`, `payload.test.ts`.
