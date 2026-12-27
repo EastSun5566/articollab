@@ -1,6 +1,3 @@
 packages:
   - 'packages/*'
   - 'examples/*'
-minimumReleaseAgeExclude:
-  - '@articollab/core@0.25.0'
-  - '@articollab/sync@0.25.0'
