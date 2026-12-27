@@ -2,14 +2,14 @@ import { Plugin, PluginKey, type EditorState, type Transaction } from "prosemirr
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
 
 import type { CursorRange } from "@articollab/core";
-import { bindingOf, isFromText } from "./sync.ts";
+import { bindingOf, isFromText, type CursorSelection } from "./sync.ts";
 
 /** A range of the Text to mark in the editor, such as the text a comment thread is about. */
 export interface Highlight {
   /** Names the highlight: `highlightsAt` returns it, and its element has it as `data-highlight-id`. */
   readonly id: string;
-  /** Where it is, from `text.rangeAt()`. */
-  readonly range: CursorRange;
+  /** Where it is, from `text.rangeAt()`. For text in a table cell, a selection from `selectionCursors()`. */
+  readonly range: CursorRange | CursorSelection;
   /** A class added to this highlight's element, after the plugin's own. */
   readonly class?: string;
 }

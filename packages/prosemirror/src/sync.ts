@@ -2,34 +2,20 @@ import { Node, type Fragment, type Schema } from "prosemirror-model";
 import { Plugin, PluginKey, Selection, TextSelection, type Command, type EditorState, type Transaction } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 
-import type { ClientDocument, Cursor, JsonValue, SchemaShape, TextChangeEvent, TextSchema, UndoManager } from "@articollab/core";
-import {
-  basicMapping, EMBED_CHARACTER, lineLength, ownValue, sameJson, TextShape, textLines, type Attributes, type Embed, type Line, type TextMapping,
-} from "./mapping.ts";
+import type { ClientDocument, Cursor, SchemaShape, TextChangeEvent, TextSchema, UndoManager } from "@articollab/core";
+import { collectionSchema } from "@articollab/core/adapter";
+import { basicMapping, EMBED_CHARACTER, lineLength, sameJson, TABLE, TextShape, textLines, type Attributes, type Line, type TextMapping } from "./mapping.ts";
+import { mergesCells, sameTables, TableStore, type AnyTables } from "./tables.ts";
+import { codePoints, isEmbed, LineWriter, splice, textLength, type Gap, type SyncedText } from "./writer.ts";
 
 /** A selection as two cursors; `from === to` is a caret. */
 export interface CursorSelection {
   readonly from: Cursor;
   readonly to: Cursor;
-}
-
-/** The part of a Text the binding reads and writes. */
-interface SyncedText {
-  readonly length: number;
-  insert(index: number, value: string): void;
-  insertEmbed(index: number, key: string, value: JsonValue): void;
-  setEmbed(index: number, value: JsonValue): void;
-  delete(index: number, count?: number): void;
-  format(index: number, count: number, key: string, value: JsonValue | null): void;
-  formatBlocks(index: number, count: number, key: string, value: JsonValue | null): void;
-  moveBlocks(index: number, count: number, to: number): void;
-  toDelta(index?: number, count?: number): readonly { readonly insert: string | Attributes; readonly attributes?: Attributes }[];
-  attributesAt(index: number): Attributes;
-  blockAt(index: number): Attributes;
-  blocks(index?: number, count?: number): readonly { readonly index: number; readonly length: number; readonly attributes: Attributes }[];
-  cursorAt(index: number, bind?: "left" | "right"): Cursor;
-  cursorIndex(cursor: Cursor): number | undefined;
-  observe(listener: (event: TextChangeEvent) => void): () => void;
+  /** The table cell the selection is in, as `<table>/<row>/<column>`: `from` and `to` are then in the Text of the cells. */
+  readonly cell?: string;
+  /** Two opposite corners of a selection of whole cells: `from` and `to` are then around the table. */
+  readonly cells?: { readonly from: string; readonly to: string };
 }
 
 /** The document a binding writes through: its Text, transactions and replay state. */
@@ -43,6 +29,11 @@ interface SyncedDocument {
 export interface TextSyncOptions {
   /** Which nodes and marks stand for the Text's lines; `basicMapping` by default. */
   readonly mapping?: TextMapping;
+  /**
+   * What `defineTables()` returned for this document, to show and edit its tables where the Text has a
+   * `table` embed. The schema needs the nodes of prosemirror-tables, made with `withTableIds()`.
+   */
+  readonly tables?: AnyTables;
   /** Ends an undo step around a confirmed input method composition, so it is a step of its own. */
   readonly history?: UndoManager;
   /** Whether local edits may be written now; an edit is refused while it returns false. */
@@ -66,77 +57,6 @@ interface SyncState {
   readonly fromText: boolean;
 }
 
-/**
- * What each element of some lines compares as, with "\n" between lines: a code point, or for an
- * embed U+FFFC and its key. So an embed of one kind becomes one of another by a deletion and an
- * insertion, but a new value does not.
- */
-function codePoints(lines: readonly Line[]): string[] {
-  const points: string[] = [];
-  for (const [index, line] of lines.entries()) {
-    if (index > 0) points.push("\n");
-    for (const run of line.runs) {
-      if ("embed" in run) points.push(EMBED_CHARACTER + run.embed.key);
-      else for (const point of run.text) points.push(point);
-    }
-  }
-  return points;
-}
-
-/** Each element's marks, with `undefined` for the "\n" between lines. */
-function pointMarks(lines: readonly Line[]): (Attributes | undefined)[] {
-  const marks: (Attributes | undefined)[] = [];
-  for (const [index, line] of lines.entries()) {
-    if (index > 0) marks.push(undefined);
-    for (const run of line.runs) {
-      if ("embed" in run) marks.push(run.marks);
-      else for (const _ of run.text) marks.push(run.marks);
-    }
-  }
-  return marks;
-}
-
-/** The embeds of some lines by element index, as `codePoints` counts. */
-function embedsOf(lines: readonly Line[]): Map<number, Embed> {
-  const embeds = new Map<number, Embed>();
-  let element = 0;
-  for (const [index, line] of lines.entries()) {
-    if (index > 0) element++;
-    for (const run of line.runs) {
-      if ("embed" in run) embeds.set(element++, run.embed);
-      else for (const _ of run.text) element++;
-    }
-  }
-  return embeds;
-}
-
-/** Whether a token stands for an embed, not for a code point, which is at most two UTF-16 units and never U+FFFC and more. */
-function isEmbed(token: string): boolean {
-  return token.length > 1 && token.startsWith(EMBED_CHARACTER);
-}
-
-/**
- * The one replacement that turns `before` into `after`: `count` code points from `index` become
- * `insert`. An insertion or deletion within a run of equal elements could be at any place in the
- * run; with `caret`, the element gap of the caret after the edit, it is where the caret is, so that
- * deleting one of two equal embeds deletes the one the user deleted.
- */
-function splice(before: readonly string[], after: readonly string[], caret?: number) {
-  let prefix = 0;
-  while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) prefix++;
-  let suffix = 0;
-  while (suffix < before.length - prefix && suffix < after.length - prefix &&
-    before[before.length - 1 - suffix] === after[after.length - 1 - suffix]) suffix++;
-  let index = prefix;
-  const count = before.length - prefix - suffix, length = after.length - prefix - suffix;
-  if (caret !== undefined && (count === 0) !== (length === 0)) {
-    // The longest common prefix puts the edit last in the run: move it back toward the caret.
-    const changed = count === 0 ? after : before, size = count + length, target = count === 0 ? caret - length : caret;
-    while (index > target && index > 0 && changed[index - 1] === changed[index - 1 + size]) index--;
-  }
-  return { index, count, insert: after.slice(index, index + length) };
-}
-
 /** A fragment's nodes, so that nodes cross between copies of prosemirror-model as an array. */
 function children(fragment: Fragment): Node[] {
   const nodes: Node[] = [];
@@ -147,11 +67,6 @@ function children(fragment: Fragment): Node[] {
 /** Whether a fragment holds exactly `nodes`. */
 function holds(fragment: Fragment, nodes: readonly Node[]): boolean {
   return fragment.childCount === nodes.length && nodes.every((node, index) => node.eq(fragment.child(index)));
-}
-
-/** The length in elements of some lines joined by line breaks. */
-function textLength(lines: readonly Line[]): number {
-  return lines.reduce((sum, line) => sum + lineLength(line), 0) + Math.max(0, lines.length - 1);
 }
 
 /**
@@ -266,6 +181,8 @@ function lineAt(lines: readonly Line[], offset: number, element: number): number
 /** Keeps one editor and one Text in step; created when the plugin's view starts. */
 export class TextBinding {
   readonly shape: TextShape;
+  readonly tables: TableStore | undefined;
+  private readonly writer: LineWriter;
   private readonly text: SyncedText;
   private readonly doc: SyncedDocument;
   private readonly options: TextSyncOptions;
@@ -277,7 +194,12 @@ export class TextBinding {
   /** The selection as cursors, kept current so a change from elsewhere can put it back on the same text. */
   selection: CursorSelection | undefined;
   private composition: {
-    readonly base: Node; readonly from: number; readonly gaps: readonly { left: Cursor; right: Cursor }[];
+    /**
+     * The table cell it is in, if any: `from` and `gaps` are then in the Text of the cells. `offset` is where
+     * the cell's text started there, less what other cells hold in between; undefined for a cell nobody typed in.
+     */
+    readonly cell: { readonly key: string; readonly offset: number | undefined } | undefined;
+    readonly base: Node; readonly from: number; readonly gaps: readonly Gap[];
     readonly selection: CursorSelection | undefined; incoming: boolean; cancelled: boolean;
   } | undefined;
   private ending: ReturnType<typeof setTimeout> | undefined;
@@ -286,7 +208,10 @@ export class TextBinding {
     this.doc = doc;
     this.text = text;
     this.options = options;
-    this.shape = new TextShape(schema, options.mapping ?? basicMapping);
+    const mapping = options.mapping ?? basicMapping;
+    this.tables = options.tables === undefined ? undefined : new TableStore(options.tables, doc.state, schema, mapping);
+    this.shape = new TextShape(schema, mapping, this.tables);
+    this.writer = new LineWriter(text, this.shape);
   }
 
   get failed(): boolean { return this.failure !== undefined; }
@@ -310,7 +235,11 @@ export class TextBinding {
 
   attach(view: EditorView): void {
     this.view = view;
-    this.stop = this.text.observe((event) => { this.received(event); });
+    const stops = [
+      this.text.observe((event) => { this.received(() => { this.apply(view, event); }); }),
+      this.tables?.observe(() => { this.received(() => { this.showTables(view); }); }),
+    ];
+    this.stop = () => { for (const stop of stops) stop?.(); };
     // Show the Text if the editor started from something else.
     const standard = this.shape.doc(textLines(this.text));
     if (!standard.eq(view.state.doc)) this.show(view, standard);
@@ -327,6 +256,19 @@ export class TextBinding {
 
   /** The selection of `state` as cursors; its document must show the Text. */
   cursorsOf(state: Pick<EditorState, "doc" | "selection">): CursorSelection {
+    const { tables } = this, corners = tables?.corners(state.selection);
+    if (corners !== undefined) {
+      const at = this.shape.elementAt(state.doc, corners.table.pos);
+      return { from: this.text.cursorAt(at, "right"), to: this.text.cursorAt(at + 1), cells: { from: corners.from, to: corners.to } };
+    }
+    const inside = tables?.cellAt(state.doc, state.selection.from);
+    if (tables !== undefined && inside !== undefined && tables.cellAt(state.doc, state.selection.to)?.key === inside.key) {
+      const { key, cell, start: base } = inside;
+      const from = tables.shape.elementAt(cell, state.selection.from - base), to = tables.shape.elementAt(cell, state.selection.to - base);
+      if (from !== to) return { from: tables.cursor(key, from, "right"), to: tables.cursor(key, to), cell: key };
+      const caret = tables.cursor(key, from);
+      return { from: caret, to: caret, cell: key };
+    }
     const start = this.shape.elementAt(state.doc, state.selection.from), end = this.shape.elementAt(state.doc, state.selection.to);
     if (start === end) {
       const caret = this.text.cursorAt(start);
@@ -337,10 +279,27 @@ export class TextBinding {
 
   /** A selection's current positions in `doc`, or undefined while an anchor is unknown here. */
   resolve(cursors: CursorSelection, doc: Node): { from: number; to: number } | undefined {
+    if (cursors.cells !== undefined) {
+      const cells = this.cellsOf(cursors, doc), last = cells.at(-1);
+      return last === undefined ? undefined : { from: cells[0]!.pos, to: last.pos + last.node.nodeSize };
+    }
+    if (cursors.cell !== undefined) {
+      const { tables } = this, cell = tables?.cell(doc, cursors.cell);
+      if (tables === undefined || cell === undefined) return undefined;
+      const from = tables.element(cursors.cell, cursors.from), to = tables.element(cursors.cell, cursors.to);
+      if (from === undefined || to === undefined) return undefined;
+      const place = (element: number) => cell.pos + 1 + tables.shape.positionAt(cell.node, element);
+      return { from: place(Math.min(from, to)), to: place(Math.max(from, to)) };
+    }
     const from = this.text.cursorIndex(cursors.from), to = this.text.cursorIndex(cursors.to);
     if (from === undefined || to === undefined) return undefined;
     // A deleted selection collapses instead of inverting.
     return { from: this.shape.positionAt(doc, Math.min(from, to)), to: this.shape.positionAt(doc, Math.max(from, to)) };
+  }
+
+  /** The whole cells a selection holds, with the position right before each; none for a selection of text. */
+  cellsOf({ cells }: CursorSelection, doc: Node): readonly { readonly node: Node; readonly pos: number }[] {
+    return cells === undefined ? [] : this.tables?.rectangle(doc, cells.from, cells.to) ?? [];
   }
 
   /** Replaces the editor's document with `target`, keeping the selection on the same text. */
@@ -350,91 +309,29 @@ export class TextBinding {
     this.dispatchFromText(view, tr);
   }
 
+  /** Shows what changed in the tables. */
+  private showTables(view: EditorView): void {
+    const { tr } = view.state;
+    this.tables?.show(tr);
+    if (tr.docChanged) this.dispatchFromText(view, tr);
+  }
+
   private dispatchFromText(view: EditorView, tr: Transaction): void {
+    // All tables, as the selection's cursors are placed in what the document holds now.
+    this.tables?.show(tr);
     this.restoreSelection(tr);
     view.dispatch(tr.setMeta(syncKey, "text").setMeta("addToHistory", false));
   }
 
   private restoreSelection(tr: Transaction): void {
     const range = this.selection === undefined ? undefined : this.resolve(this.selection, tr.doc);
-    if (range !== undefined) tr.setSelection(TextSelection.between(tr.doc.resolve(range.from), tr.doc.resolve(range.to)));
+    const cells = this.selection?.cells, anchor = cells && this.tables?.cell(tr.doc, cells.from), head = cells && this.tables?.cell(tr.doc, cells.to);
+    if (anchor !== undefined && head !== undefined) selectCells(tr, anchor.pos, head.pos);
+    else if (range !== undefined) tr.setSelection(TextSelection.between(tr.doc.resolve(range.from), tr.doc.resolve(range.to)));
     this.selection = this.cursorsOf(tr);
   }
 
   // Local edits.
-
-  /** Formats `want` from `offset` where the Text's marks there now, `have`, differ: one format per run. */
-  private formatRuns(want: readonly (Attributes | undefined)[], have: readonly (Attributes | undefined)[], offset: number): void {
-    for (const key of Object.keys(this.shape.mapping.marks)) {
-      for (let index = 0; index < want.length;) {
-        const wanted = ownValue(want[index], key), had = ownValue(have[index], key);
-        if (want[index] === undefined || sameJson(wanted ?? null, had ?? null)) { index++; continue; }
-        let end = index + 1;
-        while (end < want.length && want[end] !== undefined && sameJson(ownValue(want[end], key) ?? null, wanted ?? null) &&
-          !sameJson(ownValue(have[end], key) ?? null, wanted ?? null)) end++;
-        this.text.format(offset + index, end - index, key, wanted ?? null);
-        index = end;
-      }
-    }
-  }
-
-  /**
-   * Writes `after` over the Text's `before` lines at element `offset`, in the current transaction.
-   * Returns whether the Text's lines there hold an embed.
-   */
-  private writeLines(offset: number, before: readonly Line[], after: readonly Line[], caret: number | undefined, plain: boolean): boolean {
-    const beforePoints = codePoints(before);
-    const change = splice(beforePoints, codePoints(after), caret === undefined ? undefined : caret - offset);
-    if (plain && change.count === 0 && change.insert.length > 0 &&
-      change.index > 0 && change.index < beforePoints.length && beforePoints.length === this.text.length) {
-      // A mapped attribute can be hidden in a plain paragraph, such as an indent outside a list.
-      const block = this.text.blockAt(0), line = after[0]!;
-      if (this.shape.keys().blocks.every((key) => this.shape.sameAttribute(key, line.attributes[key], block[key]))) {
-        this.text.insert(change.index, change.insert.join(""));
-        // Hidden marks can expand from tombstones into the new text. Existing elements keep their marks.
-        const wantedMarks = change.insert.map(() => line.runs[0]!.marks);
-        const actualMarks = change.insert.map((_, index) => this.text.attributesAt(change.index + index));
-        this.formatRuns(wantedMarks, actualMarks, change.index);
-        return false;
-      }
-    }
-    const wanted = embedsOf(after);
-    if (change.count > 0) this.text.delete(offset + change.index, change.count);
-    if (wanted.size === 0) {
-      if (change.insert.length > 0) this.text.insert(offset + change.index, change.insert.join(""));
-    } else {
-      // Runs of text in one insertion, and each embed in one of its own.
-      let at = offset + change.index, run = "", length = 0;
-      const flush = () => { if (length > 0) this.text.insert(at, run); at += length; run = ""; length = 0; };
-      for (const [position, token] of change.insert.entries()) {
-        const embed = wanted.get(change.index + position);
-        if (embed === undefined) { run += token; length++; continue; }
-        flush();
-        this.text.insertEmbed(at++, embed.key, embed.value);
-      }
-      flush();
-    }
-    const now = textLines(this.text, offset, textLength(after)), current = embedsOf(now);
-    // An embed whose node changed in place keeps its element and takes the new value.
-    for (const [index, embed] of current) {
-      const want = wanted.get(index);
-      if (want !== undefined && want.key === embed.key && !sameJson(want.value, embed.value)) this.text.setEmbed(offset + index, want.value);
-    }
-    this.formatRuns(pointMarks(after), pointMarks(now), offset);
-    // Paragraph attributes: each line against the Text's line at the same place. Keys the mapping
-    // does not use stay as they are.
-    let start = offset;
-    const keys = this.shape.keys().blocks;
-    for (const [index, line] of after.entries()) {
-      const have = now[index]?.attributes ?? {};
-      for (const key of keys) {
-        const value = line.attributes[key];
-        if (!this.shape.sameAttribute(key, value, have[key])) this.text.formatBlocks(start, 0, key, value ?? null);
-      }
-      start += lineLength(line) + 1;
-    }
-    return current.size > 0;
-  }
 
   /** The lines of children `[from, to)` of `doc`. */
   private windowLines(doc: Node, from: number, to: number): Line[] {
@@ -476,6 +373,23 @@ export class TextBinding {
   }
 
   private writeChange(before: Node, after: Node, head: number | undefined, allowPlainInsertion: boolean): ReturnType<TextBinding["write"]> {
+    const { tables } = this;
+    let shown: ReturnType<TextBinding["writeText"]>;
+    this.writing = true;
+    try {
+      this.doc.transact(() => {
+        tables?.write(before, after, head);
+        shown = this.writeText(before, after, head, allowPlainInsertion);
+      });
+    } finally { this.writing = false; }
+    return shown?.();
+  }
+
+  /**
+   * Writes the change to the Text itself, which holds a table as one embed, in the current transaction.
+   * Returns how to find what `write` does, for after it, where the written part holds an embed.
+   */
+  private writeText(before: Node, after: Node, head: number | undefined, allowPlainInsertion: boolean): (() => ReturnType<TextBinding["write"]>) | undefined {
     const window = changedWindow(before, after);
     if (window === undefined) return undefined;
     let oldLines = this.windowLines(before, window.from, window.toA);
@@ -494,25 +408,20 @@ export class TextBinding {
     const move = lineMove(oldLines, newLines, caret === undefined ? undefined : lineAt(newLines, offset, caret));
     const plain = move === undefined && allowPlainInsertion && this.plainParagraph(before) && this.plainParagraph(after) &&
       before.firstChild!.sameMarkup(after.firstChild!);
-    let embeds = false;
-    this.writing = true;
-    try {
-      this.doc.transact(() => {
-        let base = oldLines;
-        if (move !== undefined) {
-          const first = this.linesBefore(before, from);
-          this.text.moveBlocks(first + move.index, move.count, first + move.to);
-          // What else changed, such as the attributes of a paragraph dropped into a list.
-          base = movedLines(oldLines, move);
-        }
-        embeds = this.writeLines(offset, base, newLines, caret, plain);
-      });
-    } finally { this.writing = false; }
+    let base = oldLines;
+    if (move !== undefined) {
+      const first = this.linesBefore(before, from);
+      this.text.moveBlocks(first + move.index, move.count, first + move.to);
+      // What else changed, such as the attributes of a paragraph dropped into a list.
+      base = movedLines(oldLines, move);
+    }
     // Only a Text with embeds can show otherwise than the editor's own lines.
-    if (!embeds) return undefined;
-    const nodes = this.shape.nodes(textLines(this.text, offset, textLength(newLines))), layout = this.shape.layout(after);
-    const fromPos = layout.positions[from] ?? 0, toPos = to < after.childCount ? layout.positions[to]! : after.content.size;
-    return holds(after.slice(fromPos, toPos).content, nodes) ? undefined : { from: fromPos, to: toPos, nodes };
+    if (!this.writer.writeLines(offset, base, newLines, caret, plain)) return undefined;
+    return () => {
+      const nodes = this.shape.nodes(textLines(this.text, offset, textLength(newLines))), layout = this.shape.layout(after);
+      const fromPos = layout.positions[from] ?? 0, toPos = to < after.childCount ? layout.positions[to]! : after.content.size;
+      return holds(after.slice(fromPos, toPos).content, nodes) ? undefined : { from: fromPos, to: toPos, nodes };
+    };
   }
 
   /** The standard shape of what changed from `before` to `after`, or undefined when already standard. */
@@ -528,10 +437,23 @@ export class TextBinding {
     const toPos = nodes === undefined ? after.content.size
       : window.toB < after.childCount ? this.shape.layout(after).positions[window.toB]! : after.content.size;
     if (holds(after.slice(fromPos, toPos).content, standard)) return undefined;
-    // The lines stay the same, so the selection keeps its elements.
-    const head = this.shape.elementAt(after, tr.selection.head), anchor = this.shape.elementAt(after, tr.selection.anchor);
-    tr.replaceWith(fromPos, toPos, standard);
-    tr.setSelection(TextSelection.between(tr.doc.resolve(this.shape.positionAt(tr.doc, anchor)), tr.doc.resolve(this.shape.positionAt(tr.doc, head))));
+    // The lines stay the same, so the selection keeps its elements, and its place in a table, which is kept whole.
+    const { tables } = this, corners = tables?.corners(tr.selection);
+    const placed = (position: number): ((doc: Node) => number) => {
+      const table = tables?.around(after, position);
+      if (table !== undefined) return (doc) => tables!.find(doc, table.node) + position - table.pos;
+      const element = this.shape.elementAt(after, position);
+      return (doc) => this.shape.positionAt(doc, element);
+    };
+    if (corners !== undefined) {
+      const anchor = placed(corners.anchor), head = placed(corners.head);
+      tr.replaceWith(fromPos, toPos, standard);
+      selectCells(tr, anchor(tr.doc), head(tr.doc));
+    } else {
+      const head = placed(tr.selection.head), anchor = placed(tr.selection.anchor);
+      tr.replaceWith(fromPos, toPos, standard);
+      tr.setSelection(TextSelection.between(tr.doc.resolve(anchor(tr.doc)), tr.doc.resolve(head(tr.doc))));
+    }
     return tr.setMeta(syncKey, "standard").setMeta("addToHistory", false);
   }
 
@@ -543,12 +465,12 @@ export class TextBinding {
     if (previous.doc !== state.doc) {
       let shown: ReturnType<TextBinding["write"]>;
       try { shown = this.writeChange(previous.doc, state.doc, state.selection.head, true); } catch (error) { this.fail(error); }
-      if (shown !== undefined) {
+      const tr = shown === undefined ? state.tr : state.tr.replaceWith(shown.from, shown.to, shown.nodes);
+      this.tables?.show(tr);
+      if (tr.docChanged) {
         // The lines stay the same, so the selection keeps its elements.
         this.selection = this.cursorsOf(state);
-        const tr = state.tr.replaceWith(shown.from, shown.to, shown.nodes);
-        this.restoreSelection(tr);
-        view.dispatch(tr.setMeta(syncKey, "text").setMeta("addToHistory", false));
+        this.dispatchFromText(view, tr);
         return;
       }
     }
@@ -557,11 +479,11 @@ export class TextBinding {
 
   // Changes from elsewhere.
 
-  private received(event: TextChangeEvent): void {
-    const view = this.view;
-    if (this.writing || view === undefined || this.failed) return;
+  /** Shows a change with `show`, or once the composition that is open ends. */
+  private received(show: () => void): void {
+    if (this.writing || this.view === undefined || this.failed) return;
     if (this.composition !== undefined) { this.composition.incoming = true; return; }
-    try { this.apply(view, event); } catch (error) { this.fail(error); }
+    try { show(); } catch (error) { this.fail(error); }
   }
 
   /** A single insertion strictly inside a plain top-level paragraph needs no paragraph reads. */
@@ -624,7 +546,15 @@ export class TextBinding {
   /** Starts keeping edits in the editor: candidates are not written until the composition ends. */
   startComposition(state: EditorState): void {
     if (this.composition !== undefined || this.failed) return;
-    const doc = state.doc;
+    const doc = state.doc, { tables } = this;
+    const inside = tables?.cellAt(doc, state.selection.from);
+    if (tables !== undefined && inside !== undefined && tables.cellAt(doc, state.selection.to)?.key === inside.key) {
+      const { key, cell, start } = inside, element = (position: number) => tables.shape.elementAt(cell, position - start);
+      const first = element(state.selection.from), range = tables.paragraphs(key, first, element(state.selection.to)), at = tables.textIndex(key, first);
+      this.composition = { cell: { key, offset: at === undefined ? undefined : at - first }, base: doc, from: range?.from ?? 0, gaps: range === undefined ? [] : gapsOf(tables.text, range.from, range.to),
+        selection: this.selection, incoming: false, cancelled: false };
+      return;
+    }
     const layout = this.shape.layout(doc);
     const head = this.shape.elementAt(doc, state.selection.from), tail = this.shape.elementAt(doc, state.selection.to);
     // The composition's paragraphs: from the start of the selection's first line to the end of its last.
@@ -639,9 +569,7 @@ export class TextBinding {
       return [start, start];
     };
     const from = lineBounds(head)[0], to = lineBounds(tail)[1];
-    const gaps: { left: Cursor; right: Cursor }[] = [];
-    for (let element = from; element <= to; element++) gaps.push({ left: this.text.cursorAt(element), right: this.text.cursorAt(element, "right") });
-    this.composition = { base: doc, from, gaps, selection: this.selection, incoming: false, cancelled: false };
+    this.composition = { cell: undefined, base: doc, from, gaps: gapsOf(this.text, from, to), selection: this.selection, incoming: false, cancelled: false };
   }
 
   /** Marks the composition cancelled, as an Escape that ends it does. */
@@ -664,17 +592,18 @@ export class TextBinding {
     const started = this.composition;
     if (started === undefined || this.failed) return;
     this.composition = undefined;
+    if (started.cell !== undefined && started.incoming) { this.finishInCell(view, started, started.cell); return; }
     try {
       const draft = view.state.doc;
       const window = changedWindow(started.base, draft);
       const before = window === undefined ? [] : this.windowLines(started.base, window.from, window.toA);
       const after = window === undefined ? [] : this.windowLines(draft, window.from, window.toB);
       const offset = window === undefined ? 0 : this.windowStart(started.base, window.from, window.toA) ?? 0;
-      let unsent = window !== undefined && !started.cancelled;
+      let unsent = !draft.eq(started.base) && !started.cancelled;
       let rebased: number | undefined;
       // The caret ends the composed text, which places it within a run of equal elements.
       const head = view.state.selection.head;
-      const change = splice(codePoints(before), codePoints(after), this.shape.elementAt(draft, head) - offset);
+      const change = splice(codePoints(before, this.shape), codePoints(after, this.shape), this.shape.elementAt(draft, head) - offset);
       if (unsent && this.canWrite()) {
         this.options.history?.stopCapturing();
         this.writing = true;
@@ -683,8 +612,8 @@ export class TextBinding {
             // Nothing changed elsewhere: the usual comparison is exact.
             this.write(started.base, draft, head);
             unsent = false;
-          } else {
-            this.doc.transact(() => { rebased = this.rebase(started, offset, before, after, change); });
+          } else if (this.tables === undefined || sameTables(started.base, draft)) {
+            this.doc.transact(() => { rebased = this.writer.rebase(started, offset, before, after, change); });
             unsent = rebased === undefined;
           }
         } finally { this.writing = false; }
@@ -706,59 +635,67 @@ export class TextBinding {
       }
       // Shown even when unchanged, so the selection and other writers' carets are placed again.
       this.show(view, this.shape.doc(textLines(this.text)));
-      if (unsent) {
-        this.options.onUnsentComposition?.(change.insert.map((token) => (isEmbed(token) ? EMBED_CHARACTER : token)).join("") || "(a deletion)");
-      }
+      if (unsent) this.reportUnsent(change.insert);
     } catch (error) { this.fail(error); }
   }
 
-  /**
-   * Writes a composition's replacement into a Text that changed since it started: elements deleted
-   * elsewhere stay deleted, and text inserted elsewhere stays. Returns where the inserted text
-   * starts, or undefined when the change is not inside the composition's paragraphs.
-   */
-  private rebase(
-    started: NonNullable<TextBinding["composition"]>, offset: number, before: readonly Line[], after: readonly Line[],
-    change: ReturnType<typeof splice>,
-  ): number | undefined {
-    const index = offset + change.index, { count, insert } = change, { from, gaps } = started;
-    // A composition types text: a replacement with a line break or an embed is something else.
-    if (index < from || index + count > from + gaps.length - 1 || insert.includes("\n") || insert.some(isEmbed)) return undefined;
-    // Formatting outside the replacement is not a composition's: leave such a change unsent.
-    const marksBefore = pointMarks(before), marksAfter = pointMarks(after), shift = insert.length - count;
-    for (const [at, marks] of marksAfter.entries()) {
-      if (at >= change.index && at < change.index + insert.length) continue;
-      if (!sameJson(marks ?? null, marksBefore[at < change.index ? at : at - shift] ?? null)) return undefined;
+  private reportUnsent(inserted: readonly string[]): void {
+    this.options.onUnsentComposition?.(inserted.map((token) => (isEmbed(token) ? EMBED_CHARACTER : token)).join("") || "(a deletion)");
+  }
+
+  /** As `finishComposition`, for text composed in a table cell while something changed elsewhere. */
+  private finishInCell(view: EditorView, started: NonNullable<TextBinding["composition"]>, { key, offset }: { key: string; offset: number | undefined }): void {
+    const tables = this.tables!;
+    try {
+      const draft = view.state.doc, base = tables.cell(started.base, key)!, now = tables.cell(draft, key);
+      const before = tables.shape.lines(base.node), after = now === undefined ? before : tables.shape.lines(now.node);
+      const head = tables.cellAt(draft, view.state.selection.head);
+      const caret = head?.key === key ? tables.shape.elementAt(head.cell, view.state.selection.head - head.start) : undefined;
+      const change = splice(codePoints(before, tables.shape), codePoints(after, tables.shape), caret);
+      let unsent = !draft.eq(started.base) && !started.cancelled, written: number | undefined;
+      if (unsent && this.canWrite() && tables.has(key) && tables.onlyChange(started.base, draft) === key) {
+        this.options.history?.stopCapturing();
+        this.writing = true;
+        try {
+          this.doc.transact(() => {
+            // An empty cell has no place in the Text: its first paragraph is one of its own, whatever others typed in it since.
+            if (offset === undefined) { tables.start(key, after); written = 1; } else written = tables.writer.rebase(started, offset, before, after, change);
+          });
+        } finally { this.writing = false; }
+        unsent = written === undefined;
+        this.options.history?.stopCapturing();
+      }
+      this.selection = started.selection;
+      if (written !== undefined) {
+        const place = tables.text.cursorAt(written + Math.max(0, Math.min((caret ?? change.index) - change.index, change.insert.length)));
+        this.selection = { from: place, to: place, cell: key };
+      }
+      this.show(view, this.shape.doc(textLines(this.text)));
+      if (unsent) this.reportUnsent(change.insert);
+    } catch (error) { this.fail(error); }
+  }
+}
+
+/** Cursors to every element gap of a range. */
+function gapsOf(text: SyncedText, from: number, to: number): Gap[] {
+  return Array.from({ length: to - from + 1 }, (_, at) => ({ left: text.cursorAt(from + at), right: text.cursorAt(from + at, "right") }));
+}
+
+/** Selects the cells between two positions, each right before a cell, with the selection prosemirror-tables registers. */
+function selectCells(tr: Transaction, anchor: number, head: number): void {
+  tr.setSelection(Selection.fromJSON(tr.doc, { type: "cell", anchor, head }));
+}
+
+/** Throws unless the document has the collections of `tables`, and the Text at `path` can hold them. */
+function checkTables(doc: object, path: string, tables: AnyTables): void {
+  for (const name of ["tables", "tableCells"] as const) {
+    if (collectionSchema(doc, name) !== tables.collections[name]) {
+      throw new TypeError(`The document lacks the collection ${name}: spread the collections of the tables into defineDocument()`);
     }
-    if (!sameJson(after.map((line) => line.attributes), before.map((line) => line.attributes))) return undefined;
-    const gap = (element: number) => {
-      const found = gaps[element - from];
-      if (found === undefined) throw new Error("Composition gap out of range");
-      return found;
-    };
-    const removed: number[] = [];
-    for (let element = index; element < index + count; element++) {
-      // Both cursors bind to the element: the gaps before and after it are one apart while it exists.
-      const start = this.text.cursorIndex(gap(element).right), end = this.text.cursorIndex(gap(element + 1).left);
-      if (start !== undefined && end === start + 1) removed.push(start);
-    }
-    for (const element of removed.toSorted((a, b) => b - a)) this.text.delete(element, 1);
-    // The text goes where what it replaces was, or at the start of its line, before what follows
-    // there: the element before it may stand elsewhere now, in a paragraph moved since or text the
-    // server placed differently than this writer did. Otherwise, and at the text end, where text
-    // added since would come first, it goes after the element before it.
-    const points = codePoints(before);
-    const lineStart = change.index === 0 || points[change.index - 1] === "\n";
-    const textEnd = gap(index).right.anchor === null;
-    const side = insert.length > 0 && (count > 0 || (lineStart && !textEnd)) ? "right" : "left";
-    const at = this.text.cursorIndex(gap(index)[side]);
-    if (at === undefined) throw new Error("Composition position is not known");
-    if (insert.length === 0) return at;
-    this.text.insert(at, insert.join(""));
-    const wanted = marksAfter.slice(change.index, change.index + insert.length);
-    const have = pointMarks(textLines(this.text, at, insert.length));
-    this.formatRuns(wanted, have, at);
-    return at;
+  }
+  const schema = collectionSchema(doc, path);
+  if (schema?.kind !== "text" || schema.embeds === undefined || !Object.hasOwn(schema.embeds, TABLE)) {
+    throw new TypeError(`The Text ${path} cannot hold tables: declare it with embeds: { ${TABLE}: {} }`);
   }
 }
 
@@ -778,6 +715,7 @@ export function textSync<S extends SchemaShape>(
   if (typeof collection !== "object" || collection === null || !("toDelta" in collection)) throw new TypeError(`Not a Text collection: ${path}`);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A Text, checked above; its mark and block keys come from the mapping.
   const text = collection as unknown as SyncedText;
+  if (options.tables !== undefined) checkTables(doc, path, options.tables);
   let binding: TextBinding | undefined;
   const bindingFor = (schema: Schema) => (binding ??= new TextBinding(synced, text, schema, options));
   return new Plugin<SyncState>({
@@ -801,14 +739,25 @@ export function textSync<S extends SchemaShape>(
       // A composition that started before its compositionstart event reached this editor.
       if (!own.composing && tr.getMeta("composition") !== undefined) own.startComposition(state);
       if (!tr.docChanged || tr.getMeta(syncKey) !== undefined || own.composing) return true;
-      // Refused edits leave the editor as it was.
-      return own.canWrite();
+      // Refused edits leave the editor as it was. A table stores every cell apart, so cells cannot be merged.
+      return own.canWrite() && (own.tables === undefined || !mergesCells(tr.doc));
     },
     appendTransaction(transactions, oldState, newState) {
       const own = bindingFor(newState.schema);
       if (own.composing || own.failed || oldState.doc === newState.doc) return null;
       if (transactions.some((tr) => tr.getMeta(syncKey) === "text")) return null;
-      return own.standardize(oldState.doc, newState.doc, newState.tr) ?? null;
+      const { tr } = newState;
+      own.tables?.complete(tr, oldState.doc, (position) => {
+        let at = position;
+        for (const each of transactions) {
+          const { pos, deletedAfter } = each.mapping.mapResult(at);
+          if (deletedAfter) return undefined;
+          at = pos;
+        }
+        return at;
+      });
+      const completed = tr.docChanged ? tr.setMeta(syncKey, "standard").setMeta("addToHistory", false) : null;
+      return own.standardize(oldState.doc, tr.doc, tr) ?? completed;
     },
     view(view) {
       const own = bindingFor(view.state.schema);
@@ -846,12 +795,17 @@ export function textSync<S extends SchemaShape>(
   });
 }
 
-/** The ProseMirror document showing a Text, in the mapping's standard shape. */
+/**
+ * The ProseMirror document showing a Text, in the mapping's standard shape. Its tables show with
+ * `tables`: what `defineTables()` returned, and the document whose state holds them.
+ */
 export function textToDoc(
   text: { toDelta(): readonly { readonly insert: string | Attributes; readonly attributes?: Attributes }[]; blocks(): readonly { readonly attributes: Attributes }[] },
-  schema: Schema, mapping: TextMapping = basicMapping,
+  schema: Schema, mapping: TextMapping = basicMapping, tables?: { readonly tables: AnyTables; readonly document: { readonly state: object } },
 ): Node {
-  return new TextShape(schema, mapping).doc(textLines(text));
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A document's state holds its collections by path.
+  const store = tables && new TableStore(tables.tables, tables.document.state as Readonly<Record<string, unknown>>, schema, mapping);
+  return new TextShape(schema, mapping, store).doc(textLines(text));
 }
 
 /** The editor's selection as cursors, for sharing as presence; undefined without the `textSync` plugin. */

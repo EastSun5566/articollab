@@ -4,7 +4,7 @@ import type { Mark } from "prosemirror-model";
 import type { ClientDocument, JsonValue, SchemaShape, UndoManager } from "@articollab/core";
 import {
   highlights, redo, remoteSelections, textSync, undo, type HighlightsOptions, type RemoteSelectionsOptions, type TaskListMapping, type TextMapping,
-  type TextPath,
+  type TextPath, type TextSyncOptions,
 } from "@articollab/prosemirror";
 
 export {
@@ -80,6 +80,11 @@ export interface ArticollabTextOptions {
    * replaces it whole: Tiptap merges options, so the default is applied only when none is given.
    */
   mapping: TextMapping | undefined;
+  /**
+   * What `defineTables()` returned for this document, to show and edit its tables with Tiptap's
+   * TableKit. The Text needs a `table` embed.
+   */
+  tables: TextSyncOptions["tables"];
   /** Whether local edits may be written now; an edit is refused while it returns false. */
   canEdit: (() => boolean) | undefined;
   /** Called with an error that stopped the extension; local edits are refused from then on. */
@@ -119,7 +124,7 @@ export const ArticollabText = Extension.create<ArticollabTextOptions>({
 
   addOptions() {
     return {
-      document: null, path: "", history: undefined, mapping: undefined,
+      document: null, path: "", history: undefined, mapping: undefined, tables: undefined,
       canEdit: undefined, onError: undefined, onUnsentComposition: undefined, remoteSelections: {}, highlights: {},
     };
   },
@@ -134,14 +139,22 @@ export const ArticollabText = Extension.create<ArticollabTextOptions>({
     }
   },
 
+  addGlobalAttributes() {
+    if (this.options.tables === undefined) return [];
+    // Not in the HTML, and not read from it: a pasted copy of a table is a table of its own.
+    const id = { default: null, rendered: false, parseHTML: () => null };
+    return [{ types: ["table"], attributes: { tableId: id } }, { types: ["tableCell", "tableHeader"], attributes: { rowId: id, columnId: id } }];
+  },
+
   addProseMirrorPlugins() {
-    const { document, path, history, mapping, canEdit, onError, onUnsentComposition } = this.options;
+    const { document, path, history, mapping, tables, canEdit, onError, onUnsentComposition } = this.options;
     if (document === null) throw new TypeError("articollabText needs a document");
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- textSync checks the path against the document's own state.
     const doc = document as unknown as ClientDocument<SchemaShape>;
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- As above: a wide schema has no static Text paths.
     const sync = textSync(doc, path as TextPath<SchemaShape>, {
       mapping: mapping ?? starterKitMapping,
+      ...(tables === undefined ? {} : { tables }),
       ...(history === undefined ? {} : { history }),
       ...(canEdit === undefined ? {} : { canEdit }),
       ...(onError === undefined ? {} : { onError }),

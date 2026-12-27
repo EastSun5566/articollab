@@ -6,6 +6,7 @@ import {
   createClient, createServer, createUndoManager, type ClientBatch, type ClientDocument, type DocumentOperation, type UndoManager,
 } from "@articollab/core";
 import { setReadOnly } from "@articollab/core/adapter";
+import { defineTables } from "@articollab/core/tables";
 
 // A DOM for Tiptap's editor view, which reads it when it is first imported.
 const window = new Window();
@@ -15,6 +16,8 @@ const { StarterKit } = await import("@tiptap/starter-kit");
 const { Image } = await import("@tiptap/extension-image");
 const { Mention } = await import("@tiptap/extension-mention");
 const { TaskItem, TaskList } = await import("@tiptap/extension-list");
+const { TableKit } = await import("@tiptap/extension-table");
+const { CellSelection } = await import("@tiptap/pm/tables");
 const {
   ArticollabText, highlightsAt, selectionCursors, setHighlights, setRemoteSelections, starterKitMapping, taskListMapping, textToDoc,
 } = await import("@articollab/tiptap");
@@ -330,6 +333,70 @@ describe("Tiptap", () => {
     flat.editor.destroy();
     assert.throws(() => new Editor({ extensions: [kit, TaskList, TaskItem, ArticollabText.configure({ document: flat.doc, path: "body", mapping })] }),
       /TaskItem\.configure\(\{ nested: true \}\)/);
+  });
+
+  it("edits tables with TableKit", () => {
+    const rich = { marks: { bold: { expand: "after" }, link: { expand: "none" } }, blocks: { heading: {}, list: {}, indent: {} } } as const;
+    const tables = defineTables(rich), Tabled = defineDocument({ body: text({ ...rich, embeds: { table: {} } }), ...tables.collections });
+    const server = createServer(Tabled, {});
+    const writer = () => {
+      const outbox: ClientBatch<DocumentOperation<typeof Tabled.definition>>[] = [];
+      const doc = createClient(Tabled, { clientId: server.openClient(), onBatch: (batch) => outbox.push(batch) }), history = createUndoManager(doc, { captureTimeout: 0 });
+      const editor = new Editor({ extensions: [kit, TableKit, ArticollabText.configure({ document: doc, path: "body", tables, history, onError(error) { throw error; } })] });
+      editors.push(editor);
+      let seen = 0;
+      return { doc, editor, outbox, sync() {
+        for (const batch of outbox.splice(0)) server.receive(batch);
+        for (const commit of server.commitsSince(seen) ?? []) { doc.receive(commit); seen = commit.serverSeq; }
+      } };
+    };
+    const a = writer(), b = writer();
+    /** What both editors show, in short. */
+    const html = () => {
+      for (const each of [a, b, a, b]) each.sync();
+      const [first, second] = [a, b].map(({ editor }) => editor.getHTML().replaceAll(/<table[^>]*>/g, "<table>").replaceAll(/<\/?(tbody|colgroup|col|p)( [^>]*)?>/g, "")
+        .replaceAll(/ (colspan|rowspan)="1"/g, ""));
+      assert.equal(first, second);
+      return first!;
+    };
+    const end = (each: typeof a, within: string) => {
+      let at = 0;
+      each.editor.state.doc.descendants((node, pos) => { if (node.isText && node.text!.includes(within)) at = pos + node.text!.length; });
+      return each.editor.chain().setTextSelection(at);
+    };
+
+    // An ID in pasted HTML is somebody else's.
+    a.editor.commands.insertContent('<table tableid="x"><tbody><tr><th rowid="1">Name</th><th>Age</th></tr><tr><td><strong>Ann</strong></td><td>31</td></tr></tbody></table>');
+    assert.equal(html(), "<table><tr><th>Name</th><th>Age</th></tr><tr><td><strong>Ann</strong></td><td>31</td></tr></table>");
+    const table = a.editor.state.doc.children.find(({ type }) => type.name === "table")!;
+    assert.match(String(table.attrs.tableId), /^[\w-]{10}$/);
+
+    end(a, "31").addRowAfter().run();
+    end(b, "Ann").insertContent("e").run();
+    end(b, "Age").addColumnAfter().run();
+    assert.equal(html(), "<table><tr><th>Name</th><th>Age</th><th></th></tr><tr><td><strong>Anne</strong></td><td>31</td><td></td></tr><tr><td></td><td></td><td></td></tr></table>");
+    end(a, "31").goToNextCell().insertContent("x").run();
+    end(a, "31").toggleBulletList().run();
+    assert.match(html(), /<td><ul><li>31<\/li><\/ul><\/td><td>x<\/td>/);
+    end(a, "31").liftListItem("listItem").run();
+    end(a, "Age").deleteColumn().run();
+    assert.doesNotMatch(html(), /Age/);
+    a.editor.commands.undo();
+    assert.match(html(), /<th>Age<\/th>/);
+
+    // Cells stay apart.
+    end(a, "Name").run();
+    const cell = a.editor.state.selection.$from.before(-1);
+    a.editor.view.dispatch(a.editor.state.tr.setSelection(CellSelection.create(a.editor.state.doc, cell, cell + a.editor.state.doc.nodeAt(cell)!.nodeSize)));
+    a.editor.commands.mergeCells();
+    assert.deepEqual(a.outbox, []);
+
+    end(a, "Name").deleteTable().run();
+    assert.doesNotMatch(html(), /<table>/);
+    a.editor.commands.insertTable({ rows: 2, cols: 2, withHeaderRow: true });
+    a.editor.commands.toggleHeaderColumn();
+    assert.match(html(), /<table><tr><th><\/th><th><\/th><\/tr><tr><th><\/th><td><\/td><\/tr><\/table>/);
+    assert.throws(() => new Editor({ extensions: [kit, ArticollabText.configure({ document: a.doc, path: "body", tables })] }), /TableKit/);
   });
 
   it("refuses StarterKit's undoRedo and trailingNode, a missing document, and a path that is not a Text", () => {
