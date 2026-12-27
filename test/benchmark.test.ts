@@ -94,6 +94,29 @@ describe("collection benchmark", () => {
     assert.match(output.stdout, /signed GC estimate/);
   });
 
+  it("measures the requests and elapsed time to catch up after offline edits", async () => {
+    const args = [script, "--catch-up", "--smoke"];
+    const report = record(JSON.parse((await run([...args, "--json"])).stdout));
+    assert.deepEqual(report.config, { editsPerSide: 3, rttMs: [0, 2], samples: 3 });
+    assert.ok(Array.isArray(report.results));
+    assert.deepEqual(report.results.map(input => record(input).rttMs), [0, 2]);
+    for (const input of report.results) {
+      const row = record(input);
+      assert.ok(Array.isArray(row.samples));
+      assert.equal(row.samples.length, 3);
+      const timings = row.samples.map(sample => {
+        const { elapsedMs, posts, gets } = record(sample);
+        assert.ok(typeof elapsedMs === "number" && Number.isFinite(elapsedMs) && elapsedMs >= 0);
+        assert.equal(posts, 3);
+        assert.equal(gets, 4);
+        return elapsedMs;
+      });
+      assert.equal(row.medianMs, timings.sort((a, b) => a - b)[1]);
+    }
+    assert.match((await run(args)).stdout, /simulated RTT ms\tPOSTs\tGETs\tmedian ms/);
+    await assert.rejects(run([...args, "--extended"]), /--catch-up is a separate mode/);
+  });
+
   it("measures ProseMirror keystrokes, local and remote, and refuses other modes with them", async () => {
     const output = await run(["--expose-gc", script, "--prosemirror", "--smoke", "--json"]);
     assert.equal(output.stderr, "");
