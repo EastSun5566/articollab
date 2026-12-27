@@ -53,6 +53,9 @@ export function remoteSelections(options: RemoteSelectionsOptions = {}): Plugin<
     for (const { label, selection } of selections) {
       const range = binding.resolve(selection, state.doc);
       if (range === undefined) continue;
+      const cells = binding.cellsOf(selection, state.doc);
+      for (const { node, pos } of cells) decorations.push(Decoration.node(pos, pos + node.nodeSize, { class: selectionClass, title: label }));
+      if (cells.length > 0) continue;
       if (range.from < range.to) decorations.push(Decoration.inline(range.from, range.to, { class: selectionClass, title: label }));
       decorations.push(Decoration.widget(range.to, () => caret(label), { key: `${label}:${String(range.to)}`, side: range.from < range.to ? 1 : -1 }));
     }

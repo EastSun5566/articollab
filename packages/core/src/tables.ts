@@ -40,7 +40,7 @@ export interface TableReader {
   readonly rows: readonly string[];
   /** The IDs of the columns, in order. */
   readonly columns: readonly string[];
-  /** The rows and columns added as headers. */
+  /** The rows and columns that are headers. */
   readonly headerRows: readonly string[];
   readonly headerColumns: readonly string[];
   /** The text of a cell, its paragraphs separated by "\n"; `""` for an empty one, and where there is no cell. */
@@ -69,6 +69,9 @@ export interface Table extends TableReader {
   /** Deletes a row. The text of its cells stays in the document, so that undo brings it back. */
   deleteRow(id: string): void;
   deleteColumn(id: string): void;
+  /** Makes a row a header, or an ordinary row again. */
+  setRowHeader(id: string, header: boolean): void;
+  setColumnHeader(id: string, header: boolean): void;
   /** Replaces the text of a cell; "\n" starts a paragraph. What stays the same keeps its marks. */
   setText(row: string, column: string, value: string): void;
 }
@@ -90,11 +93,11 @@ export interface Tables<M extends MarkShape = {}, B extends BlockShape = {}, E e
   read(state: TableState, id: string): TableReader;
 }
 
-/** Whether a row's, column's or table's ID fits the keys. */
-const isId = (id: unknown): id is string => typeof id === "string" && id !== "" && !id.includes("/");
+/** Whether a row's, column's or table's ID fits the keys. Internal, also for the editors. */
+export const isTableId = (id: unknown): id is string => typeof id === "string" && id !== "" && !id.includes("/");
 
 function requireId(id: string, name: string): void {
-  if (!isId(id)) throw new TypeError(`A ${name} ID must be a nonempty string without "/": ${JSON.stringify(id)}`);
+  if (!isTableId(id)) throw new TypeError(`A ${name} ID must be a nonempty string without "/": ${JSON.stringify(id)}`);
 }
 
 function schemaOf<T>(message: string, test: (value: unknown) => boolean): StandardSchemaV1<T, unknown> {
@@ -110,7 +113,7 @@ const lineSchema = schemaOf<TableLine>("must be a table's row or column", (value
   Object.keys(value).every((key) => key === "rank" || key === "header"));
 
 const cellSchema = schemaOf<string>("must name a table, a row and a column", (value) =>
-  typeof value === "string" && value.split("/").length === 3 && value.split("/").every(isId));
+  typeof value === "string" && value.split("/").length === 3 && value.split("/").every(isTableId));
 
 /**
  * Defines the collections that hold a document's tables, and how to read and change one. Give the
@@ -214,17 +217,24 @@ function contentOf(state: TextState, { id }: CellLine): { readonly index: number
   return { index, text: content };
 }
 
-interface ShownLine extends CellLine { readonly index: number; readonly text: string }
-
 /**
  * The paragraphs a cell shows. Writers who start an empty cell at the same time make a run each. The
  * line break of a run cannot be deleted, as its text would join another cell, so a run that was
- * emptied again stays and is left out, unless there is nothing else.
+ * emptied again stays and is left out, unless there is nothing else. Internal, also for the editors.
  */
-function shownLines(state: TextState, cell: string): readonly ShownLine[] {
-  const lines = (cellIndex(state).get(cell) ?? NO_TEXT).map((line) => ({ ...line, ...contentOf(state, line) }));
-  const shown = lines.filter(({ run, text: content }, at) => content !== "" || lines[at - 1]?.run === run || lines[at + 1]?.run === run);
+export function shownInCell<T extends { readonly run: number; readonly empty: boolean }>(lines: readonly T[]): readonly T[] {
+  if (lines.length < 2) return lines;
+  const shown = lines.filter(({ run, empty }, at) => !empty || lines[at - 1]?.run === run || lines[at + 1]?.run === run);
   return shown.length === 0 ? lines.slice(0, 1) : shown;
+}
+
+interface ShownLine extends CellLine { readonly index: number; readonly text: string; readonly empty: boolean }
+
+function shownLines(state: TextState, cell: string): readonly ShownLine[] {
+  return shownInCell((cellIndex(state).get(cell) ?? NO_TEXT).map((line) => {
+    const content = contentOf(state, line);
+    return { ...line, ...content, empty: content.text === "" };
+  }));
 }
 
 function openTable({ tables, tableCells }: TableState, table: string): Table {
@@ -257,6 +267,11 @@ function openTable({ tables, tableCells }: TableState, table: string): Table {
       delete: (id: string): void => {
         if (tables.has(key(id))) tables.delete(key(id));
       },
+      setHeader: (id: string, header: boolean): void => {
+        const { ids, headers } = read();
+        if (!ids.includes(id)) throw new Error(`Table ${table} has no ${name} ${id}`);
+        if (headers.includes(id) !== header) tables.update(key(id), { header: header ? true : undefined });
+      },
     };
   };
   const row = lines("r", "row", rows), column = lines("c", "column", columns);
@@ -274,6 +289,7 @@ function openTable({ tables, tableCells }: TableState, table: string): Table {
     addRow: row.add, addColumn: column.add,
     moveRow: row.move, moveColumn: column.move,
     deleteRow: row.delete, deleteColumn: column.delete,
+    setRowHeader: row.setHeader, setColumnHeader: column.setHeader,
     setText(rowId: string, columnId: string, value: string): void {
       if (typeof value !== "string") throw new TypeError("A cell's text must be a string");
       if (!rows().ids.includes(rowId)) throw new Error(`Table ${table} has no row ${rowId}`);
@@ -306,7 +322,7 @@ function writeCell(cells: RuntimeText, cell: string, value: string): void {
     cells.insert(0, "\n");
     cells.formatBlocks(1, 0, CELL, cell);
     const line = { id: cells.state.idAt(0), run: 0 };
-    shown = [{ ...line, index: 1, text: "" }];
+    shown = [{ ...line, index: 1, text: "", empty: true }];
     index.set(cell, [line]);
   }
 

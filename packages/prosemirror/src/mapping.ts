@@ -1,6 +1,7 @@
 import { Mark, type Attrs, type Node, type NodeType, type Schema } from "prosemirror-model";
 
 import type { JsonValue } from "@articollab/core";
+import { isTableId } from "@articollab/core/adapter";
 
 /** One Text mark key's ProseMirror mark. */
 export interface MarkMapping {
@@ -208,6 +209,8 @@ function mergeRuns(runs: readonly Run[]): Run[] {
 /** One top-level node's lines, where each line's text starts in it, and its length in Text elements. */
 interface NodeInfo {
   readonly lines: readonly Line[];
+  /** The size of the table a line stands for, by line. */
+  readonly tables: ReadonlyMap<number, number>;
   /** Each line's text start, counted from the node's own start. */
   readonly starts: readonly number[];
   /** Each line's length in Text elements. */
@@ -242,6 +245,17 @@ function lastAtMost(values: readonly number[], target: number): number {
   return low;
 }
 
+/** The kind of embed that stands for a table in the Text around it, as `{ id }`. */
+export const TABLE = "table";
+
+/** What shows the tables a Text's embeds name. */
+export interface TableNodes {
+  /** The type of a table's node, which has its ID as `tableId`. */
+  readonly type: NodeType;
+  /** The node that shows a table as the document holds it now. */
+  node(id: string): Node;
+}
+
 /**
  * Converts between a Text's lines and ProseMirror nodes for one mapping. The nodes are always in one
  * standard shape: consecutive quoted lines are one quote, consecutive code lines one code block
@@ -251,12 +265,19 @@ function lastAtMost(values: readonly number[], target: number): number {
 export class TextShape {
   readonly schema: Schema;
   readonly mapping: TextMapping;
+  private readonly tables: TableNodes | undefined;
+  /** The table each embed was read from, so that its line shows what the editor holds, not what the document does. */
+  private readonly tableNodes = new WeakMap<Embed, Node>();
   private readonly cache = new WeakMap<Node, NodeInfo>();
   private readonly layouts = new WeakMap<Node, Layout>();
 
-  constructor(schema: Schema, mapping: TextMapping) {
+  constructor(schema: Schema, mapping: TextMapping, tables?: TableNodes) {
     this.schema = schema;
     this.mapping = mapping;
+    this.tables = tables;
+    if (tables !== undefined && ownValue(mapping.embeds, TABLE) !== undefined) {
+      throw new TypeError(`The mapping has a ${TABLE} embed, which the tables option uses itself`);
+    }
     // Fail at once for a mapping the schema cannot hold.
     this.node(mapping.doc ?? "doc");
     this.node(mapping.paragraph);
@@ -345,6 +366,22 @@ export class TextShape {
     return Mark.setFrom(result);
   }
 
+  /** The ID of the table an embed stands for, or undefined for any other embed. */
+  tableId({ key, value }: Embed): string | undefined {
+    if (this.tables === undefined || key !== TABLE || typeof value !== "object" || value === null || !("id" in value)) return undefined;
+    return isTableId(value.id) ? value.id : undefined;
+  }
+
+  /** What an embed compares as: its kind, and for a table which one it is. */
+  token(embed: Embed): string {
+    const table = this.tableId(embed);
+    return EMBED_CHARACTER + embed.key + (table === undefined ? "" : `/${table}`);
+  }
+
+  private isBlockEmbed(embed: Embed): boolean {
+    return this.blockEmbeds.has(embed.key) || this.tableId(embed) !== undefined;
+  }
+
   private inline(line: Line): Node[] {
     const nodes: Node[] = [];
     for (const run of line.runs) {
@@ -354,7 +391,7 @@ export class TextShape {
         continue;
       }
       // A block embed in a line with more in it shows as U+FFFC, like a kind the mapping lacks.
-      const node = this.blockEmbeds.has(run.embed.key) ? undefined : this.embedNode(run.embed, marks);
+      const node = this.isBlockEmbed(run.embed) ? undefined : this.embedNode(run.embed, marks);
       nodes.push(node ?? this.schema.text(EMBED_CHARACTER, marks));
     }
     // Creating the textblock joins text next to a U+FFFC that shows an embed, as ProseMirror would.
@@ -365,7 +402,9 @@ export class TextShape {
    * The node that shows an embed, or undefined for a kind the mapping lacks or a value its node
    * cannot take, such as an image without a required src.
    */
-  private embedNode({ key, value }: Embed, marks: readonly Mark[]): Node | undefined {
+  private embedNode(embed: Embed, marks: readonly Mark[]): Node | undefined {
+    const { key, value } = embed, table = this.tableId(embed);
+    if (table !== undefined) return this.tableNodes.get(embed) ?? this.tables!.node(table);
     const mapped = ownValue(this.mapping.embeds, key);
     if (mapped === undefined) return undefined;
     // By default an embed's value is its node's attributes.
@@ -376,7 +415,7 @@ export class TextShape {
   /** The block embed a line holds as its only content, or undefined. */
   private blockEmbedOf(line: Line): Embed | undefined {
     const [run] = line.runs;
-    return line.runs.length === 1 && run !== undefined && "embed" in run && this.blockEmbeds.has(run.embed.key) ? run.embed : undefined;
+    return line.runs.length === 1 && run !== undefined && "embed" in run && this.isBlockEmbed(run.embed) ? run.embed : undefined;
   }
 
   /** The embed an inline node stands for, or undefined for a node the mapping does not list. */
@@ -506,7 +545,7 @@ export class TextShape {
 
   /** Collects the lines under `parent`, whose content starts at position `offset`, and where each line's text starts. */
   private walk(parent: Node, offset: number, context: { quote: boolean; list?: "bullet" | "ordered" | "task"; depth: number; checked?: boolean },
-    lines: Line[], starts: number[]): void {
+    lines: Line[], starts: number[], tables: Map<number, number>): void {
     const { heading, codeBlock, blockquote, lists, lineBreak } = this.mapping;
     parent.forEach((node, childOffset) => {
       const position = offset + childOffset;
@@ -514,14 +553,14 @@ export class TextShape {
       const attributes: Record<string, JsonValue> = {};
       if (context.quote) attributes.quote = true;
       if (blockquote !== undefined && name === blockquote.node) {
-        this.walk(node, position + 1, { ...context, quote: true }, lines, starts);
+        this.walk(node, position + 1, { ...context, quote: true }, lines, starts, tables);
       } else if (lists !== undefined && (name === lists.bullet || name === lists.ordered || name === lists.task?.list)) {
         const depth = context.list === undefined ? 0 : Math.min(context.depth + 1, lists.maxIndent ?? Infinity);
         const list = name === lists.ordered ? "ordered" : name === lists.bullet ? "bullet" : "task";
         const checkedKey = lists.task?.checked ?? "checked";
         node.forEach((item, itemOffset) => {
           const checked = list === "task" && item.attrs[checkedKey] === true;
-          this.walk(item, position + 1 + itemOffset + 1, { quote: context.quote, list, depth, checked }, lines, starts);
+          this.walk(item, position + 1 + itemOffset + 1, { quote: context.quote, list, depth, checked }, lines, starts, tables);
         });
       } else if (codeBlock !== undefined && name === codeBlock.node) {
         let start = position + 1;
@@ -532,6 +571,13 @@ export class TextShape {
           starts.push(start);
           start += part.length + 1;
         }
+      } else if (node.type === this.tables?.type && isTableId(node.attrs.tableId)) {
+        // A table is one element, whatever is in it.
+        const embed: Embed = { key: TABLE, value: { id: node.attrs.tableId } };
+        this.tableNodes.set(embed, node);
+        tables.set(lines.length, node.nodeSize);
+        lines.push({ runs: [{ embed, marks: NONE }], attributes: sorted(attributes) });
+        starts.push(position);
       } else if (node.isBlock && node.isLeaf && this.embedFor(node) !== undefined) {
         // A block embed is a line of its own, between the node's two sides, with only a quote.
         lines.push({ runs: [{ embed: this.embedFor(node)!, marks: NONE }], attributes: sorted(attributes) });
@@ -579,7 +625,7 @@ export class TextShape {
         lines.push({ runs, attributes: own });
         starts.push(start);
       } else {
-        this.walk(node, position + 1, context, lines, starts);
+        this.walk(node, position + 1, context, lines, starts, tables);
       }
     });
   }
@@ -591,11 +637,11 @@ export class TextShape {
   nodeInfo(node: Node): NodeInfo {
     let info = this.cache.get(node);
     if (info === undefined) {
-      const lines: Line[] = [], starts: number[] = [];
-      this.walk(this.node(this.mapping.doc ?? "doc").create(null, node), 0, { quote: false, depth: 0 }, lines, starts);
+      const lines: Line[] = [], starts: number[] = [], tables = new Map<number, number>();
+      this.walk(this.node(this.mapping.doc ?? "doc").create(null, node), 0, { quote: false, depth: 0 }, lines, starts, tables);
       const lengths = lines.map(lineLength);
       const length = lengths.reduce((sum, each) => sum + each, 0) + Math.max(0, lines.length - 1);
-      info = Object.freeze({ lines: Object.freeze(lines), starts: Object.freeze(starts), lengths: Object.freeze(lengths), length });
+      info = Object.freeze({ lines: Object.freeze(lines), starts: Object.freeze(starts), lengths: Object.freeze(lengths), length, tables });
       this.cache.set(node, info);
     }
     return info;
@@ -643,6 +689,8 @@ export class TextShape {
     let offset = element - layout.elements[child]!, line = 0;
     while (line < info.lines.length - 1 && offset > info.lengths[line]!) { offset -= info.lengths[line]! + 1; line++; }
     offset = Math.max(0, Math.min(offset, info.lengths[line]!));
+    const table = info.tables.get(line);
+    if (table !== undefined) return layout.positions[child]! + info.starts[line]! + (offset === 0 ? 0 : table);
     // An embed takes one element and one position, as does the U+FFFC that can show it.
     let units = 0, seen = 0;
     for (const point of lineText(info.lines[line]!)) {

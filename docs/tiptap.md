@@ -78,6 +78,7 @@ Leave out `content`: the editor shows the Text. Turn off two StarterKit extensio
 | `document`, `path` | The writer's document and the path of its Text; required. |
 | `history` | This writer's [undo manager](transactions.md#undo-and-redo), for `undo`, `redo` and their keys. Text confirmed from an input method is its own step. |
 | `mapping` | Which nodes and marks stand for the Text; `starterKitMapping` by default. A mapping you pass is used whole, not merged with it: spread `starterKitMapping` to change part of it. See [Map your own schema](prosemirror.md#map-your-own-schema). |
+| `tables` | What `defineTables()` returned for the document, to edit [tables](#tables) with TableKit. |
 | `canEdit` | While it returns `false`, local changes are refused and the editor stays as it was. They are also refused while the server lets this writer [only read](sync.md#let-some-people-only-read); call `editor.setEditable(false)` as well to show it. |
 | `onError` | Called once with an error that stopped the extension, such as a value a payload schema refuses. Local changes are refused from then on. |
 | `onUnsentComposition` | Called with input method text that could not be written, for the user to copy. See [Input methods](prosemirror.md#input-methods). |
@@ -197,9 +198,34 @@ const mapping = { ...starterKitMapping, embeds: { image: { node: "image" }, rule
 
 See [ProseMirror](prosemirror.md#images-rules-and-other-leaf-nodes) for how such a line shows.
 
+## Tables
+
+Tiptap's TableKit edits the tables of `defineTables()`. Declare them in the document, with a `table` embed in the Text, and pass the same `tables` to the extension:
+
+```ts
+import { defineTables } from "@articollab/core/tables";
+import { TableKit } from "@tiptap/extension-table";
+
+export const tables = defineTables({ marks: { bold: { expand: "after" }, italic: { expand: "after" } } });
+export const Note = defineDocument({
+  body: text({ marks: { /* … */ }, blocks: { /* … */ }, embeds: { table: {} } }),
+  ...tables.collections,
+});
+
+const editor = new Editor({
+  extensions: [
+    StarterKit.configure({ undoRedo: false, trailingNode: false }),
+    TableKit,
+    ArticollabText.configure({ document: doc, path: "body", history, tables }),
+  ],
+});
+```
+
+TableKit's commands work as usual, such as `insertTable()`, `addRowAfter()` and `toggleHeaderRow()`. Merging cells does nothing, a single header cell is not kept, and column widths are not stored, so leave TableKit's `resizable` off. A cell holds only the marks and blocks you pass to `defineTables()`. See [ProseMirror](prosemirror.md#tables) for the details.
+
 ## Limits
 
-- An ordered list's `start` number, tables and other block nodes that hold content are not stored. Leaf nodes, inline or block, are stored as [embeds](#images-and-mentions) once you map them.
+- An ordered list's `start` number and block nodes that hold content are not stored, except [tables](#tables). Leaf nodes, inline or block, are stored as [embeds](#images-and-mentions) once you map them.
 - A link stores only its `href`. Its `target` and `rel` come from the link extension's defaults.
 - Tiptap's link commands refuse addresses such as `javascript:`, but a writer can still send any mark. Check links on the [server](server-wire.md).
 

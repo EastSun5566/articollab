@@ -324,7 +324,7 @@ Edge cases:
 
 #### Tables
 
-`defineTables({ marks?, blocks?, embeds? })`, from `"@articollab/core/tables"`, takes what `text()` takes, for the text in cells. The editors do not show these tables yet.
+`defineTables({ marks?, blocks?, embeds? })`, from `"@articollab/core/tables"`, takes what `text()` takes, for the text in cells. The [ProseMirror and Tiptap plugins](#prosemirror) show and edit these tables.
 
 ```ts
 import { defineDocument, text } from "@articollab/core";
@@ -340,11 +340,12 @@ const Note = defineDocument({ body: text({ embeds: { table: {} } }), ...tables.c
 | On a table | |
 | --- | --- |
 | `rows`, `columns` | The IDs, in order, as frozen arrays. |
-| `headerRows`, `headerColumns` | The IDs of those added with `header: true`. |
+| `headerRows`, `headerColumns` | The IDs of those that are headers. |
 | `text(row, column)`, `toArray()` | The text of one cell, or of all of them row by row. `"\n"` separates paragraphs. An empty cell reads `""`, and so does one that is not there. |
 | `addRow(id, { before?, header? })`, `addColumn(…)` | Adds one before another, or last. Throws if the ID is there already. |
 | `moveRow(id, before)`, `moveColumn(id, before)` | Moves one before another; `null` makes it the last. Throws if `id` is not there. |
 | `deleteRow(id)`, `deleteColumn(id)` | Deletes one, if it is there. |
+| `setRowHeader(id, header)`, `setColumnHeader(id, header)` | Makes one a header, or an ordinary one again. Throws if `id` is not there. |
 | `setText(row, column, value)` | Replaces the text of a cell. What stays the same at its start and end keeps its marks and embeds. Throws if the row or column is not there. |
 
 - IDs of tables, rows and columns are nonempty strings without `"/"`, and the caller makes them. In an action, pass them as arguments: `run` executes twice.
@@ -1347,8 +1348,9 @@ Import from `"@articollab/prosemirror"`; it needs `prosemirror-model`, `prosemir
 
 | API | Purpose |
 | --- | --- |
-| `textSync(doc, path, options?)` | A plugin that keeps the editor and the Text at `path` in step. Options: `mapping` (default `basicMapping`), `history`, `canEdit`, `onError`, `onUnsentComposition`. |
-| `textToDoc(text, schema, mapping?)` | The ProseMirror document showing a Text, in the mapping's standard shape. |
+| `textSync(doc, path, options?)` | A plugin that keeps the editor and the Text at `path` in step. Options: `mapping` (default `basicMapping`), `tables`, `history`, `canEdit`, `onError`, `onUnsentComposition`. |
+| `textToDoc(text, schema, mapping?, { tables, document }?)` | The ProseMirror document showing a Text, in the mapping's standard shape. Pass what `defineTables()` returned and the document to show its tables too. |
+| `withTableIds(nodes)` | Adds the attributes `tables` needs to the nodes `tableNodes()` from `prosemirror-tables` returns. |
 | `basicMapping`, `TextMapping`, `MarkMapping`, `EmbedMapping`, `TaskListMapping` | The mapping for `prosemirror-schema-basic` with `prosemirror-schema-list`, and the types for your own. `basicMapping` maps no embeds and no task lists. |
 | `undo(history)`, `redo(history)` | Commands for an undo manager. |
 | `isComposing(view)` | Whether an input method composition is open. |
@@ -1371,6 +1373,21 @@ Import from `"@articollab/prosemirror"`; it needs `prosemirror-model`, `prosemir
 - Nodes and marks the mapping does not name are left out. Text paragraph attributes and marks the mapping does not use are never written.
 - A schema without a node or mark the mapping names throws `TypeError` when the editor state is created. `textSync` throws `TypeError` for a path that is not a Text.
 - Creating the editor state also throws `TypeError` when the editor's document or selection is not an instance of the `prosemirror-model` or `prosemirror-state` this package loads: two copies of ProseMirror cannot share an editor.
+
+**Tables**
+
+With `tables`, a `table` embed of the Text shows as a table; see [Tables](prosemirror.md#tables).
+
+- `textSync` throws `TypeError` if the document lacks the collections of `tables`, or the Text does not declare a `table` embed. Creating the editor state throws `TypeError` if the schema has no nodes with the `tableRole`s `table`, `row`, `cell` and `header_cell`, if they lack the attributes `tableId`, `rowId` and `columnId`, or if the mapping has a `table` embed of its own.
+- A table always has its full grid: a cell for each row and column, and at least one. Cells that span others are split, with their content in the first, and missing cells are added. A cell counts as at most 1,000 columns wide.
+- New tables, rows and columns get random IDs of 10 characters. A second table with the same ID in the editor is a copy, and gets IDs of its own.
+- A row or a column keeps its ID as long as most of its cells do, and pasting over all its cells keeps it too. Reordering writes a new rank only for those that moved.
+- A row is a header once all its cells are header cells, and so is a column. It stops being one when none of its cells is, apart from those that are also in a header of the other kind. The editor then shows each cell by its row and column.
+- Of a cell's node, only its type is stored. Other attributes, such as `colwidth`, go back to their defaults.
+- A cell shows the marks, paragraph attributes and embeds that both the mapping and `defineTables()` have, if the cell's node can hold them. The editor removes others, and tables in cells.
+- `filterTransaction` refuses a change that joins cells of a stored table.
+- Deleting a table deletes only its embed. Its rows, columns and text stay stored, so undo brings it back.
+- A change writes the body, the rows and columns and the cells in one `doc.transact()`.
 
 **Local changes**
 
@@ -1397,7 +1414,8 @@ Import from `"@articollab/prosemirror"`; it needs `prosemirror-model`, `prosemir
 **Selections**
 
 - `selectionCursors()` returns `undefined` while composing or without the plugin. A caret is one cursor bound left; a range binds its start right and its end left.
-- `resolveSelection()` returns `undefined` while composing, without the plugin, or while a cursor's anchor is unknown here. A selection whose text was deleted collapses instead of inverting.
+- With `tables`, a selection inside one cell also has `cell`, the string `"<table>/<row>/<column>"`: `from` and `to` are then cursors in `tableCells`. A selection of whole cells has `cells`, `{ from, to }` with two opposite corners in that form: `from` and `to` are then around the table. A schema for presence or comments must let both through.
+- `resolveSelection()` returns `undefined` for a cell or corner that is not there. It returns `undefined` while composing, without the plugin, or while a cursor's anchor is unknown here. A selection whose text was deleted collapses instead of inverting.
 - `remoteSelections()` places selections from their cursors when they are set and after each change from the Text, and maps them through local changes in between. At `compositionstart`, and for as long as a composition is open, it draws none: a caret next to the composed text makes Chrome keep the first candidate. They are drawn again when the editor shows the Text after the composition.
 
 ## Tiptap
@@ -1406,13 +1424,14 @@ Import from `"@articollab/tiptap"`; it needs `@tiptap/core` 3 as a peer dependen
 
 | API | Purpose |
 | --- | --- |
-| `ArticollabText` | A Tiptap extension named `articollabText`. Options: `document` and `path` (required), `history`, `mapping` (default `starterKitMapping`), `canEdit`, `onError`, `onUnsentComposition`, `remoteSelections` (`RemoteSelectionsOptions` or `false`), `highlights` (`HighlightsOptions` or `false`). |
+| `ArticollabText` | A Tiptap extension named `articollabText`. Options: `document` and `path` (required), `history`, `mapping` (default `starterKitMapping`), `tables`, `canEdit`, `onError`, `onUnsentComposition`, `remoteSelections` (`RemoteSelectionsOptions` or `false`), `highlights` (`HighlightsOptions` or `false`). |
 | `starterKitMapping` | The mapping for StarterKit: its marks, headings, code blocks with `language`, blockquotes, lists and `hardBreak`. It maps no embeds and no task lists. |
 | `taskListMapping` | `{ list: "taskList", item: "taskItem" }`, for `lists.task` with TaskList and TaskItem from `@tiptap/extension-list`. TaskItem needs `nested: true`. |
 | `basicMapping`, `textToDoc`, `isComposing`, `selectionCursors`, `resolveSelection`, `remoteSelections`, `setRemoteSelections`, `highlights`, `setHighlights`, `highlightsAt` | As in [ProseMirror](#prosemirror). |
 | `ArticollabTextOptions`, `CollaborativeDocument`, `TextMapping`, `MarkMapping`, `EmbedMapping`, `TextPath`, `CursorSelection`, `RemoteSelection`, `RemoteSelectionStatus`, `RemoteSelectionsOptions`, `Highlight`, `HighlightStatus`, `HighlightsOptions` | Types. |
 
 - `addProseMirrorPlugins` returns a new `textSync` plugin, then a `remoteSelections` plugin unless `remoteSelections` is `false`, then a `highlights` plugin unless `highlights` is `false`. It throws `TypeError` without a `document`, and as `textSync` does for a path that is not a Text.
+- With `tables`, the extension adds the attributes `tableId`, `rowId` and `columnId` to the nodes of TableKit. They are not in the HTML.
 - Creating an editor that also has an extension named `undoRedo` or `trailingNode` throws `TypeError`.
 - Commands `undo()` and `redo()` run `undo(history)` and `redo(history)`. Without `history` they return `false`. When they change the Text, the command's own transaction is not dispatched (`preventDispatch`), so other commands chained with them are dropped.
 - Keys: <kbd>Mod</kbd>+<kbd>Z</kbd> runs `undo`; <kbd>Shift</kbd>+<kbd>Mod</kbd>+<kbd>Z</kbd> and <kbd>Mod</kbd>+<kbd>Y</kbd> run `redo`.

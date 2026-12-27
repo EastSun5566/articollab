@@ -224,12 +224,52 @@ const mapping: TextMapping = { ...basicMapping, embeds: { image: { node: "image"
 - When a writer's text joins the embed's line, the line shows as a paragraph with the embed as `"\uFFFC"`, until that text is deleted.
 - The node must be allowed in the document node, or the mapping throws `TypeError`.
 
+## Tables
+
+A table is a set of rows and columns outside the Text, so that two people can add a row and a column at the same time. `defineTables()` returns the collections that hold them, and the Text holds a `table` embed where the table stands:
+
+```ts
+import { defineDocument, text } from "@articollab/core";
+import { defineTables } from "@articollab/core/tables";
+
+export const tables = defineTables({ marks: { bold: { expand: "after" }, italic: { expand: "after" } } });
+export const Note = defineDocument({
+  body: text({ marks: { /* … */ }, blocks: { /* … */ }, embeds: { table: {} } }),
+  ...tables.collections,
+});
+```
+
+Install `prosemirror-tables`, add its nodes to the schema through `withTableIds()`, and pass the same `tables` to the plugin:
+
+```ts
+import { textSync, withTableIds } from "@articollab/prosemirror";
+import { tableEditing, tableNodes } from "prosemirror-tables";
+
+const schema = new Schema({
+  nodes: addListNodes(basic.spec.nodes, "paragraph block*", "block")
+    .append(withTableIds(tableNodes({ tableGroup: "block", cellContent: "paragraph+", cellAttributes: {} }))),
+  marks: basic.spec.marks,
+});
+const plugins = [textSync(sync.doc, "body", { tables, history }), tableEditing()];
+```
+
+- Use the commands of `prosemirror-tables`, such as `addRowAfter`, `deleteColumn`, `moveTableRow` and `toggleHeader("row")`. Insert a table as you would without the plugin; it gives the table its IDs.
+- While one writer moves a row, what another types in it goes with it. A row and a column added at the same time have their cell.
+- A cell holds what you pass to `defineTables()`: above, bold and italic, but no headings. To allow lists or headings in cells, declare their `blocks` there and use `cellContent: "block+"`.
+- Cells cannot be merged: `mergeCells` does nothing. A pasted table with merged cells is split into plain ones.
+- A header is a whole row or column; a single header cell is not kept. Use `toggleHeader("column")` rather than the older `toggleHeaderColumn`, which cannot add a header column to a table with a header row.
+- Column widths and other attributes of cells are not stored.
+- A copy of a table is a table of its own. Deleting a table leaves its text in the document, so that undo brings it back.
+- [Selections](#show-other-writers-selections) and [highlights](comments.md#highlight-threads-in-an-editor) work in cells. If you validate them, let their optional `cell` and `cells` through.
+
+To read or change a table without an editor, for example in an action, use [`tables.open()`](reference.md#tables).
+
 ## Limits
 
 - One editor shows one Text, the whole of it.
 - Paragraph attributes the mapping does not use stay in the Text, but the editor cannot show or change them.
 - A line break in a paragraph's text, as `insertText("a\nb")` makes, starts a new paragraph.
-- Only leaf nodes can be embeds. A block that holds content, such as a table or a figure with a caption, is not stored.
+- Only leaf nodes can be embeds. A block that holds content, such as a figure with a caption, is not stored. [Tables](#tables) are the exception.
 
 The [rich text editor example](https://github.com/EastSun5566/articollab/blob/main/examples/README.md#rich-text-editor) uses every part of the plugin. See the [reference](reference.md#prosemirror) for the exact rules.
 

@@ -90,6 +90,15 @@ describe("a table", () => {
     assert.deepEqual([table.rows, table.columns], [["head", "ann", "bob"], ["name", "age"]]);
     assert.deepEqual([table.headerRows, table.headerColumns], [["head"], ["name"]]);
 
+    table.setRowHeader("bob", true);
+    table.setRowHeader("head", false);
+    table.setColumnHeader("name", false);
+    assert.deepEqual([table.headerRows, table.headerColumns], [["bob"], []]);
+    table.setRowHeader("bob", false);
+    table.setRowHeader("head", true);
+    assert.throws(() => { table.setRowHeader("eve", true); }, /has no row eve/);
+    assert.throws(() => { table.setColumnHeader("eve", true); }, /has no column eve/);
+
     table.moveRow("bob", "ann");
     table.moveRow("head", null);
     table.moveColumn("age", "name");
@@ -108,6 +117,7 @@ describe("a table", () => {
     for (const edit of [
       () => { table.setText("1", "a", "x"); }, () => { table.setText("2", "a", ""); }, () => { table.moveRow("1", "2"); },
       () => { table.moveRow("1", "1"); }, () => { table.moveRow("2", null); }, () => { table.deleteRow("3"); },
+      () => { table.setRowHeader("1", false); },
     ]) assert.equal(doc.track(edit).batch, undefined);
   });
 
