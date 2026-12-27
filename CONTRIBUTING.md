@@ -123,6 +123,7 @@ The benchmark builds the packages. Collection workloads run in separate worker p
 | Command | Measures |
 | --- | --- |
 | `pnpm bench` | Local edits, sync, receive, snapshots and heap for List and Text at 1,000 to 50,000 elements |
+| `pnpm bench --catch-up` | HTTP requests and elapsed time to acknowledge 100 offline edits and receive 100 remote commits at simulated round trips of 0 and 100 ms |
 | `pnpm bench --prosemirror` | A keystroke in a ProseMirror editor at 5,000 and 50,000 characters, written locally and received by another writer |
 | `pnpm bench --prosemirror --fragmented-paste` | A keystroke into a long paste with deletions at the end or scattered throughout |
 | `pnpm bench --list-move` | Moving an element locally and receiving the move, each with and without an observer |
@@ -138,6 +139,8 @@ Add `--smoke` for a quick run with tiny fixtures. For a JSON report, build first
 pnpm build
 node --expose-gc scripts/bench.ts --prosemirror --fragmented-paste --json > /tmp/fragmented-paste.json
 ```
+
+The catch-up benchmark starts at `connectSync` with an in-memory checkpoint and ends when `sync()` finishes. Each side increments a different Counter. The in-process HTTP transport delays each request and response by half the round-trip time. Push, polling and disk saves are off. After one warm-up without delay, the report shows the median of three fresh runs per setting. Every run checks both counters and the empty pending queue. Use the request counts to distinguish network waits from local work.
 
 The fragmented-paste benchmark keeps the visible text and deleted ID counts the same in both fixtures. Each sample starts from a fresh editor pair on happy-dom. It times the local dispatch and the peer receiving the commit separately. Setup, server submission, and the original writer's acknowledgement happen outside the timed intervals.
 

@@ -1190,9 +1190,25 @@ async function main(args: string[]): Promise<void> {
     return;
   }
   const { values } = parseArgs({ args, options: { json: { type: "boolean" }, smoke: { type: "boolean" },
+    "catch-up": { type: "boolean" },
     extended: { type: "boolean" }, "checkpoint-storage": { type: "boolean" }, concurrent: { type: "boolean" }, yjs: { type: "boolean" }, "profile-remote-replace": { type: "string" },
     "list-move": { type: "boolean" }, prosemirror: { type: "boolean" }, "fragmented-paste": { type: "boolean" } } });
   const fragmentedPaste = values["fragmented-paste"] === true;
+  if (values["catch-up"]) {
+    assert.ok(!values.yjs && !values.concurrent && !values.extended && !values["checkpoint-storage"] && !values["list-move"] &&
+      !values.prosemirror && !fragmentedPaste && values["profile-remote-replace"] === undefined, "--catch-up is a separate mode");
+    const { catchUpBench } = await import("./bench-catch-up.ts");
+    const environment = await metadata();
+    const { config, results } = await catchUpBench(values.smoke === true);
+    if (values.json) {
+      console.log(JSON.stringify({ environment, config, results }, null, 2));
+      return;
+    }
+    console.log(`HTTP catch-up · ${config.editsPerSide} pending edits and ${config.editsPerSide} remote commits · ${environment.node}`);
+    console.log("simulated RTT ms\tPOSTs\tGETs\tmedian ms");
+    for (const row of results) console.log([row.rttMs, row.posts, row.gets, row.medianMs.toFixed(2)].join("\t"));
+    return;
+  }
   if (values.yjs) {
     assert.ok(!values.concurrent && !values.extended && !values["checkpoint-storage"] && !values["list-move"] && !values.prosemirror &&
       !fragmentedPaste && values["profile-remote-replace"] === undefined, "--yjs is a separate mode");
