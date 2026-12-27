@@ -44,7 +44,7 @@ describe("rankBetween()", () => {
     }
   });
 
-  it("gives different keys different ranks in one place, and the same key the same one", () => {
+  it("spreads these 500 keys across ranks in one place and repeats a key's rank", () => {
     for (const [low, high] of [[null, null], ["a0", null], [null, "a0"], ["a0", "a1"], ["a1V", "a1W"]] as const) {
       const ranks = Array.from({ length: 500 }, (_, at) => rankBetween(low, high, `card-${at}`));
       assert.equal(new Set(ranks).size, 500);
@@ -153,6 +153,21 @@ describe("Map rankIn()", () => {
     assert.equal(new Set([...ann.cards.values()].map(({ rank }) => rank)).size, 5);
   });
 
+  it("breaks ties by key when two writers generate the same rank in the same gap", () => {
+    const { writer, sync } = board(), ann = writer(), bob = writer();
+    // These two keys have the same four-character suffix. Send the larger key first.
+    ann.put("card-8580");
+    bob.put("card-539");
+    const rank = ann.cards.get("card-8580")!.rank;
+    assert.equal(bob.cards.get("card-539")!.rank, rank);
+    sync(ann, bob);
+    for (const page of [ann, bob]) assert.deepEqual(page.todo(), ["card-539", "card-8580"]);
+    assert.throws(() => rankBetween(rank, rank, "new"), RangeError);
+    bob.put("new", "card-8580");
+    sync(bob, ann);
+    for (const page of [ann, bob]) assert.deepEqual(page.todo(), ["new", "card-539", "card-8580"]);
+  });
+
   it("places a key next to ranks that are equal or not ranks, without changing them", () => {
     const { cards, put, todo } = board().writer();
     for (const [id, rank] of Object.entries({ a: "!", b: "a0", c: "a1", d: "a1", e: "a1", f: "a2", g: "~~" })) {
@@ -192,7 +207,7 @@ describe("ranks with actions and undo", () => {
     place: { args, run({ cards }, { id, column, before }) { cards.set(id, { column, rank: cards.rankIn(byColumn, column, id, before) }); } },
   });
 
-  it("never leaves two equal ranks, whatever three writers do offline", () => {
+  it("keeps these twelve keys at distinct ranks as three writers edit and undo offline", () => {
     let undone = 0;
     for (let seed = 1; seed <= 120; seed++) {
       const pick = seededRandom(seed), server = createServer(Board, { actions });

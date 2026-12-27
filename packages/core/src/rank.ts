@@ -5,7 +5,7 @@
 /** In the order of their UTF-16 code units, by which ranks compare. */
 const DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const BASE = DIGITS.length;
-/** Digits that tell apart the ranks of different keys in one place: 1 in about 14 million is equal. */
+/** A short suffix derived from the key reduces ties, but different keys can share a suffix. */
 const KEY_DIGITS = 4;
 /** Nothing sorts before the smallest integer, so it is no rank on its own. */
 const SMALLEST = `A${"0".repeat(26)}`;
@@ -23,9 +23,8 @@ export function isRank(value: unknown): value is string {
 }
 
 /**
- * A rank for the value under `key` that sorts after `low` and before `high`; `null` stands for no
- * limit on that side. Different keys get different ranks even between the same two, so writers who
- * insert at one place at the same time never make equal ones.
+ * A rank for the value under `key` that sorts after `low` and before `high`. Use `null` for no
+ * limit on that side. Different keys can receive equal ranks. Order ties by key, as Map.group() does.
  */
 export function rankBetween(low: string | null, high: string | null, key: string): string {
   for (const rank of [low, high]) {

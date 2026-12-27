@@ -1343,7 +1343,8 @@ export class ClientDocument<S extends SchemaShape> {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The action's own schema accepted these arguments.
         runAction(name, action as unknown as Action<S>, this.state, sent.args, this.user, commitReason);
         // Set last: the commit of this transaction reads and clears it.
-        this.action = { sent, again: () => { this.act(action, args); } };
+        // A redo before the answer runs with the frozen arguments, even if the caller reused its form.
+        this.action = { sent, again: () => { this.act<PayloadSchema>(action, sent.args); } };
       });
       return Object.freeze({ batch, settled });
     } catch (error) {
