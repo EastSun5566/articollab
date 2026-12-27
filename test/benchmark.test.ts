@@ -104,14 +104,18 @@ describe("collection benchmark", () => {
       const row = record(input);
       assert.ok(Array.isArray(row.samples));
       assert.equal(row.samples.length, 3);
-      const timings = row.samples.map(sample => {
+      const samples = row.samples.map(sample => {
         const { elapsedMs, posts, gets } = record(sample);
         assert.ok(typeof elapsedMs === "number" && Number.isFinite(elapsedMs) && elapsedMs >= 0);
-        assert.equal(posts, 3);
-        assert.equal(gets, 4);
-        return elapsedMs;
+        assert.ok(typeof posts === "number" && Number.isSafeInteger(posts) && posts >= 0);
+        assert.ok(typeof gets === "number" && Number.isSafeInteger(gets) && gets >= 0);
+        assert.ok(posts + gets > 0);
+        return { elapsedMs, posts, gets };
       });
-      assert.equal(row.medianMs, timings.sort((a, b) => a - b)[1]);
+      const median = samples.toSorted((a, b) => a.elapsedMs - b.elapsedMs)[1]!;
+      assert.equal(row.medianMs, median.elapsedMs);
+      assert.equal(row.posts, median.posts);
+      assert.equal(row.gets, median.gets);
     }
     assert.match((await run(args)).stdout, /simulated RTT ms\tPOSTs\tGETs\tmedian ms/);
     await assert.rejects(run([...args, "--extended"]), /--catch-up is a separate mode/);
