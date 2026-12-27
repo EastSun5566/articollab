@@ -382,6 +382,9 @@ importers:
       prosemirror-state:
         specifier: ^1.4.4
         version: 1.4.4
+      prosemirror-tables:
+        specifier: ^1.8.5
+        version: 1.8.5
       prosemirror-view:
         specifier: ^1.44.0
         version: 1.44.0
@@ -398,9 +401,6 @@ importers:
       playwright:
         specifier: ^1.65.1
         version: 1.65.1
-      prosemirror-tables:
-        specifier: ^1.8.5
-        version: 1.8.5
 
   examples/several-servers:
     dependencies:

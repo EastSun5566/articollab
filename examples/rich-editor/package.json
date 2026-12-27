@@ -23,13 +23,13 @@
     "prosemirror-schema-basic": "^1.2.5",
     "prosemirror-schema-list": "^1.6.1",
     "prosemirror-state": "^1.4.4",
+    "prosemirror-tables": "^1.8.5",
     "prosemirror-view": "^1.44.0",
     "ws": "^8.23.0"
   },
   "devDependencies": {
     "@types/ws": "^8.18.2",
     "happy-dom": "^21.0.4",
-    "playwright": "^1.65.1",
-    "prosemirror-tables": "^1.8.5"
+    "playwright": "^1.65.1"
   }
 }

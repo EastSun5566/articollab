@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
 import { chromium, type Browser, type CDPSession, type Page } from "playwright";
 import { createBrowserAssetHandler } from "../../../shared/assets.ts";
 import { prosemirrorModules } from "../../server.ts";
@@ -11,23 +10,19 @@ import type { TablesPage } from "./tables-page.js";
 
 declare global { interface Window { readonly page: TablesPage } }
 
-/** Serves the page, with the example's import map and the two modules tables add. */
+/** Serves the page, with the example's import map. */
 async function startTablesServer() {
   const html = readFileSync(join(import.meta.dirname, "../../index.html"), "utf8");
   const importMap = /<script type="importmap">([\s\S]*?)<\/script>/.exec(html)![1]!;
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The example's own import map.
-  const { imports } = JSON.parse(importMap) as { imports: Record<string, string> };
-  const map = { imports: { ...imports, "@articollab/core/tables": "/dist/core/tables.js", "prosemirror-tables": "/prosemirror/tables.js" } };
   const type = "text/javascript; charset=utf-8";
   const entries = new Map([["/tables-page.js", { file: join(import.meta.dirname, "tables-page.js"), type }]]);
   for (const [name, file] of prosemirrorModules()) entries.set(`/prosemirror/${name}.js`, { file, type });
-  entries.set("/prosemirror/tables.js", { file: join(dirname(fileURLToPath(import.meta.resolve("prosemirror-tables"))), "index.js"), type });
   const assets = createBrowserAssetHandler(entries);
   const http = createServer((request, response) => {
     if (assets(request, response)) return;
     response.writeHead(request.url === "/" ? 200 : 404, { "Content-Type": "text/html; charset=utf-8" });
     response.end(`<!doctype html><link rel="icon" href="data:,"><style>.ProseMirror { white-space: pre-wrap; } td { width: 8em; border: 1px solid; }</style>
-      <script type="importmap">${JSON.stringify(map)}</script><script type="module" src="/tables-page.js"></script>`);
+      <script type="importmap">${importMap}</script><script type="module" src="/tables-page.js"></script>`);
   });
   await new Promise<void>((resolve) => { http.listen(0, "127.0.0.1", resolve); });
   const address = http.address();

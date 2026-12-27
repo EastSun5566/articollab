@@ -16,7 +16,7 @@ For your own app, copy the [Tiptap and React starter](../templates/tiptap-react/
 | [React todo list](#react-todo-list) | The [React hooks](../docs/react.md): collections, a derived count, sync status, presence and undo; signed-in writers |
 | [Kanban board](#kanban-board) | Cards ordered by hand in one Map, actions, server checks, votes, undo, IndexedDB checkpoints and several tabs |
 | [Text editor](#text-editor) | Text in CodeMirror through `@articollab/codemirror`: marks, headings and lists as decorations, cursors and presence over WebSocket, input methods |
-| [Rich text editor](#rich-text-editor) | Text marks and paragraph attributes in ProseMirror: headings, lists, task lists, quotes, code |
+| [Rich text editor](#rich-text-editor) | Text marks and paragraph attributes in ProseMirror: headings, lists, task lists, quotes, code; tables |
 | [Tiptap in React](#tiptap-in-react) | Tiptap with StarterKit in React, images and comment threads on text |
 | [Folder tree](#folder-tree) | A tree in one Map: actions, and server checks that keep concurrent moves from making cycles |
 | [Several servers](#several-servers) | Two hosts sharing one database, forwarding each document's requests to the host that holds it |
@@ -109,7 +109,8 @@ Two ProseMirror editors share one Text. Bold, italic, code and links are [marks]
 - Add a link to `javascript:alert(1)`: the server drops it, and the writer sees it go.
 - Click **Image** to put an image in the text, an [embed](../docs/collections.md#embed-objects-in-text). Select it and click **Image** again to describe it: the other writer sees the new description on the same image. An image whose address is not `http:` or `https:` comes back empty from the server.
 - Click **Rule** in the middle of a paragraph: it splits there, and the rule is a line of its own in the Text.
-- Type with an input method such as Zhuyin while the other writer types: candidates stay in your editor, and only the confirmed text is sent, as its own undo step. <kbd>Esc</kbd> cancels without sending anything.
+- Click **Table** for a [table](../docs/tables.md), and press <kbd>Tab</kbd> to go through its cells: in the last one, it adds a row. More buttons show while you are in a table. Move a row with **Row ↑** while the other writer types in it, and add a column in one writer while the other adds a row. Images and formatting work in cells; headings and lists do not.
+- Type with an input method such as Zhuyin, in the text or in a cell, while the other writer types: candidates stay in your editor, and only the confirmed text is sent, as its own undo step. <kbd>Esc</kbd> cancels without sending anything.
 
 ### Review a replacement
 
@@ -117,7 +118,7 @@ Two ProseMirror editors share one Text. Bold, italic, code and links are [marks]
 2. In writer B, insert text before “Friday”, then click **Approve**. The replacement follows the selection and both editors show “Monday”.
 3. Try another proposal and change a character within the selected word before approving. The proposal shows what changed and keeps the original suggestion. In writer B, select the current text, click **Revise**, then approve the revised proposal.
 
-The host keeps one proposal in memory, so reloading the tab keeps it and restarting the host starts fresh. Select plain text in one paragraph. Approval checks the current document on the server. The [review app](../templates/review-react/README.md) keeps proposals in the document instead, so they are saved and can be made offline.
+The host keeps one proposal in memory, so reloading the tab keeps it and restarting the host starts fresh. Select plain text in one paragraph, outside tables. Approval checks the current document on the server. The [review app](../templates/review-react/README.md) keeps proposals in the document instead, so they are saved and can be made offline.
 
 ### Save and restore versions
 

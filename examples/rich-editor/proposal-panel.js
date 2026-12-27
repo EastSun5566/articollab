@@ -34,6 +34,7 @@ function readProposalReply(value) {
 function selectedText(writer) {
   const selection = writer.editor.selectionCursors();
   if (selection === undefined) throw new Error("Finish composing before selecting text.");
+  if (selection.cell !== undefined || selection.cells !== undefined) throw new Error("Select text outside tables.");
   const { body } = writer.sync.doc.state;
   const from = body.cursorIndex(selection.from), to = body.cursorIndex(selection.to);
   if (from === undefined || to === undefined || to <= from || to - from > 512) {
