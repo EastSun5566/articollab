@@ -62,6 +62,18 @@ FUZZ_SEEDS=1 FUZZ_FROM=20042 node --test --test-name-pattern="seed=" test/interl
 
 `FUZZ_SEEDS` is how many seeds to run and `FUZZ_FROM` the first one. Without the name pattern, a test also checks that its seeds together exercised everything, which one seed may not. After fixing a bug that a seed found, add a test with the few edits that show it: a change to the random edits gives the seed other ones.
 
+### Test every small run
+
+[`exhaustive.test.ts`](test/exhaustive.test.ts) makes every run of up to three edits by two writers on a small List, Text or Map: each choice of edits, of who makes them, and of when each writer receives the other's commits. After every step it compares the writer's view with [`model.ts`](test/fixtures/model.ts), which applies the rules of [Concurrent edits](docs/concurrency.md) in the simplest way. A failure lists the steps that lead to it, and the runs with the fewest edits come first.
+
+With three edits, CI leaves out refused edits, commits that are not decoded from JSON, and copies restored from checkpoints. The nightly workflow includes them. To do the same, in about 15 minutes:
+
+```sh
+EXHAUSTIVE=all node --test test/exhaustive.test.ts
+```
+
+When you add an operation, add it to the model and an edit that makes it to the test. The model must not use code from the core.
+
 ### Check the lease model
 
 [`Lease.tla`](test/tla/Lease.tla) is a TLA+ model of how Postgres stores on a pool take over a document from each other. TLC tries every order of the steps of three stores that write four entries, among them writes that land after their server stopped waiting. It needs Java 11 or later, downloads TLC the first time, and takes about 20 seconds:
