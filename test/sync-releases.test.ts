@@ -58,6 +58,8 @@ async function connect(
     },
     ...options,
   });
+  // A restored client can start sending as soon as it connects.
+  if (options.checkpoint) assert.deepEqual(server.snapshot(), options.checkpoint.snapshot);
   const handler = host.sync.createSyncHandler(host.schema, server);
   const http = createServer(toNodeListener(handler));
   const sockets = new WebSocketServer({ server: http });
@@ -119,18 +121,26 @@ for (const kind of ["HTTP", "WebSocket"]) {
 
     it("keeps the refused action until the 0.20 server upgrades", async t => {
       const { server, writer } = await connect(t, kind, current, v020);
+      writer.doc.state.title.value = "committed";
+      assert.equal(await writer.sync(), true);
+      const committed = server.snapshot();
+      assert.equal(committed.data.title, "committed");
+      assert.equal(committed.serverSeq, 1);
+
       const change = writer.doc.act(current.actions!.rename, "pending");
       await assert.rejects(writer.sync(), { code: "protocol_version" });
       assert.equal(writer.status, "failed");
-      assert.equal(server.snapshot().data.title, "initial");
+      assert.deepEqual(server.snapshot(), committed);
       const saved = workspaceCore.decodeClientCheckpoint(current.schema, JSON.parse(JSON.stringify(writer.doc.checkpoint())));
       assert.deepEqual(saved.pendingBatches, [change.batch]);
       writer.close();
 
       const checkpoint = workspaceCore.decodeServerCheckpoint(current.schema, JSON.parse(JSON.stringify(server.checkpoint())));
+      assert.deepEqual(checkpoint.snapshot, committed);
       const resumed = await connect(t, kind, current, current, { actions: current.actions!, checkpoint }, saved);
       assert.equal(await resumed.writer.sync(), true);
       assert.equal(resumed.server.snapshot().data.title, "pending");
+      assert.equal(resumed.server.snapshot().serverSeq, 2);
       assert.deepEqual(resumed.plainEdits, [], "the server should run the restored action");
       assert.deepEqual(resumed.writer.doc.checkpoint().pendingBatches, []);
     });
