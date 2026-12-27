@@ -107,10 +107,11 @@ if (outcome?.reason?.code === "ticketGone") console.log(outcome.reason.detail); 
 
 | `settled` resolves to | When |
 | --- | --- |
-| `"accepted"` | The server's run did what the page showed. |
-| `"transformed"` | It did something else, which the page now shows. |
-| `"rejected"` with a reason | `refuse()` on the page or the server, a [check](server-wire.md#check-the-result), or `action_failed`: `run` threw on the server. |
-| `"rejected"` without a reason | The server's run changed nothing, or the batch was cancelled. |
+| `"accepted"` | The server committed the operations the page sent. |
+| `"transformed"` | The server committed different operations, which the page now shows. |
+| `"rejected"` with a reason | A call to `refuse()`, a [check](server-wire.md#check-the-result), a resolver that [refused an old action](#offline-and-deploys), or `action_failed` if `run` threw on the server. |
+| `"rejected"` without a reason | The server committed no operations and gave no reason, for example after cancellation. |
+| `"unknown"` | The server processed the batch but its commit is missing after a [history gap](recovery.md#coming-back-after-a-long-time-offline). |
 | `undefined` | The page's run changed nothing, so nothing was sent. |
 
 An error thrown on the page comes out of `act()`, and nothing is sent. On the server it goes to `onActionError` and the writer goes on with its next edit. Always pass `onActionError`: nothing else tells you about the bug.
@@ -203,11 +204,22 @@ If you redo an action before the server answers, the page runs it again on the c
 
 A page keeps unsent actions with the rest of its pending work and sends them when it reconnects, perhaps weeks later. An action that builds on an earlier one goes on when the server refuses that one: it runs on the document as it is. Until its answer arrives, an action whose edits no longer fit is hidden on the page.
 
-So the server must understand actions from old pages:
+Decide how to handle actions from old pages when you deploy.
 
-- **Add one:** deploy the server first. A server from before 0.21 refuses every action and the page stops in `failed`, with the work kept; see [Upgrading](upgrading.md#upgrading-from-020-to-021).
-- **Change the arguments:** keep accepting the old ones, for example with an optional field, or add an action with a new name.
-- **Remove one:** the server treats a batch whose action it does not know, or whose arguments the schema refuses, as a plain edit. What the page did goes to `resolve` and the checks, and `batch.action` is there to log or refuse it.
+- **Add one.** Deploy the server first. A [0.20 server](upgrading.md#upgrading-from-020-to-021) refuses actions and the page stops in `failed` with the work kept.
+- **Change the arguments.** If the new action should still run for old pages, accept their arguments too, for example with an optional field.
+- **Remove or rename one.** When the name is unknown or the argument schema refuses the arguments, the server treats the page's operations as a plain edit. They can still be accepted.
+
+To refuse those edits, put this at the start of your server's `resolve({ batch, explain })`. Actions the server runs skip `resolve`, so any action that reaches it was unrecognized.
+
+```ts
+if (batch.action !== undefined) {
+  explain("unsupportedAction");
+  return [];
+}
+```
+
+Keep the rest of your plain edit policy. Enforce rules that apply to both paths with [checks](server-wire.md#check-the-result).
 
 See the [exact contract](reference.md#actions). The [Review starter](https://github.com/EastSun5566/articollab/tree/main/templates/review-react) uses actions for its board.
 

@@ -1,8 +1,20 @@
 # Upgrading
 
-Check the notes for both versions before upgrading. When restoring saved data, use the same schema and document lineage. Keep pending batches with their original operations and sequence numbers. Every release is tested to restore snapshots, client and server checkpoints and server logs saved by 0.17.1 and later, and to replay their pending edits as the release that saved them did.
+## Compatibility before 1.0
 
-New operation types are different: a runtime that does not know an operation rejects it everywhere it appears, including pending work, retry records and history. So the order is always the same:
+Read the notes for each release you cross. For 1.x, our goal is to keep documented public calls and types working across minor and patch releases. Until then, check these three things separately.
+
+| Question | What to expect in 0.x |
+| --- | --- |
+| Will my code compile? | A minor release can change the public API. Follow the migration notes and typecheck your app, including exhaustive switches and test doubles. An old API may be removed without a deprecated alias. |
+| Can I restore my data? | Each release tests restoring snapshots, client and server checkpoints and server logs from 0.17.1 onward, and replaying pending edits as the original release did. Use the same schema and document lineage. Keep the original writer ID, operations and sequence numbers. |
+| Can clients and servers upgrade separately? | Use the rollout order in the release notes. A pair of versions can exchange plain edits yet disagree on a feature. For example, a 0.20 server [refuses actions](#upgrading-from-020-to-021) and the client keeps them pending. |
+
+Your app also decides which edits it still accepts. A server that supports actions can [treat a removed action as a plain edit](actions.md#offline-and-deploys). After a history gap, a processed edit can [settle as `unknown`](recovery.md#coming-back-after-a-long-time-offline). Check the current document before asking the user to repeat it.
+
+## Enabling new operations
+
+A runtime that does not know an operation rejects it everywhere it appears, including pending work, retry records and history. Before writing a new operation type, upgrade in this order.
 
 1. Stop the old writers and back up matching client and server checkpoints.
 2. Upgrade the server, every client and every other reader of snapshots or checkpoints, including offline clients that will restore later.

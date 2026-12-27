@@ -228,6 +228,28 @@ describe("actions", () => {
     }
   });
 
+  it("lets the resolver refuse a retired action and accept the writer's next plain edit", async () => {
+    const server = createServer(Board, {
+      resolve({ batch, explain }) {
+        if (batch.action !== undefined) {
+          explain("unsupportedAction");
+          return [];
+        }
+        return batch.operations;
+      },
+    });
+    const a = writer(server);
+    const change = a.doc.act(actions.addCard, { id: "one", title: "Offline" });
+    a.doc.state.body.insert(0, "later");
+    a.send();
+    const outcome = await change.settled;
+    assert.equal(outcome?.status, "rejected");
+    assert.equal(outcome.reason?.code, "unsupportedAction");
+    assert.equal(a.doc.state.cards.size, 0);
+    assert.equal(a.doc.state.body.toString(), "later");
+    assert.deepEqual(a.doc.checkpoint().snapshot, server.snapshot());
+  });
+
   it("refuses an unknown action whose operations no longer fit, instead of failing the request", async () => {
     const server = createServer(Board), a = writer(server);
     a.doc.act(actions.addNumbered, { title: "First" });
