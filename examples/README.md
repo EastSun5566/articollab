@@ -109,7 +109,7 @@ Two ProseMirror editors share one Text. Bold, italic, code and links are [marks]
 - Add a link to `javascript:alert(1)`: the server drops it, and the writer sees it go.
 - Click **Image** to put an image in the text, an [embed](../docs/collections.md#embed-objects-in-text). Select it and click **Image** again to describe it: the other writer sees the new description on the same image. An image whose address is not `http:` or `https:` comes back empty from the server.
 - Click **Rule** in the middle of a paragraph: it splits there, and the rule is a line of its own in the Text.
-- Click **Table** for a [table](../docs/tables.md), and press <kbd>Tab</kbd> to go through its cells: in the last one, it adds a row. More buttons show while you are in a table. Move a row with **Row ↑** while the other writer types in it, and add a column in one writer while the other adds a row. Images and formatting work in cells; headings and lists do not.
+- Click **Table** for a [table](../docs/tables.md), and press <kbd>Tab</kbd> to go through its cells: in the last one, it adds a row. Press <kbd>↓</kbd> in the last cell to keep writing below the table. More buttons show while you are in a table. Move a row with **Row ↑** while the other writer types in it, and add a column in one writer while the other adds a row. Images and formatting work in cells; headings and lists do not.
 - Type with an input method such as Zhuyin, in the text or in a cell, while the other writer types: candidates stay in your editor, and only the confirmed text is sent, as its own undo step. <kbd>Esc</kbd> cancels without sending anything.
 
 ### Review a replacement

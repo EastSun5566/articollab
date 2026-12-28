@@ -135,6 +135,21 @@ describe("Rich text example host", () => {
     assert.deepEqual(b.sync.doc.state.body.embedAt(6), { rule: {} });
   });
 
+  it("leaves a paragraph below a table in an empty editor and undoes both together", async (t) => {
+    const { writer } = await host(t);
+    const a = await writer(), b = await writer();
+    const empty = a.view.state.doc;
+    assert.ok(a.editor.run("table"));
+    assert.ok(a.editor.inTable());
+    await until(() => b.view.state.doc.firstChild?.type.name === "table", "B to see the table");
+    for (const { view } of [a, b]) {
+      assert.deepEqual(view.state.doc.children.map(node => node.type.name), ["table", "paragraph"]);
+    }
+    assert.ok(a.history.undo());
+    await until(() => b.view.state.doc.childCount === 1, "B to see the undo");
+    for (const { view } of [a, b]) assert.ok(view.state.doc.eq(empty));
+  });
+
   it("shares a table: a row moves with what another writer types in it, and Undo takes back only one's own", async (t) => {
     const { writer } = await host(t);
     const a = await writer(), b = await writer();

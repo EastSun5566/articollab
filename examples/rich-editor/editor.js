@@ -91,6 +91,8 @@ function insertTable(state, dispatch) {
     return start === undefined;
   });
   if (start === undefined) return false;
+  // Give ArrowDown a place to go from the last row, in the same undo step as the table.
+  if (tr.doc.lastChild === table) tr.insert(tr.doc.content.size, nodeType("paragraph").create());
   dispatch?.(tr.setSelection(TextSelection.near(tr.doc.resolve(start + 1))).scrollIntoView());
   return true;
 }

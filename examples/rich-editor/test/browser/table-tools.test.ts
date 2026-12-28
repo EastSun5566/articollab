@@ -42,6 +42,16 @@ it("puts in a table, fills it with Tab, and changes its rows and columns while t
   await show([["Item", "Price", ""], ["Tea", "3", ""], ["Bread", "5", ""], ["Salt", "", ""]]);
   assert.equal(await writerB.locator("tr").first().locator("th").count(), 3, "B sees the header row");
 
+  // From the last cell, continue in the body below the table.
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.type("Total");
+  assert.equal(await toolsA.isVisible(), false);
+  for (const writer of [writerA, writerB]) {
+    assert.equal(await writer.locator(":scope > table + p").filter({ hasText: "Total" }).textContent(), "Total");
+  }
+
   // B stays in the Bread row while A moves it and takes out the third column.
   await writerB.getByText("Bread").click();
   await page.keyboard.press("End");
