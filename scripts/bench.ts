@@ -1190,10 +1190,25 @@ async function main(args: string[]): Promise<void> {
     return;
   }
   const { values } = parseArgs({ args, options: { json: { type: "boolean" }, smoke: { type: "boolean" },
-    "catch-up": { type: "boolean" },
+    "catch-up": { type: "boolean" }, "busy-document": { type: "boolean" },
     extended: { type: "boolean" }, "checkpoint-storage": { type: "boolean" }, concurrent: { type: "boolean" }, yjs: { type: "boolean" }, "profile-remote-replace": { type: "string" },
     "list-move": { type: "boolean" }, prosemirror: { type: "boolean" }, "fragmented-paste": { type: "boolean" } } });
   const fragmentedPaste = values["fragmented-paste"] === true;
+  if (values["busy-document"]) {
+    assert.ok(Object.keys(values).every(key => ["busy-document", "smoke", "json"].includes(key)), "--busy-document is a separate mode");
+    const { busyDocumentBench } = await import("./bench-busy-document.ts");
+    const environment = await metadata();
+    const { config, results } = await busyDocumentBench(values.smoke === true);
+    if (values.json) {
+      console.log(JSON.stringify({ environment, config, results }, null, 2));
+      return;
+    }
+    console.log(`Busy document · ${config.edits} writes · ${config.saveDelayMs} ms per save · medians of ${config.samples} · ${environment.node}`);
+    console.log("writers\twrite ms\tmax waiting\tp95 wait ms\tsaves\tcheckpoint bytes\trecovery ms\tretained bytes (signed GC estimate)");
+    for (const row of results) console.log([row.writers, row.elapsedMs.toFixed(2), row.maxWaiting, row.waitP95Ms.toFixed(2),
+      row.saves, row.checkpointBytes, row.recoveryMs.toFixed(2), row.retainedBytes].join("\t"));
+    return;
+  }
   if (values["catch-up"]) {
     assert.ok(!values.yjs && !values.concurrent && !values.extended && !values["checkpoint-storage"] && !values["list-move"] &&
       !values.prosemirror && !fragmentedPaste && values["profile-remote-replace"] === undefined, "--catch-up is a separate mode");

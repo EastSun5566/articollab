@@ -124,6 +124,7 @@ The benchmark builds the packages. Collection workloads run in separate worker p
 | --- | --- |
 | `pnpm bench` | Local edits, sync, receive, snapshots and heap for List and Text at 1,000 to 50,000 elements |
 | `pnpm bench --catch-up` | HTTP requests and elapsed time to acknowledge 100 offline edits and receive 100 remote commits at simulated round trips of 0 and 100 ms |
+| `pnpm bench --busy-document` | Write queue, saves, checkpoint size, recovery time and retained heap for 512 writes to one document with 1, 8 and 32 writers |
 | `pnpm bench --prosemirror` | A keystroke in a ProseMirror editor at 5,000 and 50,000 characters, written locally and received by another writer |
 | `pnpm bench --prosemirror --fragmented-paste` | A keystroke into a long paste with deletions at the end or scattered throughout |
 | `pnpm bench --list-move` | Moving an element locally and receiving the move, each with and without an observer |
@@ -141,6 +142,10 @@ node --expose-gc scripts/bench.ts --prosemirror --fragmented-paste --json > /tmp
 ```
 
 The catch-up benchmark starts at `connectSync` with an in-memory checkpoint and ends when `sync()` finishes. Each side increments a different Counter. The in-process HTTP transport delays each request and response by half the round-trip time. Push, polling and disk saves are off. After one warm-up without delay, the report shows the median of three fresh runs per setting. Every run checks both counters and the empty pending queue. Use the request counts to distinguish network waits from local work.
+
+The busy-document benchmark prepares one Counter increment per batch. Each writer submits one batch at a time over in-process HTTP without requesting commits back. Half the writers start one event loop turn later so requests can arrive during a save. Each save serializes the entire checkpoint to JSON and waits 5 ms. Write time runs through the last response. The waiting count and p95 wait cover submission authorization through entry into the resolver, including earlier writes in the same group.
+
+Recovery parses the last saved JSON, decodes it and creates a server. Retained bytes estimate the change in heap after garbage collection with that server alive. This signed estimate can be noisy and does not measure peak memory. After one warm-up with the most writers, each column shows the median of three runs. Use `--json` to see individual samples.
 
 The fragmented-paste benchmark keeps the visible text and deleted ID counts the same in both fixtures. Each sample starts from a fresh editor pair on happy-dom. It times the local dispatch and the peer receiving the commit separately. Setup, server submission, and the original writer's acknowledgement happen outside the timed intervals.
 
