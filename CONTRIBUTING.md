@@ -45,17 +45,17 @@ pnpm --dir examples/rich-editor test:browser
 
 The test uses Chromium's DevTools Protocol to check that candidates stay local, confirmation submits one batch, and cancellation submits none. It also edits [tables](docs/prosemirror.md#tables) with an input method, the mouse and the clipboard. Use the [Rich Text example](examples/README.md#rich-text-editor) to verify the native input method and candidate window on your platform.
 
-### Review compatibility
+### Review breaking changes
 
-Before 1.0, prefer one clear API and a short [migration note](docs/upgrading.md#compatibility-before-10) over keeping two ways to do the same thing. For a breaking change, mark the commit with `!` or `BREAKING CHANGE:` and show how to update a caller. A required method can break a hand-written mock even when existing calls still work.
+[Before 1.0](docs/upgrading.md#compatibility-before-10), keep one clear API. Remove obsolete paths when changing it. Skip aliases, compatibility layers and migrations by default. Mark breaking changes with `!` or `BREAKING CHANGE:` and describe who is affected. For example, a new required method can break a hand-written mock even when existing calls still work.
 
 The CI summary lists added, removed and changed public declarations on pull requests. For example, adding `flushLocal()` to `SyncClient` shows up under `@articollab/sync` even though its index only re-exports the interface. To compare locally, install and build both checkouts, then run `pnpm api:diff ../base` with the path to the base checkout.
 
 The report is advisory. It compares declarations directly, so a change inside a referenced helper type can go unnoticed. Review the effect on callers even when the report is empty.
 
-Use `test/saved-data.test.ts` to check old checkpoints and pending edits. For a protocol change, document the rollout order and test what happens to pending work on an unsupported peer.
+For a protocol or storage change, test how the current build handles pending edits and rejects unsupported input. If a change intentionally breaks an old case, update the test to cover the new behavior. Check that a failed restore leaves the original draft available for recovery.
 
-After building, run `node --test test/sync-releases.test.ts` to try both upgrade orders over HTTP and WebSocket. The test uses published `core` and `sync` pairs pinned as dev dependencies. It covers ordinary edits, actions on 0.24 and 0.25, and resending a pending action after a 0.20 server upgrades. These cases check specific rollout paths. They do not guarantee every feature works across releases.
+After building, run `node --test test/sync-releases.test.ts` to try both upgrade orders over HTTP and WebSocket. The test uses published `core` and `sync` pairs pinned as dev dependencies. It covers ordinary edits, actions on 0.24 and 0.25, and resending a pending action after a 0.20 server upgrades. Keep these cases focused on specific regressions. There is no support matrix to extend for each release.
 
 ### Find the relevant tests
 
@@ -193,7 +193,7 @@ Use the same repository and filename for Sync, React, ProseMirror, Tiptap and Co
 
 ### Publish with a tag
 
-1. **Prepare.** Start from a clean `main` that matches `origin/main`, with tags fetched. Run all checks above and check [Upgrading](docs/upgrading.md) covers every change to saved formats or APIs.
+1. **Prepare.** Start from a clean `main` that matches `origin/main`, with tags fetched. Run all checks above and identify breaking changes for the changelog. For a release candidate, use the [deployment and recovery checklist](docs/upgrading.md#rehearse-a-release-candidate).
 2. **Preview.** `pnpm release --release-as <version> --dry-run` shows the version, CHANGELOG and tag. It changes nothing.
 3. **Write the version and CHANGELOG without committing.**
 
@@ -248,15 +248,13 @@ To open the pull request again, delete its `chore/templates-articollab-<version>
 gh workflow run templates.yml --ref main -f version=<version>
 ```
 
-### Keep each release's saved data
+### Test saved data
 
-`test/saved/` holds the snapshots, checkpoints, server logs and replayed commits that earlier releases saved. `saved-data.test.ts` checks that the current code restores each file, saves it unchanged and replays its pending edits as that release did. A failure means users' stored data would no longer restore. Fix the code or document the break in [Upgrading](docs/upgrading.md). Never edit or regenerate an old file: the script refuses to replace one.
+`test/saved-data.test.ts` checks snapshots, checkpoints, server logs and pending edits using examples from published releases. Keep one example per distinct case. For example, 0.19 adds refusal reasons and 0.21 adds pending actions. A version bump alone needs no new file.
 
-After a stable minor release, and after any release that changes a saved format, add that release's file. Generate it with the published package, not this checkout:
+To reproduce a new case, generate a fixture with the published package and add its version to the test. Keep existing fixtures and their schemas unchanged.
 
 ```sh
 npm install --prefix /tmp/articollab-saved @articollab/core@<version>
 node scripts/saved-data.ts /tmp/articollab-saved/node_modules/@articollab/core
 ```
-
-Every file was written with the schema and edits in `scripts/saved-data.ts`, and the test restores all of them with that schema. Do not change them. To cover a newer feature, add a schema and edits of its own, with a file for each release that has the feature.
