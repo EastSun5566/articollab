@@ -107,6 +107,8 @@ const followMoves: Policy = ({ batch, concurrent }) => concurrent?.followMoves("
 - **Two writers move the same paragraphs, or both move paragraphs to or from the top.** The first move to arrive wins, and the later one is taken back as a whole: what it moved stays, its copy goes, and what the writer typed in its copy, in the same transaction or later, follows back. Every paragraph appears once. A move from the top also loses when another writer has since put a paragraph right after the paragraphs it moves, which its writer did not see.
 - **Undo and redo.** [Undoing](transactions.md#undo-and-redo) a move moves the paragraphs back, marked as a move too: they come from where they are now, with their attributes, marks and the text typed in them since, so typing concurrent with the undo follows them like any move. Paragraphs another writer moved or deleted since stay where they are. A step that also typed or deleted, such as typing right after the move within `captureTimeout`, takes that back too, and the server still sees a move. Redo moves them again. When the undo finds the paragraphs there again, for example because the server took the move back, it only takes the copy away, with the text typed in it since going to the paragraph, and redo leaves all of it so.
 
+Typing at the start of the document stays with the paragraph it was typed in. For example, move `Three` above `One` and `Two`, then undo. If another writer types `!` before `One`, redo gives `Three`, `!One`, `Two`.
+
 A copy goes between paragraphs: at the end of the paragraph its writer put it after, after anything typed there meanwhile.
 
 Chain it before the other policies, so they see where the moved text went:
