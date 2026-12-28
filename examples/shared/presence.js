@@ -2,11 +2,18 @@
 import { decodeCursor } from "@articollab/core";
 
 /** @typedef {import("@articollab/core").Cursor} Cursor */
-/** A selection as two cursors; `from === to` is a caret. @typedef {{ readonly from: Cursor, readonly to: Cursor }} CursorSelection */
+/** A selection as two cursors; `from === to` is a caret. In a table, `cell` names the cell the cursors are in,
+ * and `cells` two opposite corners of the selected cells.
+ * @typedef {{ readonly from: Cursor, readonly to: Cursor, readonly cell?: string,
+ *   readonly cells?: { readonly from: string, readonly to: string } }} CursorSelection */
 /** A cursor as it travels: its anchor element, or null for a document edge, and the side it binds to.
  * @typedef {{ readonly anchor: { readonly bunchId: string, readonly counter: number } | null, readonly bind: "left" | "right" }} WireCursor */
 /** What each writer shares as presence: its main selection, or null when it has none.
- * @typedef {{ readonly selection: { readonly from: WireCursor, readonly to: WireCursor } | null }} SelectionPresence */
+ * @typedef {{ readonly selection: { readonly from: WireCursor, readonly to: WireCursor, readonly cell?: string,
+ *   readonly cells?: { readonly from: string, readonly to: string } } | null }} SelectionPresence */
+
+/** Whether `value` can name a cell: its table, row and column. @param {unknown} value @returns {value is string} */
+const isCell = (value) => typeof value === "string" && value.length <= 200 && value.split("/").length === 3;
 
 /** Decodes a shared selection into owned, validated cursors. @param {unknown} input @returns {CursorSelection | null} */
 function decodeSelection(input) {
@@ -17,7 +24,14 @@ function decodeSelection(input) {
   if (typeof selection !== "object" || Array.isArray(selection) || !("from" in selection) || !("to" in selection)) {
     throw new TypeError("Expected a selection with from and to");
   }
-  return { from: decodeCursor(selection.from), to: decodeCursor(selection.to) };
+  const cell = "cell" in selection ? selection.cell : undefined, cells = "cells" in selection ? selection.cells : undefined;
+  if (cell !== undefined && !isCell(cell)) throw new TypeError("Expected cell to name a cell");
+  const cursors = { from: decodeCursor(selection.from), to: decodeCursor(selection.to), ...(cell === undefined ? {} : { cell }) };
+  if (cells === undefined) return cursors;
+  if (typeof cells !== "object" || cells === null || !("from" in cells) || !("to" in cells) || !isCell(cells.from) || !isCell(cells.to)) {
+    throw new TypeError("Expected cells to name two cells");
+  }
+  return { ...cursors, cells: { from: cells.from, to: cells.to } };
 }
 
 /**

@@ -1,7 +1,7 @@
 import { createClient, type DocumentSnapshot, type ServerDocument } from "@articollab/core";
 import type { SyncHandler } from "@articollab/sync";
 import { readJsonBody } from "./proposal.ts";
-import { Note } from "./schema.js";
+import { Note, tables } from "./schema.js";
 
 const MAX_NAME = 80;
 const MAX_VERSIONS = 50;
@@ -18,11 +18,18 @@ interface Version {
 /** The version without its snapshot, as the page lists it. */
 const summary = ({ number, name, serverSeq, savedAt }: Version) => ({ number, name, serverSeq, savedAt });
 
-/** A version's text, with each image and rule as a placeholder, for a preview. */
+/** A version's text for a preview: its tables row by row, and each image and rule as a placeholder. */
 function previewText(snapshot: DocumentSnapshot<typeof Note.definition>): string {
   const version = createClient(Note, { clientId: "preview", snapshot, onBatch() {} });
-  return version.state.body.toDelta().map(({ insert }) =>
-    typeof insert === "string" ? insert : "image" in insert ? "[image]" : "[rule]").join("");
+  return version.state.body.toDelta().map(({ insert }) => {
+    if (typeof insert === "string") return insert;
+    if ("image" in insert) return "[image]";
+    if (!("table" in insert)) return "[rule]";
+    const { table } = insert; // `{ id }`, which the editor wrote; a modified page can send anything.
+    const id = typeof table === "object" && table !== null && "id" in table && typeof table.id === "string" ? table.id : "";
+    const rows = tables.read(version.state, id).toArray();
+    return rows.map((cells) => cells.map((cell) => cell.replaceAll("\n", " ").replaceAll("\uFFFC", "[image]")).join(" | ")).join("\n");
+  }).join("");
 }
 
 function reply(status: number, body: object): Response {

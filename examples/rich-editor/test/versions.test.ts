@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { it, type TestContext } from "node:test";
 import { createClient, createServer } from "@articollab/core";
 import { readDocumentId } from "../../shared/writer-store.js";
-import { keepSafeLinks, Note } from "../schema.js";
+import { keepSafeLinks, Note, tables } from "../schema.js";
 import { startRichEditorServer } from "../server.ts";
 
 async function fixture(t: TestContext) {
@@ -67,6 +67,32 @@ it("saves, lists, previews and restores a version as one new commit", async (t) 
   assert.equal(JSON.stringify([b.state.body.toDelta(), b.state.body.blocks()]), expected);
   const again = await json(await f.post("/versions/1/restore", {}), 200);
   assert.equal(again.serverSeq, null, "nothing differs");
+});
+
+it("previews and restores tables", async (t) => {
+  const f = await fixture(t);
+  const a = f.writer();
+  a.transact(() => {
+    a.state.body.insert(0, "Prices\n");
+    a.state.body.insertEmbed(7, "table", { id: "t" });
+    const table = tables.open(a.state, "t");
+    for (const column of ["item", "price"]) table.addColumn(column);
+    for (const [row, item, price] of [["r1", "Tea", "3"], ["r2", "Rice", "5"]] as const) {
+      table.addRow(row);
+      table.setText(row, "item", item);
+      table.setText(row, "price", price);
+    }
+  });
+  await json(await f.post("/versions", { name: "Prices" }), 201);
+  a.transact(() => {
+    const table = tables.open(a.state, "t");
+    table.setText("r1", "price", "4");
+    table.deleteRow("r2");
+  });
+  assert.equal((await json(await fetch(f.url + "/versions/1"), 200)).text, "Prices\nTea | 3\nRice | 5");
+  await json(await f.post("/versions/1/restore", {}), 200);
+  const b = f.writer();
+  assert.deepEqual(tables.read(b.state, "t").toArray(), [["Tea", "3"], ["Rice", "5"]]);
 });
 
 it("refuses bad names, unknown versions and a stale document", async (t) => {

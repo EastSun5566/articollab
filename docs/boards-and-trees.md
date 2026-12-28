@@ -147,4 +147,4 @@ An undo is a plain edit: it writes back what was there before. By then the folde
 
 Both are complete in the examples, with pages, tests and messages for refused edits: the [Kanban board](https://github.com/EastSun5566/articollab/blob/main/examples/README.md#kanban-board) and the [folder tree](https://github.com/EastSun5566/articollab/blob/main/examples/README.md#folder-tree).
 
-[Previous: Actions](actions.md) · [Next: Recovery](recovery.md)
+[Previous: Actions](actions.md) · [Next: Tables](tables.md)

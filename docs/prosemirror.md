@@ -226,7 +226,7 @@ const mapping: TextMapping = { ...basicMapping, embeds: { image: { node: "image"
 
 ## Tables
 
-A table is a set of rows and columns outside the Text, so that two people can add a row and a column at the same time. `defineTables()` returns the collections that hold them, and the Text holds a `table` embed where the table stands:
+Several people can edit a table at once, also its rows and columns. [Tables](tables.md) explains how that works, how to change one from your code, and what a table cannot do. For the editor, declare the tables in the document:
 
 ```ts
 import { defineDocument, text } from "@articollab/core";
@@ -254,15 +254,11 @@ const plugins = [textSync(sync.doc, "body", { tables, history }), tableEditing()
 ```
 
 - Use the commands of `prosemirror-tables`, such as `addRowAfter`, `deleteColumn`, `moveTableRow` and `toggleHeader("row")`. Insert a table as you would without the plugin; it gives the table its IDs.
-- While one writer moves a row, what another types in it goes with it. A row and a column added at the same time have their cell.
 - A cell holds what you pass to `defineTables()`: above, bold and italic, but no headings. To allow lists or headings in cells, declare their `blocks` there and use `cellContent: "block+"`.
 - Cells cannot be merged: `mergeCells` does nothing. A pasted table with merged cells is split into plain ones.
 - A header is a whole row or column; a single header cell is not kept. Use `toggleHeader("column")` rather than the older `toggleHeaderColumn`, which cannot add a header column to a table with a header row.
-- Column widths and other attributes of cells are not stored.
-- A copy of a table is a table of its own. Deleting a table leaves its text in the document, so that undo brings it back.
+- Column widths and other attributes of cells are not stored. A copy of a table is a table of its own.
 - [Selections](#show-other-writers-selections) and [highlights](comments.md#highlight-threads-in-an-editor) work in cells. If you validate them, let their optional `cell` and `cells` through.
-
-To read or change a table without an editor, for example in an action, use [`tables.open()`](reference.md#tables).
 
 ## Limits
 

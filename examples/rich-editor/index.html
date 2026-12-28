@@ -65,6 +65,12 @@
     .rich-text img { max-width: 12rem; max-height: 8rem; vertical-align: text-bottom; }
     .rich-text img.ProseMirror-selectednode, .rich-text hr.ProseMirror-selectednode { outline: 2px solid #205faa; }
     .rich-text hr { border: 0; border-top: 2px solid #c9d4e0; margin: .75rem 0; }
+    .rich-text table { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 0 0 .5rem; }
+    .rich-text td, .rich-text th { position: relative; min-width: 4rem; padding: .35rem .5rem; border: 1px solid #c9d4e0; text-align: left; vertical-align: top; }
+    .rich-text th { background: #eef2f7; }
+    .rich-text td > :last-child, .rich-text th > :last-child { margin-bottom: 0; }
+    .rich-text .selectedCell::after { content: ""; position: absolute; inset: 0; background: #205faa33; pointer-events: none; }
+    .toolbar[hidden] { display: none; }
     .remote-selection { background: #f5d9bd; }
     .remote-caret { position: relative; border-left: 2px solid #b35400; margin: 0 -1px; }
     .remote-caret::after { content: attr(data-label); position: absolute; z-index: 1; left: -2px; bottom: 100%; padding: 0 .3rem;
@@ -77,6 +83,7 @@
       "@articollab/core": "/dist/core/index.js",
       "@articollab/sync": "/dist/sync/index.js",
       "@articollab/core/adapter": "/dist/core/adapter.js",
+      "@articollab/core/tables": "/dist/core/tables.js",
       "@articollab/prosemirror": "/dist/prosemirror/index.js",
       "articulated": "/vendor/articulated/index.js",
       "sparse-array-rled": "/vendor/sparse-array-rled/index.js",
@@ -88,6 +95,7 @@
       "prosemirror-keymap": "/prosemirror/keymap.js",
       "prosemirror-schema-basic": "/prosemirror/schema-basic.js",
       "prosemirror-schema-list": "/prosemirror/schema-list.js",
+      "prosemirror-tables": "/prosemirror/tables.js",
       "orderedmap": "/prosemirror/orderedmap.js",
       "w3c-keyname": "/prosemirror/w3c-keyname.js"
     } }
@@ -101,7 +109,8 @@
         attributes for headings, lists, task lists, quotes and code blocks. Edit in either writer, turn one <strong>Offline</strong>
         to keep editing until it reconnects, and press <kbd>Tab</kbd> in a list to nest it. A task's box checks it in both
         writers. <strong>Image</strong> puts an
-        image in the text, or describes the selected one, and <strong>Rule</strong> a horizontal rule. The server drops links, and empties images, that are not
+        image in the text, or describes the selected one, and <strong>Rule</strong> a horizontal rule.
+        <strong>Table</strong> puts in a table, with more buttons while you are in one: move a row while the other writer types in it. The server drops links, and empties images, that are not
         <code>http:</code> or <code>https:</code>. Save a version below and restore it later: the restore is a new change
         that both writers receive. This host keeps only the last 20 changes: a writer offline for longer starts again from the
         server's text when it comes back, and keeps its own unsent edits.</p>

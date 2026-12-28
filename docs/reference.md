@@ -326,7 +326,7 @@ Edge cases:
 
 #### Tables
 
-`defineTables({ marks?, blocks?, embeds? })`, from `"@articollab/core/tables"`, takes what `text()` takes, for the text in cells. The [ProseMirror and Tiptap plugins](#prosemirror) show and edit these tables.
+`defineTables({ marks?, blocks?, embeds? })`, from `"@articollab/core/tables"`, takes what `text()` takes, for the text in cells. [Tables](tables.md) shows how to use it, and the [ProseMirror and Tiptap plugins](#prosemirror) show and edit these tables.
 
 ```ts
 import { defineDocument, text } from "@articollab/core";
