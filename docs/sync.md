@@ -32,12 +32,15 @@ export const handleSync = createSyncHandler(Board, server, {
 | Route | Method | Purpose |
 | --- | --- | --- |
 | `clients` | POST `{}` | Open a writer session; `201 { clientId, snapshot }`, with `readOnly: true` for one that may only read |
-| `batches` | POST batch | Submit the next batch. The commit confirms it when delivered. |
+| `batches` | POST batch | Submit the next batch and receive 204. The commit confirms it when delivered. |
+| `batches?since=n` | POST batch | Submit and ask for every saved commit after `n`, including this batch’s result. |
 | `commits?since=n` | GET | Every commit after watermark `n`, or `null` when history no longer covers it |
 | `events?since=n` | GET | A `text/event-stream` of the commits after `n`, then each new commit; see [Live updates](#live-updates) |
 | `resume` | POST `{ clientId }` | Get a fresh snapshot and the last batch processed for this writer |
 | `rejections` | POST batch | Confirm cancellation when `allowRejections: true`. |
 | `presence` | POST `{ clientId, state }` | Share this writer's [presence](#share-presence) when `presence` is enabled. |
+
+The HTTP client sends its last applied server sequence with each batch. For example, if you have seen commit 42, a peer writes 43 and your edit becomes 44, the POST can return both 43 and 44 in order. The handler asks `authorize` for `submit` and then for `catchUp` on the same request. If the read is refused, it returns 204 without any commits and the client makes a separate GET.
 
 [Authenticate writers](#authenticate-writers) before they submit or receive changes. The handler waits for `saveCheckpoint` before serving a commit. If a save fails, restore the last saved checkpoint and recreate the handler.
 

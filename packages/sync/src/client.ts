@@ -32,7 +32,8 @@ import type { CheckpointStore } from "./store.ts";
 export interface SyncTransport {
   /** Opens a new writer session and returns its ID with an encoded snapshot, and `readOnly` for one that may not edit. */
   register(): Promise<{ readonly clientId: string; readonly snapshot: unknown; readonly readOnly?: boolean }>;
-  submit(batch: ClientBatch): Promise<void>;
+  /** May return catch-up after the supplied server sequence. Without a reply the client calls commitsSince. */
+  submit(batch: ClientBatch, watermark?: number): Promise<void | { readonly commits: unknown; readonly readOnly: boolean }>;
   reject(batch: ClientBatch): Promise<void>;
   /**
    * Parsed JSON: the commits after `watermark`, or null when history no longer covers them. A
@@ -423,7 +424,10 @@ async function start<S extends SchemaShape>(
     usable();
     const watermark = readClientProgress(document).serverSeq;
     const heard = accessHeard;
-    let input = await transport.commitsSince(watermark);
+    return applyCatchUp(await transport.commitsSince(watermark), watermark, heard);
+  }
+
+  async function applyCatchUp(input: unknown, watermark: number, heard: number): Promise<boolean> {
     usable();
     if (isJsonObject(input)) {
       const readOnly = decodeAccess(input);
@@ -631,16 +635,20 @@ async function start<S extends SchemaShape>(
       await persist();
       usable();
       const heard = accessHeard;
-      try { await (rejects ? transport.reject(withoutAction(batch)) : transport.submit(batch)); }
-      catch (cause) {
+      const watermark = readClientProgress(document).serverSeq;
+      let reply: unknown;
+      try {
+        if (rejects) await transport.reject(withoutAction(batch));
+        else reply = await transport.submit(batch, watermark);
+      } catch (cause) {
         usable();
         if (!(cause instanceof SyncRequestError) || cause.code !== READ_ONLY) throw cause;
         // Unless the server said otherwise since it refused: then the batch is sent again.
         if (heard === accessHeard) setAccess(true);
         continue;
       }
-      usable();
-      if (!(await catchUp())) { clearTimer(); setStatus("gap"); return false; }
+      const caughtUp = reply === undefined ? await catchUp() : await applyCatchUp(reply, watermark, heard);
+      if (!caughtUp) { clearTimer(); setStatus("gap"); return false; }
       if (readClientProgress(document).nextPendingBatch?.seq === batch.seq) {
         throw new SyncFailure("Submission completed without acknowledging the pending batch");
       }

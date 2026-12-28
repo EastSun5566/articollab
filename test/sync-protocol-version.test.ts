@@ -85,7 +85,7 @@ describe("sync protocol versions", () => {
     for (const route of ["clients?", "batches?", "commits?", "events?"]) {
       assert.ok(seen.requests.some((request) => request.startsWith(route)), route);
     }
-    for (const request of seen.requests) assert.match(request, /^(clients\?|batches\?|(commits|events)\?since=\d+&articollab-access=1&)articollab-protocol=2$/, request);
+    for (const request of seen.requests) assert.match(request, /^(clients\?|batches\?since=\d+&|(commits|events)\?since=\d+&articollab-access=1&)articollab-protocol=2$/, request);
     // The rest of the socket URL is kept as written, so a signed token in it still verifies.
     assert.deepEqual(seen.sockets, ["/sync/socket?token=a%20b+c&articollab-access=1&articollab-protocol=2"]);
   });

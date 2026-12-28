@@ -41,6 +41,13 @@ async function serve(t: TestContext, handle: (request: Request) => Promise<Respo
   return host.url;
 }
 
+async function httpWriter(t: TestContext, handle: (request: Request) => Promise<Response>) {
+  const transport = createHttpTransport({ url: base, fetch: (input, init) => handle(new Request(input, init)) });
+  const writer = await connectSync(Board, { transport, pollInterval: 0, push: false, retry: { initialDelay: 60_000 } });
+  t.after(() => writer.close());
+  return writer;
+}
+
 describe("createSyncHandler", () => {
   it("registers, accepts batches and serves catch-up under any prefix", async () => {
     const h = setup();
@@ -59,6 +66,120 @@ describe("createSyncHandler", () => {
     assert.ok(Array.isArray(commits));
     assert.deepEqual(commits.map((commit) => decodeServerCommit(Board, commit).serverSeq), [1]);
     assert.deepEqual(await (await h.get("commits?since=1")).json(), []);
+  });
+
+  it("gets concurrent commits and acknowledgements on the POSTs without another GET", async (t) => {
+    const h = setup();
+    const since: string[] = [];
+    const writer = await httpWriter(t, request => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/batches") && h.server.snapshot().serverSeq === 0) {
+        h.server.write(({ items }) => { items.push("concurrent"); });
+      }
+      if (url.searchParams.has("since")) since.push(url.pathname + ":" + url.searchParams.get("since"));
+      return h.handle(request);
+    });
+    writer.doc.state.count.value = 1;
+    writer.doc.state.count.value = 2;
+    assert.equal(await writer.sync(), true);
+    assert.deepEqual(since, ["/api/commits:0", "/api/batches:0", "/api/batches:2"]);
+    assert.deepEqual(writer.doc.state.items.toArray(), ["concurrent"]);
+    assert.equal(writer.doc.checkpoint().pendingBatches.length, 0);
+    assert.deepEqual(writer.doc.checkpoint().snapshot, h.server.snapshot());
+  });
+
+  it("validates the catch-up watermark before applying the batch", async () => {
+    const h = setup();
+    const edit = batch(h.server.openClient(), 1);
+    for (const since of ["", "01", "0&since=1", "-1", "9007199254740992"]) {
+      assert.equal((await h.post("batches?since=" + since, edit)).status, 400);
+    }
+    assert.equal((await h.post("batches?since=1", edit)).status, 409);
+    assert.equal(h.server.snapshot().serverSeq, 0);
+  });
+
+  it("checks read access separately after saving, including for a replay", async () => {
+    const events: string[] = [];
+    let readable = false;
+    const h = setup({
+      authorize(_request, { action }) {
+        events.push(action);
+        return action === "catchUp" ? readable && { readOnly: true } : true;
+      },
+      saveCheckpoint() { events.push("save"); },
+    });
+    const edit = batch(h.server.openClient(), 1);
+    const first = await h.post("batches?since=0", edit);
+    assert.equal(first.status, 204);
+    assert.equal(await first.text(), "");
+    assert.deepEqual(events, ["submit", "save", "catchUp"]);
+    readable = true;
+    const retry = await h.post("batches?since=0", edit);
+    assert.equal(retry.status, 200);
+    assert.deepEqual(await retry.json(), { commits: h.server.commitsSince(0), readOnly: true });
+    assert.deepEqual(events, ["submit", "save", "catchUp", "submit", "catchUp"]);
+    assert.equal(h.server.snapshot().serverSeq, 1);
+  });
+
+  it("uses a GET when the POST cannot return commits", async (t) => {
+    const h = setup({ authorize: (req, { action }) => action !== "catchUp" || req.method === "GET" });
+    const routes: string[] = [];
+    const writer = await httpWriter(t, request => {
+      routes.push(new URL(request.url).pathname);
+      return h.handle(request);
+    });
+    writer.doc.state.count.value = 1;
+    assert.equal(await writer.sync(), true);
+    assert.deepEqual(routes, ["/api/clients", "/api/commits", "/api/batches", "/api/commits"]);
+    assert.deepEqual(writer.doc.checkpoint().snapshot, h.server.snapshot());
+  });
+
+  it("recovers a lost POST response without submitting the saved edit twice", async (t) => {
+    const h = setup();
+    const replies: number[] = [];
+    const writer = await httpWriter(t, async request => {
+      const response = await h.handle(request);
+      if (new URL(request.url).pathname.endsWith("/batches")) {
+        replies.push(response.status);
+        throw new Error("connection lost");
+      }
+      return response;
+    });
+    writer.doc.state.count.value = 1;
+    assert.equal(await writer.sync(), false);
+    assert.equal(writer.doc.checkpoint().pendingBatches.length, 1);
+    assert.equal(await writer.sync(), true);
+    assert.deepEqual(replies, [200]);
+    assert.equal(h.server.snapshot().serverSeq, 1);
+    assert.equal(writer.doc.checkpoint().pendingBatches.length, 0);
+  });
+
+  it("resumes from a history gap reported by the POST", async (t) => {
+    const server = createServer(Board, { maxHistory: 0 });
+    const handle = createSyncHandler(Board, server);
+    const routes: string[] = [];
+    const writer = await httpWriter(t, request => {
+      routes.push(new URL(request.url).pathname);
+      return handle(request);
+    });
+    writer.doc.state.count.value = 1;
+    assert.equal(await writer.sync(), true);
+    assert.deepEqual(routes, ["/api/clients", "/api/commits", "/api/batches", "/api/resume"]);
+    assert.equal(writer.doc.checkpoint().pendingBatches.length, 0);
+    assert.deepEqual(writer.doc.checkpoint().snapshot, server.snapshot());
+  });
+
+  it("keeps pending edits on malformed, incomplete or out-of-order POST replies", async (t) => {
+    for (const invalid of [null, { commits: [] }, { commits: [], readOnly: false },
+      { commits: [{ serverSeq: 99, source: { clientId: "other", seq: 1 }, operations: [] }], readOnly: false }]) {
+      const h = setup();
+      const writer = await httpWriter(t, request => new URL(request.url).pathname.endsWith("/batches")
+        ? Promise.resolve(Response.json(invalid)) : h.handle(request));
+      writer.doc.state.count.value = 1;
+      await assert.rejects(writer.sync());
+      assert.equal(writer.status, "failed");
+      assert.equal(writer.doc.checkpoint().pendingBatches.length, 1);
+    }
   });
 
   it("checks numeric options: TypeError for a non-number, RangeError for a bad number", async () => {
@@ -207,7 +328,7 @@ describe("createSyncHandler", () => {
     const served1: unknown = await (await catchUp).json();
     assert.ok(Array.isArray(served1) && served1.length === 1);
     failNext = true;
-    assert.equal((await h.post("batches", batch(clientId, 2))).status, 500);
+    assert.equal((await h.post("batches?since=1", batch(clientId, 2))).status, 500);
     assert.equal((await h.get("commits?since=0")).status, 503);
     assert.equal((await h.post("clients", {})).status, 503);
     assert.deepEqual(saves, [1, 2]);
@@ -549,7 +670,7 @@ describe("createSyncHandler event streams", () => {
     await settle();
     assert.deepEqual(stream.sequences(), [1]);
     failSave = true;
-    assert.equal((await h.post("batches", batch(clientId, 2))).status, 500);
+    assert.equal((await h.post("batches?since=1", batch(clientId, 2))).status, 500);
     await stream.done;
     assert.equal((await h.get("events?since=0")).status, 503);
   });
