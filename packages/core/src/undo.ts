@@ -1071,6 +1071,7 @@ export function createUndoManager<S extends SchemaShape>(
     }
     // Text typed in the moved paragraphs since goes back with them: each run after the copy of
     // what it was typed after, as the text reads now, up to the next line break.
+    const originalOf = sourceOf(path, stamp);
     const carried: { copy: Readonly<ElementId>; elements: Readonly<ElementId>[] }[] = [];
     if (copies.size > 0) {
       const removed = new Set(inserted.map(idKey));
@@ -1083,8 +1084,8 @@ export function createUndoManager<S extends SchemaShape>(
           group = { copy: id, elements: [] };
           carried.push(group);
         } else if (now.has(id) && !removed.has(idKey(id))) {
-          // A line break starts another paragraph, which stays.
-          if (group !== undefined && !after.knows(id) && now.valueFor(id) !== "\n") group.elements.push(id);
+          // A line break or existing text ends the run. Undo and redo can give existing text new IDs.
+          if (group !== undefined && !after.knows(originalOf(id)) && now.valueFor(id) !== "\n") group.elements.push(id);
           else group = undefined;
         }
       }
@@ -1093,7 +1094,7 @@ export function createUndoManager<S extends SchemaShape>(
       attributes: now.attributesOf(id), block: now.valueFor(id) === "\n" ? now.blockAttributesOf(id) : NO_BLOCK, embed: now.embedOf(id) })));
     // Marks first: later writes insert elements that exact mark ranges must not cover.
     const writes: (() => void)[] = [
-      ...markReverts(entry, before, after, now, (id) => current(path, id, stamp, now), sourceOf(path, stamp), writer.mark),
+      ...markReverts(entry, before, after, now, (id) => current(path, id, stamp, now), originalOf, writer.mark),
       ...blockReverts(entry.kept.has(TEXT_START) ? { ...entry, blocks: entry.blocks.filter(({ id }) => id !== null) } : entry,
         before, after, now, (id) => current(path, id, stamp, now), writer.block),
       ...embedReverts(entry, before, after, now, (id) => current(path, id, stamp, now), writer.set),

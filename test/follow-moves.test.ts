@@ -922,6 +922,30 @@ describe("concurrent.followMoves()", () => {
       assert.deepEqual(settled(view), { text: "TwoX\nOne\nThree", headings: [2, null, null] });
     });
 
+    it("keeps a paragraph restored by the first redo separate from typing carried by the second", () => {
+      const { a, b, sync, settled } = writers(Rich, follow, setup);
+      moveTwoUp(a.doc);
+      sync();
+      const end = a.history.startGroup();
+      a.doc.state.body.moveBlocks(2, 1, 0);
+      a.doc.state.body.insert(2, "X");
+      end();
+      assert.deepEqual(settled(view), { text: "ThXree\nTwo\nOne", headings: [null, 2, null] });
+
+      assert.ok(a.history.undo());
+      sync();
+      assert.ok(a.history.undo());
+      assert.deepEqual(settled(view), { text: "One\nTwo\nThree", headings: [null, 2, null] });
+      assert.ok(a.history.redo());
+      assert.deepEqual(settled(view), { text: "Two\nOne\nThree", headings: [2, null, null] });
+
+      // The first redo gave Two new IDs. Only the new typing in Three should follow it.
+      b.doc.state.body.insert(13, "!");
+      sync();
+      assert.ok(a.history.redo());
+      assert.deepEqual(settled(view), { text: "ThXree!\nTwo\nOne", headings: [null, 2, null] });
+    });
+
     it("with what the same step typed in them, deleted in them, or moved again", () => {
       // With the default captureTimeout, changes right after the move join its step.
       for (const [name, act] of [
