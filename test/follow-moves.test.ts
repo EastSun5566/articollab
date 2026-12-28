@@ -922,6 +922,71 @@ describe("concurrent.followMoves()", () => {
       assert.deepEqual(settled(view), { text: "TwoX\nOne\nThree", headings: [2, null, null] });
     });
 
+    it("keeps typing at the text start with its paragraph through redo and undo", () => {
+      const { a, b, sync, settled } = writers(Rich, follow, setup);
+      a.doc.state.body.moveBlocks(2, 1, 0);
+      sync();
+      assert.ok(a.history.undo());
+      sync();
+      b.doc.state.body.insert(0, "!");
+      sync();
+      assert.ok(a.history.redo());
+      assert.deepEqual(settled(view), { text: "Three\n!One\nTwo", headings: [null, null, 2] });
+
+      b.doc.state.body.insert(0, "?");
+      sync();
+      assert.ok(a.history.undo());
+      assert.deepEqual(settled(view), { text: "!One\nTwo\n?Three", headings: [null, 2, null] });
+      assert.ok(a.history.redo());
+      assert.deepEqual(settled(view), { text: "?Three\n!One\nTwo", headings: [null, null, 2] });
+    });
+
+    for (const order of ["redo first", "typing first"] as const) {
+      it(`keeps concurrent typing with the prefix the writer saw before redo, ${order}`, () => {
+        const { a, b, sync, send, settled } = writers(Rich, follow, setup);
+        moveTwoUp(a.doc);
+        sync();
+        assert.ok(a.history.undo());
+        sync();
+        b.doc.state.body.insert(0, "!");
+        sync();
+        assert.ok(a.history.redo());
+        b.doc.state.body.insert(0, "+");
+        send(order === "redo first" ? a : b);
+        assert.deepEqual(settled(view), { text: "Two\n+!One\nThree", headings: [2, null, null] });
+      });
+    }
+
+    it("keeps typing in an empty paragraph moved to the top", () => {
+      const { a, b, sync, settled } = writers(Rich, follow, doc => { doc.state.body.insert(0, "One\n\nThree"); });
+      moveTwoUp(a.doc);
+      sync();
+      b.doc.state.body.insert(0, "Two");
+      sync();
+      assert.ok(a.history.undo());
+      assert.equal(settled(view).text, "One\nTwo\nThree");
+      assert.ok(a.history.redo());
+      assert.equal(settled(view).text, "Two\nOne\nThree");
+    });
+
+    it("leaves new paragraphs ahead of the move, carrying only typing after their last line break", () => {
+      for (const [prefix, expected] of [
+        ["\n", "\nOne\nTwo\nThree"],
+        ["Intro\n!", "Intro\nOne\nTwo\n!Three"],
+        ["Intro\n\n!", "Intro\n\nOne\nTwo\n!Three"],
+      ] as const) {
+        const { a, b, sync, settled } = writers(Rich, follow, setup);
+        a.doc.state.body.moveBlocks(2, 1, 0);
+        sync();
+        b.doc.state.body.insert(0, prefix);
+        sync();
+        assert.ok(a.history.undo());
+        assert.equal(settled(view).text, expected);
+        assert.ok(a.history.redo());
+        assert.equal(settled(view).text, `${prefix}Three\nOne\nTwo`);
+      }
+    });
+
     it("keeps a paragraph restored by the first redo separate from typing carried by the second", () => {
       const { a, b, sync, settled } = writers(Rich, follow, setup);
       moveTwoUp(a.doc);
