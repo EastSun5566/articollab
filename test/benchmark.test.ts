@@ -121,6 +121,36 @@ describe("collection benchmark", () => {
     await assert.rejects(run([...args, "--extended"]), /--catch-up is a separate mode/);
   });
 
+  it("measures busy document writes and recovery with one and several writers", async () => {
+    const args = ["--expose-gc", script, "--busy-document", "--smoke"];
+    const report = record(JSON.parse((await run([...args, "--json"])).stdout));
+    assert.deepEqual(report.config, { edits: 16, writers: [1, 4], saveDelayMs: 5, samples: 3 });
+    assert.ok(Array.isArray(report.results));
+    assert.deepEqual(report.results.map(input => record(input).writers), [1, 4]);
+    for (const input of report.results) {
+      const row = record(input);
+      assert.ok(typeof row.writers === "number");
+      const writers = row.writers;
+      assert.ok(Array.isArray(row.samples));
+      assert.equal(row.samples.length, 3);
+      for (const field of ["elapsedMs", "maxWaiting", "waitP95Ms", "saves", "checkpointBytes", "recoveryMs", "retainedBytes"]) {
+        const values: number[] = [];
+        for (const sample of row.samples) {
+          const value = record(sample)[field];
+          assert.ok(typeof value === "number" && Number.isFinite(value));
+          if (field !== "retainedBytes") assert.ok(value >= 0);
+          if (field === "maxWaiting") assert.ok(value >= 1 && value <= writers);
+          if (field === "saves") assert.ok(value >= 16 / writers && value <= 16);
+          if (field === "checkpointBytes") assert.ok(value > 0);
+          values.push(value);
+        }
+        assert.equal(row[field], values.sort((a, b) => a - b)[1]);
+      }
+    }
+    assert.match((await run(args)).stdout, /max waiting\tp95 wait ms\tsaves\tcheckpoint bytes\trecovery ms\tretained bytes/);
+    await assert.rejects(run([...args, "--catch-up"]), /--busy-document is a separate mode/);
+  });
+
   it("measures ProseMirror keystrokes, local and remote, and refuses other modes with them", async () => {
     const output = await run(["--expose-gc", script, "--prosemirror", "--smoke", "--json"]);
     assert.equal(output.stderr, "");
