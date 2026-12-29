@@ -226,6 +226,8 @@ const mapping: TextMapping = { ...basicMapping, embeds: { image: { node: "image"
 
 ## Tables
 
+For tables, [build from source](quick-start.md#run-the-development-build) so the editor binding and `@articollab/core/tables` come from the same checkout. The npm packages at 0.25.0 lack table support.
+
 Several people can edit a table at once, also its rows and columns. [Tables](tables.md) explains how that works, how to change one from your code, and what a table cannot do. For the editor, declare the tables in the document:
 
 ```ts
