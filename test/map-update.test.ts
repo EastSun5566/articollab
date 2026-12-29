@@ -103,6 +103,30 @@ describe("map.update()", () => {
     assert.equal(a.doc.state.cards.update("c1", { column: "done", assignee: "ana" }), true);
   });
 
+  it("stores the validated object and preserves writes made during validation", () => {
+    let onValidate: ((input: unknown) => void) | undefined;
+    const payload: PayloadSchema<Card> = { "~standard": { ...cardSchema["~standard"], validate(input) {
+      const run = onValidate;
+      onValidate = undefined;
+      run?.(input);
+      return cardSchema["~standard"].validate(input);
+    } } };
+    const doc = createClient(defineDocument({ cards: map(payload) }), { clientId: "c", onBatch() {} });
+    const { cards } = doc.state;
+    cards.set("a", card("First"));
+    let checked: unknown;
+    onValidate = (input) => { checked = input; cards.set("b", card("Second")); };
+    assert.equal(cards.update("a", { title: "Updated" }), true);
+    assert.equal(cards.get("a"), checked);
+    assert.deepEqual(cards.get("b"), card("Second"));
+
+    onValidate = () => { cards.set("a", card("Replacement")); };
+    assert.equal(cards.update("a", { note: "stale" }), false);
+    assert.deepEqual(cards.get("a"), card("Replacement"));
+    assert.deepEqual(doc.checkpoint().pendingBatches.flatMap(batch => batch.operations.map(op => op.type)),
+      ["map/set", "map/set", "map/update", "map/set"]);
+  });
+
   it("keeps __proto__ as an ordinary field", () => {
     const { writer, read } = setup();
     const a = writer();
