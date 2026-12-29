@@ -183,9 +183,7 @@ export class CounterMapState {
 
   /** A total of 0 removes the key, so absent and 0 are the same state. */
   private with(key: string, count: number): CounterMapState {
-    const next = count === 0
-      ? this.counts.delete({ type: "map/delete", path: "", key })
-      : this.counts.set({ type: "map/set", path: "", key, value: count });
+    const next = count === 0 ? this.counts.delete(key) : this.counts.set(key, count);
     return next === this.counts ? this : new CounterMapState(next);
   }
 }

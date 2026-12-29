@@ -97,9 +97,9 @@ export interface MapCollection<T extends JsonValue> extends Iterable<[string, T]
   set(key: string, value: T): void;
   /**
    * Sets some top-level fields of an object value, keeping the others; `undefined` removes an optional field.
-   * Returns false, recording nothing, if the key is absent here or `expect` does not hold here. The
-   * server applies the fields to the value it has, and rejects the batch if the key is gone by then,
-   * `expect` no longer holds or the result fails the payload schema.
+   * Returns false without recording an update if the key is absent, `expect` fails or a validator
+   * replaces or deletes this value. The server applies the fields to its own value and rejects the
+   * batch if the key is gone, `expect` no longer holds or the result fails the payload schema.
    */
   update(key: string, fields: MapUpdateFields<T>, options?: MapUpdateOptions<T>): boolean;
   /** Records a delete even when the key is absent here; returns whether it was present here. */
@@ -179,24 +179,14 @@ export class MapState<T extends JsonValue> {
     return this.entriesByKey.get(key) !== undefined;
   }
 
-  set(operation: MapSetOperation<string, T>): MapState<T> {
-    if (Object.is(this.get(operation.key), operation.value)) return this;
-    return new MapState(this.entriesByKey.set(operation.key, operation.value), this.indexes);
+  set(key: string, value: T): MapState<T> {
+    const entries = this.entriesByKey.set(key, value);
+    return entries === this.entriesByKey ? this : new MapState(entries, this.indexes);
   }
 
-  /** The state after an update, or undefined if the value is absent, not an object or not as expected. */
-  update(operation: MapUpdateOperation): MapState<T> | undefined {
-    const current = this.get(operation.key);
-    const merged = applyMapUpdate(current, operation);
-    if (merged === undefined) return undefined;
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- An update keeps an object value an object; its payload is checked where it is written.
-    return merged === current ? this : new MapState(this.entriesByKey.set(operation.key, merged as T), this.indexes);
-  }
-
-  /** Deleting an absent key is a legal no-op. */
-  delete(operation: MapDeleteOperation): MapState<T> {
-    if (!this.has(operation.key)) return this;
-    return new MapState(this.entriesByKey.delete(operation.key), this.indexes);
+  delete(key: string): MapState<T> {
+    const entries = this.entriesByKey.delete(key);
+    return entries === this.entriesByKey ? this : new MapState(entries, this.indexes);
   }
 
   keys(): readonly string[] {
@@ -416,7 +406,7 @@ export class RuntimeMap<T extends JsonValue> implements MapCollection<T> {
     validateJsonValue(value, [this.path, key]);
     checkPayload(this.payload, value, [this.path, key]);
     const operation = freezeMapOperation({ type: "map/set", path: this.path, key, value });
-    this.current = this.current.set(operation);
+    this.current = this.current.set(key, value);
     this.mutate(operation);
   }
 
@@ -424,13 +414,19 @@ export class RuntimeMap<T extends JsonValue> implements MapCollection<T> {
     requireKey(key);
     this.beforeMutation();
     const operation = updateOperation(this.path, key, fields, options.expect);
-    const current = this.current.get(key);
+    const before = this.current;
+    const current = before.get(key);
     if (current === undefined) return false;
     if (!isJsonObject(current)) throw new TypeError(`Only an object value can be updated: ${JSON.stringify(key)}`);
     const merged = applyMapUpdate(current, operation);
     if (merged === undefined) return false;
-    checkPayload(this.payload, merged, [this.path, key]);
-    this.current = this.current.update(operation)!;
+    if (this.payload !== undefined) {
+      checkPayload(this.payload, merged, [this.path, key]);
+      // A validator can write to the Map. Never overwrite a replacement with a stale merge.
+      if (this.current !== before && this.current.get(key) !== current) return false;
+    }
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The typed fields and optional payload schema preserve the Map's value type.
+    this.current = this.current.set(key, merged as T);
     this.mutate(operation);
     return true;
   }
@@ -451,10 +447,10 @@ export class RuntimeMap<T extends JsonValue> implements MapCollection<T> {
   delete(key: string): boolean {
     requireKey(key);
     this.beforeMutation();
-    const present = this.current.has(key);
-    const operation = freezeMapOperation({ type: "map/delete", path: this.path, key });
-    this.current = this.current.delete(operation);
-    this.mutate(operation);
+    const next = this.current.delete(key);
+    const present = next !== this.current;
+    this.current = next;
+    this.mutate(freezeMapOperation({ type: "map/delete", path: this.path, key }));
     return present;
   }
 
