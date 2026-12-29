@@ -57,7 +57,8 @@ import {
   decodeClientBatch, decodeServerCommit, decodeClientCheckpoint, decodeServerCheckpoint, decodeCursor, decodeCursorRange, counter, counterMap,
   CollectionConflictError, decodeSnapshot, restoreSnapshot,
 } from "@articollab/core";
-import { defineTables } from "@articollab/core/tables";
+import * as tableApi from "@articollab/core/tables";
+import * as adapter from "@articollab/core/adapter";
 import { testRules } from "@articollab/core/testing";
 import {
   CheckpointLockedError, connectSync, createHttpTransport, createSyncHandler, createSyncHost, createWebSocketTransport, openIndexedDbStore, openServer, SyncRequestError,
@@ -75,6 +76,12 @@ import { StarterKit } from "@tiptap/starter-kit";
 import { Schema } from "prosemirror-model";
 import { EditorState } from "prosemirror-state";
 
+assert.equal("DocumentSchema" in core, false);
+assert.throws(() => defineDocument({ "": value(0) }), /keys must not be empty/);
+for (const name of ["isTableId", "shownInCell"]) {
+  assert.equal(name in tableApi, false);
+  assert.equal(typeof adapter[name], "function");
+}
 assert.equal("ClientDocument" in core, false);
 assert.equal("ServerDocument" in core, false);
 const Board = defineDocument({ count: value(0), items: list(), body: text() });
@@ -393,7 +400,7 @@ overSocket.close();
 assert.equal(new SyncRequestError(503).retryable, true);
 assert.equal(new SyncRequestError(409, "schema_version").code, "schema_version");
 
-const tables = defineTables();
+const tables = tableApi.defineTables();
 const tableDoc = createClient(defineDocument({ ...tables.collections }), { clientId: "tables", onBatch() {} });
 tableDoc.transact(() => {
   const table = tables.open(tableDoc.state, "t");
@@ -662,7 +669,9 @@ type Shape = typeof Board.definition;
 void toNodeListener(createSyncHost(Board, { open: async () => undefined }));
 type ClientType = Expect<Equal<ReturnType<typeof createClient<Shape>>, import("@articollab/core").ClientDocument<Shape>>>;
 type ServerType = Expect<Equal<ReturnType<typeof createServer<Shape>>, import("@articollab/core").ServerDocument<Shape>>>;
-type Constructors = Expect<Equal<Extract<keyof typeof import("@articollab/core"), "ClientDocument" | "ServerDocument">, never>>;
+type SchemaType = Expect<Equal<typeof Board, import("@articollab/core").DocumentSchema<Shape, undefined>>>;
+type Constructors = Expect<Equal<Extract<keyof typeof import("@articollab/core"), "DocumentSchema" | "ClientDocument" | "ServerDocument">, never>>;
+type TableHelpers = Expect<Equal<Extract<keyof typeof import("@articollab/core/tables"), "isTableId" | "shownInCell">, never>>;
 type ClientCapacity = Expect<Equal<CreateServerOptions<Shape>["maxClients"], number | undefined>>;
 type Sessions = Expect<Equal<ReturnType<ReturnType<typeof createServer<Shape>>["listClients"]>, readonly ServerClientSession[]>>;
 type SessionServerSeq = Expect<Equal<ServerClientSession["lastServerSeq"], number | null>>;

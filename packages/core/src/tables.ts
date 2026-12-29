@@ -10,6 +10,7 @@ import { isRank, rankInto } from "./rank.ts";
 import {
   CELL, cellTexts, map, text, type BlockConfig, type BlockShape, type EmbedShape, type JsonValue, type MapSchema, type MarkShape, type TextSchema,
 } from "./schema.ts";
+import { isTableId, shownInCell } from "./table-helpers.ts";
 import { RuntimeText, type TextBlock, type TextState } from "./text.ts";
 
 /** What is stored for one row or column, under `<table>/r/<row>` or `<table>/c/<column>`. */
@@ -92,9 +93,6 @@ export interface Tables<M extends MarkShape = {}, B extends BlockShape = {}, E e
   /** The table with this ID, to read, also in a check. One that nobody made has no rows and columns. */
   read(state: TableState, id: string): TableReader;
 }
-
-/** Whether a row's, column's or table's ID fits the keys. Internal, also for the editors. */
-export const isTableId = (id: unknown): id is string => typeof id === "string" && id !== "" && !id.includes("/");
 
 function requireId(id: string, name: string): void {
   if (!isTableId(id)) throw new TypeError(`A ${name} ID must be a nonempty string without "/": ${JSON.stringify(id)}`);
@@ -215,17 +213,6 @@ function contentOf(state: TextState, { id }: CellLine): { readonly index: number
     content += character;
   }
   return { index, text: content };
-}
-
-/**
- * The paragraphs a cell shows. Writers who start an empty cell at the same time make a run each. The
- * line break of a run cannot be deleted, as its text would join another cell, so a run that was
- * emptied again stays and is left out, unless there is nothing else. Internal, also for the editors.
- */
-export function shownInCell<T extends { readonly run: number; readonly empty: boolean }>(lines: readonly T[]): readonly T[] {
-  if (lines.length < 2) return lines;
-  const shown = lines.filter(({ run, empty }, at) => !empty || lines[at - 1]?.run === run || lines[at + 1]?.run === run);
-  return shown.length === 0 ? lines.slice(0, 1) : shown;
 }
 
 interface ShownLine extends CellLine { readonly index: number; readonly text: string; readonly empty: boolean }
