@@ -50,14 +50,15 @@ type WireRecord = Readonly<Record<string, unknown>>;
 /**
  * The newest saved-data format this release reads. Snapshots, checkpoints and server log entries
  * name their format in a top-level `format` field only once they need a newer reader than 0.18;
- * data without one is format 1, which every release reads. Format 2 adds the reasons of commits, and
+ * data without one is format 1. Format 2 adds the reasons of commits, and
  * format 3 the actions of a client's pending batches.
  */
 export const SAVED_DATA_FORMAT = 3;
 
-/** The format as a field, for saved data that holds these commits: only those with a reason need one. */
-export function formatField(commits: readonly ServerCommit[]): { readonly format?: number } {
-  return commits.some((commit) => commit.reason !== undefined) ? { format: 2 } : {};
+/** A reason can survive in an open writer's replay even after its commit leaves history. */
+export function formatField(commits: readonly ServerCommit[], clients?: ServerCheckpoint["clients"]): { readonly format?: number } {
+  return commits.some((commit) => commit.reason !== undefined) || clients?.some(({ replay }) => replay?.commit.reason !== undefined)
+    ? { format: 2 } : {};
 }
 
 /** The format as a field, for a client checkpoint with these pending batches: only those with an action need one. */
@@ -1386,7 +1387,7 @@ export function decodeServerCheckpoint<S extends SchemaShape>(
     }
   }
   const decoded: ServerCheckpoint<S> = Object.freeze({
-    ...formatField([...history, ...clients.flatMap(({ replay }) => replay === null ? [] : [replay.commit])]),
+    ...formatField(history, clients),
     snapshot, lastClientNumber, clients, history,
     ...decodeHistoryBaseSeqs(record),
     ...decodeHistoryCopies(schema, record, history),

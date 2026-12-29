@@ -147,7 +147,11 @@ describe("saved reasons", () => {
       assert.deepEqual(restored.checkpoint(), server.checkpoint());
       assert.deepEqual(restored.commitsSince(1)![0]!.reason, refused);
     }
-    // Once no commit it keeps has a reason, older releases can read it again.
+    // An open writer can still retry a refusal after it leaves history.
+    const replayOnly = createServer(Files, { checkpoint, maxHistory: 0 }).checkpoint();
+    assert.equal(replayOnly.format, 2);
+    assert.deepEqual(decodeServerCheckpoint(Files, json(replayOnly)), replayOnly);
+    // A later edit replaces that retry record.
     const short = createServer(Files, { checkpoint, maxHistory: 1 });
     short.receive({ clientId: doc.clientId, seq: 3, operations: [{ type: "map/set", path: "names", key: "a", value: "fine again" }] });
     assert.equal(Object.hasOwn(short.checkpoint(), "format"), false);
