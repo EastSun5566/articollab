@@ -572,41 +572,6 @@ type RuntimeCollection =
   | RuntimeCounter
   | RuntimeCounterMap;
 
-function restoreServerCheckpoint<S extends SchemaShape>(
-  schema: DocumentSchema<S>,
-  checkpoint: ServerCheckpoint<S>
-): {
-  readonly states: Map<string, CollectionState>;
-  readonly clients: Map<string, ServerReplayEntry<DocumentOperation<S>> | null>;
-  readonly lastClientNumber: number;
-  readonly history: readonly ServerCommit<DocumentOperation<S>>[];
-  readonly baseSeqs: Map<number, number>;
-  readonly copies: Map<number, readonly TextCopy[]>;
-  readonly mapBefore: Map<number, readonly MapValueBefore[]>;
-  /** The first commit whose Map values before it are known. */
-  readonly mapBeforeFrom: number;
-  readonly nextServerSeq: number;
-} {
-  // Use the same structural and cross-entry validation at both restore boundaries.
-  const owned = decodeServerCheckpoint(schema, checkpoint);
-  // Only the history's own commits: a pair for a later sequence would outlive a new commit there.
-  const kept = new Set(owned.history.map((commit) => commit.serverSeq));
-  const baseSeqs = new Map((owned.historyBaseSeqs ?? []).filter(([serverSeq]) => kept.has(serverSeq)));
-  const copies = new Map((owned.historyCopies ?? []).filter(([serverSeq]) => kept.has(serverSeq)));
-  const mapBefore = new Map((owned.historyMapBefore ?? []).filter(([serverSeq]) => kept.has(serverSeq)));
-  return {
-    states: initialStates(schema, owned.snapshot),
-    clients: new Map(owned.clients.map((entry) => [entry.clientId, entry.replay])),
-    lastClientNumber: owned.lastClientNumber,
-    history: owned.history,
-    baseSeqs,
-    copies,
-    mapBefore,
-    mapBeforeFrom: knownMapBeforeFrom(owned.history, mapBefore, initialStates(schema, undefined)),
-    nextServerSeq: owned.snapshot.serverSeq + 1,
-  };
-}
-
 /** Collections with `observe()`. */
 function isObservable(
   runtime: RuntimeCollection | undefined
@@ -869,6 +834,11 @@ function withoutCopies<TOperation extends Operation>(
   return { operations: Object.freeze(plain), copies: Object.freeze(copies) };
 }
 
+// Decoding enforces ascending sequence numbers, and retain() inserts and evicts in commit order.
+function historyPairs<T>(entries: ReadonlyMap<number, T>): readonly (readonly [number, T])[] {
+  return Object.freeze(Array.from(entries, (pair) => Object.freeze(pair)));
+}
+
 const noValuesBefore: readonly MapValueBefore[] = Object.freeze([]);
 
 /**
@@ -877,14 +847,12 @@ const noValuesBefore: readonly MapValueBefore[] = Object.freeze([]);
  * own Map operations that its commit dropped are unknown there too, but only from before 0.17.
  */
 function knownMapBeforeFrom(
-  history: readonly ServerCommit[], mapBefore: ReadonlyMap<number, readonly MapValueBefore[]>,
-  states: ReadonlyMap<string, CollectionState>
+  history: readonly ServerCommit[], mapBefore: ReadonlyMap<number, readonly MapValueBefore[]>
 ): number {
   for (let index = history.length - 1; index >= 0; index--) {
     const commit = history[index]!;
     if (mapBefore.has(commit.serverSeq)) continue;
-    if (commit.operations.some((operation) => (operation.type === "map/set" || operation.type === "map/update" ||
-      operation.type === "map/delete") && states.get(operation.path) instanceof MapState)) return commit.serverSeq + 1;
+    if (commit.operations.some(({ type }) => type === "map/set" || type === "map/update" || type === "map/delete")) return commit.serverSeq + 1;
   }
   return 1;
 }
@@ -2058,25 +2026,22 @@ export class ServerDocument<S extends SchemaShape> {
     this.maxClients = options.maxClients === undefined ? undefined : integerOption(options.maxClients, "maxClients", 0);
     const maxHistory = integerOption(options.maxHistory === undefined ? 1000 : options.maxHistory, "maxHistory", 0);
     this.maxHistory = maxHistory;
-    const restored =
-      options.checkpoint === undefined
-        ? undefined
-        : restoreServerCheckpoint(schema, options.checkpoint);
-    if (this.maxClients !== undefined && restored !== undefined && restored.clients.size > this.maxClients) {
+    const restored = options.checkpoint === undefined ? undefined : decodeServerCheckpoint(schema, options.checkpoint);
+    if (this.maxClients !== undefined && restored !== undefined && restored.clients.length > this.maxClients) {
       throw new Error("Checkpoint exceeds maxClients");
     }
-    this.authoritativeStates =
-      restored?.states ?? initialStates(schema, undefined);
-    this.clients = restored?.clients ?? new Map<string, ServerReplayEntry<DocumentOperation<S>> | null>();
+    this.authoritativeStates = initialStates(schema, restored?.snapshot);
+    this.clients = new Map(restored?.clients.map(({ clientId, replay }) => [clientId, replay]));
     this.lastClientNumber = restored?.lastClientNumber ?? 0;
-    this.history =
-      maxHistory === 0 ? [] : (restored?.history ?? []).slice(-maxHistory);
+    this.nextServerSeq = (restored?.snapshot.serverSeq ?? 0) + 1;
+    this.history = maxHistory === 0 ? [] : (restored?.history ?? []).slice(-maxHistory);
+    // Decoded history is consecutive and ends at the snapshot. Ignore metadata for evicted or future commits.
     const firstKept = this.history[0]?.serverSeq ?? Infinity;
-    this.baseSeqs = new Map([...restored?.baseSeqs ?? []].filter(([serverSeq]) => serverSeq >= firstKept));
-    this.copies = new Map([...restored?.copies ?? []].filter(([serverSeq]) => serverSeq >= firstKept));
-    this.mapBefore = new Map([...restored?.mapBefore ?? []].filter(([serverSeq]) => serverSeq >= firstKept));
-    this.mapBeforeFrom = restored?.mapBeforeFrom ?? 1;
-    this.nextServerSeq = restored?.nextServerSeq ?? 1;
+    const retained = ([seq]: readonly [number, unknown]) => seq >= firstKept && seq < this.nextServerSeq;
+    this.baseSeqs = new Map(restored?.historyBaseSeqs?.filter(retained));
+    this.copies = new Map(restored?.historyCopies?.filter(retained));
+    this.mapBefore = new Map(restored?.historyMapBefore?.filter(retained));
+    this.mapBeforeFrom = knownMapBeforeFrom(this.history, this.mapBefore);
     this.resolve = options.resolve;
     this.checks = checkEntries(this.definition, options.checks);
     this.actions = actionEntries(options.actions);
@@ -2242,43 +2207,18 @@ export class ServerDocument<S extends SchemaShape> {
 
   /** Returns the state needed to restore this authoritative server. */
   checkpoint(): ServerCheckpoint<S> {
+    const clients = Object.freeze(Array.from(this.clients, ([clientId, replay]) => Object.freeze({ clientId, replay })));
+    const history = Object.freeze(this.history.slice(this.historyStart));
     return Object.freeze({
-      ...formatField([...this.history.slice(this.historyStart),
-        ...[...this.clients.values()].flatMap((replay) => replay === null ? [] : [replay.commit])]),
+      ...formatField(history, clients),
       snapshot: this.snapshot(),
       lastClientNumber: this.lastClientNumber,
-      clients: Object.freeze(
-        [...this.clients].map(([clientId, replay]) => Object.freeze({ clientId, replay }))
-      ),
-      history: Object.freeze(this.history.slice(this.historyStart)),
-      ...this.historyBaseSeqs(),
-      ...this.historyCopies(),
-      ...this.historyMapBefore(),
+      clients,
+      history,
+      ...(this.baseSeqs.size ? { historyBaseSeqs: historyPairs(this.baseSeqs) } : {}),
+      ...(this.copies.size ? { historyCopies: historyPairs(this.copies) } : {}),
+      ...(this.mapBefore.size ? { historyMapBefore: historyPairs(this.mapBefore) } : {}),
     });
-  }
-
-  private historyMapBefore(): Pick<ServerCheckpoint<S>, "historyMapBefore"> {
-    const pairs = this.history.slice(this.historyStart).flatMap((commit) => {
-      const values = this.mapBefore.get(commit.serverSeq);
-      return values === undefined ? [] : [Object.freeze([commit.serverSeq, values] as const)];
-    });
-    return pairs.length === 0 ? {} : { historyMapBefore: Object.freeze(pairs) };
-  }
-
-  private historyCopies(): Pick<ServerCheckpoint<S>, "historyCopies"> {
-    const pairs = this.history.slice(this.historyStart).flatMap((commit) => {
-      const copies = this.copies.get(commit.serverSeq);
-      return copies === undefined ? [] : [Object.freeze([commit.serverSeq, copies] as const)];
-    });
-    return pairs.length === 0 ? {} : { historyCopies: Object.freeze(pairs) };
-  }
-
-  private historyBaseSeqs(): Pick<ServerCheckpoint<S>, "historyBaseSeqs"> {
-    const pairs = this.history.slice(this.historyStart).flatMap((commit) => {
-      const base = this.baseSeqs.get(commit.serverSeq);
-      return base === undefined ? [] : [Object.freeze([commit.serverSeq, base] as const)];
-    });
-    return pairs.length === 0 ? {} : { historyBaseSeqs: Object.freeze(pairs) };
   }
 
   /** Other writers' commits after the batch's `baseSeq`, up to `watermark`, or null if unknown. */
@@ -2536,51 +2476,47 @@ export class ServerDocument<S extends SchemaShape> {
       const named = batch.action ?? serverAction;
       const seenBatch = named === undefined ? ownedBatch : Object.freeze({ ...ownedBatch, action: Object.freeze({ ...named }) });
       const known = reject ? undefined : this.knownAction(batch);
-      // A rejected batch is never applied, nor is what an action's writer sent, so the payloads need not be valid.
-      if (!reject && known === undefined) checkOperationPayloads(this.definition, incomingOperations);
-      const states = this.authoritativeStates;
-      const watermark = this.nextServerSeq - 1;
-      let snapshot: DocumentSnapshot<S> | undefined;
-      let state: DocumentState<S> | undefined;
-      let concurrent: ConcurrentChanges<S> | null | undefined;
-      let reason: CommitReason | undefined;
-      const findConcurrent = () => this.concurrentWith(ownedBatch, watermark, states);
-      const schema = this.schema;
       const rerun = known === undefined ? undefined : this.rerun(seenBatch, known, user);
-      const resolvedOperations =
-        reject
-          ? []
-          : rerun !== undefined
-          ? rerun.operations
-          : this.resolve === undefined || trusted
-            ? incomingOperations
-            : this.resolve(
-                Object.freeze({
-                  batch: seenBatch,
-                  user,
-                  // Both capture pre-batch state even if the context is read after later commits.
-                  get snapshot(): DocumentSnapshot<S> {
-                    return snapshot ??= saveSnapshot<S>(states, watermark);
-                  },
-                  get state(): DocumentState<S> {
-                    return state ??= readOnlyState(schema, states, watermark);
-                  },
-                  get concurrent(): ConcurrentChanges<S> | null {
-                    if (concurrent === undefined) concurrent = findConcurrent();
-                    return concurrent;
-                  },
-                  explain(code: string, detail?: JsonValue): void {
-                    if (typeof code !== "string" || code === "") throw new TypeError("explain() needs a non-empty code");
-                    reason = commitReason(code, detail);
-                  },
-                })
-              );
-      if (!Array.isArray(resolvedOperations)) {
-        throw new Error("Server resolver must return an array of operations");
+      let reason: CommitReason | undefined;
+      let resolvedOperations = incomingOperations;
+      if (reject) {
+        resolvedOperations = [];
+      } else if (rerun !== undefined) {
+        resolvedOperations = rerun.operations;
+      } else if (!trusted && this.resolve !== undefined) {
+        // A resolver must see valid input. Its output is checked separately before it is applied.
+        checkOperationPayloads(this.definition, incomingOperations);
+        const states = this.authoritativeStates;
+        const watermark = this.nextServerSeq - 1;
+        let snapshot: DocumentSnapshot<S> | undefined;
+        let state: DocumentState<S> | undefined;
+        let concurrent: ConcurrentChanges<S> | null | undefined;
+        const findConcurrent = () => this.concurrentWith(ownedBatch, watermark, states);
+        const schema = this.schema;
+        resolvedOperations = this.resolve(Object.freeze({
+          batch: seenBatch,
+          user,
+          // Both capture pre-batch state even if the context is read after later commits.
+          get snapshot(): DocumentSnapshot<S> {
+            return snapshot ??= saveSnapshot<S>(states, watermark);
+          },
+          get state(): DocumentState<S> {
+            return state ??= readOnlyState(schema, states, watermark);
+          },
+          get concurrent(): ConcurrentChanges<S> | null {
+            if (concurrent === undefined) concurrent = findConcurrent();
+            return concurrent;
+          },
+          explain(code: string, detail?: JsonValue): void {
+            if (typeof code !== "string" || code === "") throw new TypeError("explain() needs a non-empty code");
+            reason = commitReason(code, detail);
+          },
+        }));
+        if (!Array.isArray(resolvedOperations)) throw new Error("Server resolver must return an array of operations");
       }
 
-      // Commits keep their format for writers before 0.17: what insertions copy is kept beside them.
-      let { operations, copies } = withoutCopies(freezeOperations<DocumentOperation<S>>(resolvedOperations));
+      const owned = resolvedOperations === incomingOperations ? incomingOperations : freezeOperations<DocumentOperation<S>>(resolvedOperations);
+      let { operations, copies } = withoutCopies(owned);
       checkOperationPayloads(this.definition, operations);
       let nextAuthoritativeStates = new Map(this.authoritativeStates);
       // A Map update applies to the value the server has. If it no longer applies, or leaves a value

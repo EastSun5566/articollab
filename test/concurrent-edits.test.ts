@@ -370,6 +370,10 @@ describe("judged as the writer who deleted saw the text", () => {
     const trimmed = createServer(Note, { checkpoint: { ...saved, history: saved.history.slice(1) } });
     assert.deepEqual(trimmed.checkpoint().historyBaseSeqs, [[2, 0]]);
     assert.equal(createServer(Note, { checkpoint: { ...saved, history: [] } }).checkpoint().historyBaseSeqs, undefined);
+    // A stray future pair must not attach to a new commit at that sequence.
+    const restored = createServer(Note, { maxHistory: 1, checkpoint: { ...saved, historyBaseSeqs: [[1, 0], [2, 0], [3, 1]] } });
+    restored.receive({ clientId: restored.openClient(), seq: 1, operations: [] });
+    assert.equal(restored.checkpoint().historyBaseSeqs, undefined);
     // A server whose batches carry no baseSeq leaves the field out.
     const plain = createServer(Note);
     plain.receive({ clientId: plain.openClient(), seq: 1, operations: [] });
