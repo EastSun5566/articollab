@@ -4,22 +4,11 @@ Look up public APIs, data formats and sync rules. For a runnable example, start 
 
 ## Compatibility
 
-See [Compatibility before 1.0](upgrading.md#compatibility-before-10) for public API changes, saved data and mixed client and server versions.
-
-| Version | Added |
-| --- | --- |
-| 0.14 | [Host forwarding](#several-hosts), [resume after a history gap](#rebase-after-a-history-gap), [snapshot restore](#restore-a-snapshot), [Text ranges](#ranges) and [comment highlights](#highlights) |
-| 0.13 | [CodeMirror](#codemirror), `toNodeListener`, `toFetchRequest` and `registered` |
-| 0.12 | Text range reads and [embeds](#text-embeds), [ProseMirror](#prosemirror), [Tiptap](#tiptap), [Sync Host](#sync-host), `handler.close()` and Postgres stores on a pool |
-| 0.11 | [React hooks](#react) and [server stores](#server-persistence) |
-| 0.10 | Text marks and paragraph attributes, undo and redo, `track()` and `settled()`, payload schemas, Counters, presence, store `slots` and WebSocket |
-| 0.9 | List moves and the `transform` event |
-
-Upgrade every runtime that reads a document before it exchanges new operations or snapshot formats.
+This reference describes the current build. Before 1.0, [APIs, sync protocols and saved data formats can change](upgrading.md#compatibility-before-10). Update every reader of a document before enabling [new operations](upgrading.md#enabling-new-operations).
 
 Numeric options, indices and counts follow one rule: a non-number throws `TypeError`, and a number that is out of range or not an integer throws `RangeError`. Size and count limits are named `max*`, and objects that hold connections, locks or storage are released with `close()`.
 
-Private implementation details, exact runtime error wording, performance figures and example helpers are not compatibility guarantees. `WireDecodeError` promises its documented `name`, JSON Pointer `path`, `code` and `format`, and a readable message, not exact wording.
+When handling `WireDecodeError`, use its `name`, JSON Pointer `path`, `code` and `format`. The message is for people and its wording can change.
 
 ## Public API
 
@@ -937,8 +926,8 @@ A `batch` or `write` entry whose commit has copies also has `copies`, as in [`hi
 
 #### Saved-data formats
 
-- Snapshots, client and server checkpoints and server log entries may name their format in a top-level `format` field, a positive integer. Data without one is format 1, which every release reads.
-- A release writes `format` only when the data needs a newer reader than 0.18. This release does so, as `format: 2`, for a server checkpoint or log entry that holds a commit with a [reason](#reasons), and as `format: 3`, for a client checkpoint with a pending batch that names an `action`. The server saves no action, so its data never needs format 3. All other data it saves is format 1, without the field, as 0.18 and earlier saved it.
+- Snapshots, client and server checkpoints and server log entries may name their format in a top-level `format` field, a positive integer. This build reads data without that field as format 1.
+- This build writes `format: 2` for a server checkpoint or log entry that holds a commit with a [reason](#reasons), and `format: 3` for a client checkpoint with a pending batch that names an `action`. The server saves no action, so its data never needs format 3. All other data it saves is format 1, without the field, as 0.18 and earlier saved it.
 - `decodeSnapshot`, `decodeClientCheckpoint`, `decodeServerCheckpoint` and `decodeServerLogEntry` check `format` before anything else. One newer than `SAVED_DATA_FORMAT` throws `WireDecodeError` with `code: "newer_format"`, `path: "/format"` and that `format`. So do `createClient`, `createServer` and `connectSync`, which decode what they restore.
 - A `format` that is not a positive integer throws `WireDecodeError` without a `code`. A snapshot inside a checkpoint has no `format` of its own.
 - Releases 0.18 and earlier do not know `format`: given newer data, they throw `WireDecodeError` with the message `field is not allowed` at `/format`.

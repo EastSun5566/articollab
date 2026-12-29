@@ -4,9 +4,8 @@
 //   npm install --prefix /tmp/articollab-0.17 @articollab/core@0.17.1
 //   node scripts/saved-data.ts /tmp/articollab-0.17/node_modules/@articollab/core
 //
-// It writes test/saved/<version>.json. Keep the files of earlier releases: each is what a user of
-// that release may still have stored. The test restores every file with `savedSchema`, so neither
-// the schema nor the edits may change; cover a newer feature with a schema and edits of its own.
+// It writes test/saved/<version>.json. Add a version to the test only for a distinct case.
+// Keep the schema and edits used to read existing examples unchanged.
 
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";

@@ -14,6 +14,6 @@ On a task board, you can show a card move as soon as someone drags it. The serve
 - Build a [board or a file tree](boards-and-trees.md) whose items people move and put in order, or a [table](tables.md) that several people edit at once.
 - Connect an editor with [ProseMirror](prosemirror.md), [Tiptap](tiptap.md) or [CodeMirror](codemirror.md). Use [comment threads](comments.md) to attach a discussion to text.
 
-Your app authenticates users, grants access and ties each saved writer to the right document. Use the [upgrade guide](upgrading.md) when changing versions with saved data.
+Your app authenticates users, grants access and ties each saved writer to the right document. Before 1.0, [compatibility and upgrades are not guaranteed](upgrading.md#compatibility-before-10). [Rehearse the deployment and recovery](upgrading.md#rehearse-a-release-candidate) before changing versions.
 
 [Next: Quick start](quick-start.md)
