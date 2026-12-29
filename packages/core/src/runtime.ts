@@ -1012,27 +1012,20 @@ export const clientSchemas = new WeakMap<object, DocumentSchema<SchemaShape>>();
 const READ_ONLY = "The state a resolver or check reads is read-only";
 const NO_EDITS = "This writer may only read the document";
 
-/** States for the next client constructed, set only by the server for its own clients. */
-let presetStates: { readonly states: ReadonlyMap<string, CollectionState>; readonly serverSeq: number; readonly readOnly: boolean } | undefined;
-
-/** A client over the server's current states, without saving and loading a snapshot. */
-function serverClient<S extends SchemaShape>(
-  schema: DocumentSchema<S>, clientId: string, states: ReadonlyMap<string, CollectionState>, serverSeq: number,
-  readOnly: boolean, onBatch: CreateClientOptions<S>["onBatch"],
-): ClientDocument<S> {
-  presetStates = { states, serverSeq, readOnly };
-  try {
-    return new ClientDocument(schema, { clientId, onBatch });
-  } finally {
-    presetStates = undefined;
-  }
+/** A server's own clients start from immutable collection states without a snapshot round trip. */
+interface ServerState {
+  readonly states: ReadonlyMap<string, CollectionState>;
+  readonly serverSeq: number;
+  readonly readOnly: boolean;
 }
 
 /** The document in `states`, for the server's own rules to read. */
 function readOnlyState<S extends SchemaShape>(
   schema: DocumentSchema<S>, states: ReadonlyMap<string, CollectionState>, serverSeq: number
 ): DocumentState<S> {
-  return serverClient(schema, "resolver", states, serverSeq, true, () => { throw new TypeError(READ_ONLY); }).state;
+  return new ClientDocument(schema, {
+    clientId: "resolver", onBatch() { throw new TypeError(READ_ONLY); },
+  }, { states, serverSeq, readOnly: true }).state;
 }
 
 /** A client-side optimistic document with server reconciliation. */
@@ -1108,7 +1101,7 @@ export class ClientDocument<S extends SchemaShape> {
     setReadOnly = (document, readOnly) => { document.editsRefused = readOnly; };
   }
 
-  constructor(schema: DocumentSchema<S>, options: CreateClientOptions<S>) {
+  constructor(schema: DocumentSchema<S>, options: CreateClientOptions<S>, server?: ServerState) {
     if (options.clientId.length === 0) {
       throw new Error("clientId must not be empty");
     }
@@ -1130,12 +1123,9 @@ export class ClientDocument<S extends SchemaShape> {
     if (this.user !== undefined) checkUser(schema, this.user);
     clientSchemas.set(this, schema);
     const snapshot = checkpoint?.snapshot ?? options.snapshot;
-    // The server's own clients start from its states, which are immutable, instead of a saved snapshot.
-    const preset = presetStates;
-    presetStates = undefined;
-    this.rulesOnly = preset?.readOnly ?? false;
-    this.authoritativeStates = preset === undefined ? initialStates(schema, snapshot) : new Map(preset.states);
-    this.lastServerSeq = preset?.serverSeq ?? snapshot?.serverSeq ?? 0;
+    this.rulesOnly = server?.readOnly ?? false;
+    this.authoritativeStates = server === undefined ? initialStates(schema, snapshot) : new Map(server.states);
+    this.lastServerSeq = server?.serverSeq ?? snapshot?.serverSeq ?? 0;
     this.nextSeq = checkpoint === undefined ? 1 : checkpoint.lastLocalSeq + 1;
     if (checkpoint !== undefined) {
       for (const batch of checkpoint.pendingBatches) {
@@ -2198,8 +2188,9 @@ export class ServerDocument<S extends SchemaShape> {
     let commit: ServerCommit<DocumentOperation<S>> | undefined;
     let copies: readonly TextCopy[] = [];
     try {
-      const writer = serverClient(this.schema, clientId, this.authoritativeStates, this.nextServerSeq - 1, false,
-        (change) => { batch = change; });
+      const writer = new ClientDocument(this.schema, {
+        clientId, onBatch(change) { batch = change; },
+      }, { states: this.authoritativeStates, serverSeq: this.nextServerSeq - 1, readOnly: false });
       const value = runTransaction(writer, () => {
         const result = edit(writer.state);
         if (((typeof result === "object" && result !== null) || typeof result === "function") &&
@@ -2468,8 +2459,9 @@ export class ServerDocument<S extends SchemaShape> {
   ): { readonly operations: readonly DocumentOperation<S>[]; readonly reason?: CommitReason } {
     let made: readonly DocumentOperation<S>[] = [];
     // The IDs it makes name the commit, so no writer can make them.
-    const writer = serverClient(this.schema, `action:${this.nextServerSeq}`, this.authoritativeStates, this.nextServerSeq - 1, false,
-      (change) => { made = change.operations; });
+    const writer = new ClientDocument(this.schema, {
+      clientId: `action:${this.nextServerSeq}`, onBatch(change) { made = change.operations; },
+    }, { states: this.authoritativeStates, serverSeq: this.nextServerSeq - 1, readOnly: false });
     try {
       runTransaction(writer, () => { runAction(sent.name, action, writer.state, sent.args, user, commitReason); });
     } catch (error) {

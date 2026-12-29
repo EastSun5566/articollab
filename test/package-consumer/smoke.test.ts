@@ -49,6 +49,7 @@ async function json(path: string): Promise<Record<string, unknown>> {
 
 const runtimeFixture = `
 import assert from "node:assert/strict";
+import * as core from "@articollab/core";
 import {
   EMBED_CHARACTER,
   assertClientBatchNamespace,
@@ -74,6 +75,8 @@ import { StarterKit } from "@tiptap/starter-kit";
 import { Schema } from "prosemirror-model";
 import { EditorState } from "prosemirror-state";
 
+assert.equal("ClientDocument" in core, false);
+assert.equal("ServerDocument" in core, false);
 const Board = defineDocument({ count: value(0), items: list(), body: text() });
 assert.deepEqual([highlights, highlightsAt, setHighlights, setTiptapHighlights].map((each) => typeof each), ["function", "function", "function", "function"]);
 const roundTrip = (input) => JSON.parse(JSON.stringify(input));
@@ -657,6 +660,9 @@ type Expect<T extends true> = T;
 const Board = defineDocument({ count: value(0), items: list<string>(), body: text() });
 type Shape = typeof Board.definition;
 void toNodeListener(createSyncHost(Board, { open: async () => undefined }));
+type ClientType = Expect<Equal<ReturnType<typeof createClient<Shape>>, import("@articollab/core").ClientDocument<Shape>>>;
+type ServerType = Expect<Equal<ReturnType<typeof createServer<Shape>>, import("@articollab/core").ServerDocument<Shape>>>;
+type Constructors = Expect<Equal<Extract<keyof typeof import("@articollab/core"), "ClientDocument" | "ServerDocument">, never>>;
 type ClientCapacity = Expect<Equal<CreateServerOptions<Shape>["maxClients"], number | undefined>>;
 type Sessions = Expect<Equal<ReturnType<ReturnType<typeof createServer<Shape>>["listClients"]>, readonly ServerClientSession[]>>;
 type SessionServerSeq = Expect<Equal<ServerClientSession["lastServerSeq"], number | null>>;

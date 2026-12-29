@@ -29,6 +29,10 @@ Upgrade either side first. New HTTP clients send `POST batches?since=n`. Older s
 
 If your app inspects URLs, match the route by pathname and preserve the query when forwarding. A single POST can now ask `authorize` for both `submit` and `catchUp`. Custom transports that return `Promise<void>` from `submit` still work. If you wrap the method, forward the optional watermark and return its result to save the extra request.
 
+## Creating documents after 0.25
+
+Use `createClient(schema, options)` and `createServer(schema, options)` in place of `new ClientDocument(...)` and `new ServerDocument(...)`. The two document names remain available through `import type`. Code that subclasses these classes or uses them with `instanceof` loses the runtime exports.
+
 ## Upgrading from 0.24 to 0.25
 
 The protocol, commits and saved data are unchanged. Upgrade clients and servers in either order, and roll back without a backup. Existing code needs no change.
