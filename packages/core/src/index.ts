@@ -104,10 +104,10 @@ export {
 export type { TextMark, TextAttributes } from "./marks.ts";
 
 export {
-  ClientDocument,
   createClient,
   createServer,
-  ServerDocument,
+  type ClientDocument,
+  type ServerDocument,
   type ChangeEvent,
   type DiscardEvent,
   type TransformEvent,

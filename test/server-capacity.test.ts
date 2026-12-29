@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   createClient, createServer, decodeClientBatch, decodeServerCheckpoint,
-  defineDocument, list, ServerDocument, text, value, WireDecodeError,
-  type ClientBatch, type CreateServerOptions, type DocumentOperation,
+  defineDocument, list, text, value, WireDecodeError,
+  type ClientBatch, type DocumentOperation, type ServerDocument,
 } from "@articollab/core";
 const Board = defineDocument({ count: value(0), items: list<string>(), body: text() });
 type Shape = typeof Board.definition;
@@ -13,28 +13,23 @@ function batch(clientId: string, seq = 1, count = seq): Batch {
 }
 
 describe("server client capacity", () => {
-  it("defaults to unlimited and validates capacity in the factory and constructor", () => {
-    for (const create of [
-      (options: CreateServerOptions<Shape>) => createServer(Board, options),
-      (options: CreateServerOptions<Shape>) => new ServerDocument(Board, options),
-    ]) {
-      for (const options of [{}, Object.defineProperty({}, "maxClients", { value: undefined })]) {
-        const server = create(options);
-        for (let index = 0; index < 4; index++) server.receive(batch(server.openClient()));
-        assert.equal(server.checkpoint().clients.length, 4);
-      }
-      for (const maxClients of [0, 1, Number.MAX_SAFE_INTEGER]) {
-        const server = create({ maxClients });
-        if (maxClients === 0) {
-          const before = server.checkpoint();
-          assert.throws(() => server.openClient());
-          assert.deepEqual(server.checkpoint(), before);
-        } else assert.equal(server.receive(batch(server.openClient())).commit.serverSeq, 1);
-      }
-      for (const input of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, null, "2", true, 1n]) {
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Deliberately invalid numeric option verifies runtime validation.
-        assert.throws(() => create({ maxClients: input as number }), typeof input === "number" ? RangeError : TypeError);
-      }
+  it("defaults to unlimited and validates capacity", () => {
+    for (const options of [{}, Object.defineProperty({}, "maxClients", { value: undefined })]) {
+      const server = createServer(Board, options);
+      for (let index = 0; index < 4; index++) server.receive(batch(server.openClient()));
+      assert.equal(server.checkpoint().clients.length, 4);
+    }
+    for (const maxClients of [0, 1, Number.MAX_SAFE_INTEGER]) {
+      const server = createServer(Board, { maxClients });
+      if (maxClients === 0) {
+        const before = server.checkpoint();
+        assert.throws(() => server.openClient());
+        assert.deepEqual(server.checkpoint(), before);
+      } else assert.equal(server.receive(batch(server.openClient())).commit.serverSeq, 1);
+    }
+    for (const input of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, null, "2", true, 1n]) {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Deliberately invalid numeric option verifies runtime validation.
+      assert.throws(() => createServer(Board, { maxClients: input as number }), typeof input === "number" ? RangeError : TypeError);
     }
   });
 
