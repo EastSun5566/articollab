@@ -55,7 +55,7 @@ The report is advisory. It compares declarations directly, so a change inside a 
 
 For a protocol or storage change, test how the current build handles pending edits and rejects unsupported input. If a change intentionally breaks an old case, update the test to cover the new behavior. Check that a failed restore leaves the original draft available for recovery.
 
-After building, run `node --test test/sync-releases.test.ts` to try both upgrade orders over HTTP and WebSocket. The test uses published `core` and `sync` pairs pinned as dev dependencies. It covers ordinary edits, actions on 0.24 and 0.25, and resending a pending action after a 0.20 server upgrades. Keep these cases focused on specific regressions. There is no support matrix to extend for each release.
+After building, run `node --test test/sync-releases.test.ts test/sync-actions.test.ts`. The published 0.25 pair checks that mismatched clients and servers refuse registration in both directions over HTTP and WebSocket. The action tests check that pending work survives a refusal and is sent once after reconnecting to a matching server. Keep these cases focused on specific regressions.
 
 ### Find the relevant tests
 

@@ -49,10 +49,8 @@ const json = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T; // oxli
 const textOf = (data: RawData) => (Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as Buffer)).toString(); // oxlint-disable-line typescript/no-unsafe-type-assertion -- ws sends Buffers here.
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
-/**
- * One handler over in-process HTTP and a real WebSocket. While `release.old`, it answers as 0.19 and
- * 0.20 do: protocol 3 is refused, and the socket message `act` is unknown.
- */
+const refusal = { error: "not served", code: "protocol_version", protocol: { oldest: 1, newest: 3 } };
+
 async function host(t: TestContext) {
   const release = { old: false };
   const server = createServer(Board, { actions });
@@ -71,8 +69,8 @@ async function host(t: TestContext) {
         const message: unknown = JSON.parse(textOf(data));
         assert.ok(isRecord(message));
         if (isRecord(message.batch)) sent.push({ as: String(message.type), protocol, action: message.batch.action });
-        if (release.old && message.type === "act") {
-          ws.send(JSON.stringify({ id: message.id, status: 404, body: { error: "Unknown message type" } }));
+        if (release.old) {
+          ws.send(JSON.stringify({ id: message.id, status: 409, body: refusal }));
         } else connection.message(textOf(data));
       });
       ws.on("close", () => { connection.close(); });
@@ -95,8 +93,8 @@ async function host(t: TestContext) {
       const batch: unknown = await request.clone().json();
       sent.push({ as, protocol, action: isRecord(batch) ? batch.action : undefined });
     }
-    if (release.old && Number(protocol) > 2) {
-      return Response.json({ error: "not served", code: "protocol_version", protocol: { oldest: 1, newest: 2 } }, { status: 409 });
+    if (release.old) {
+      return Response.json(refusal, { status: 409 });
     }
     return handle(request);
   };
@@ -113,7 +111,7 @@ async function host(t: TestContext) {
 describe("actions over sync", () => {
   for (const kind of ["http", "socket"] as const) {
     describe(kind, () => {
-      it("sends an action for the server to run, and names protocol 3 only there", { timeout: 10_000 }, async (t) => {
+      it("uses the same protocol and route for actions and plain edits", { timeout: 10_000 }, async (t) => {
         const { server, sent, upgrades, connect } = await host(t);
         const first = await connect(kind), second = await connect(kind);
         const one = first.doc.act(actions.addNumbered, { title: "milk" });
@@ -129,14 +127,14 @@ describe("actions over sync", () => {
         assert.equal((await two.settled)?.status, "transformed");
         first.doc.state.order.push("plain");
         assert.equal(await first.sync(), true);
-        const [act, submit, protocol] = kind === "http" ? ["batches", "batches", "3"] : ["act", "submit", "2"];
+        const as = kind === "http" ? "batches" : "submit";
         assert.deepEqual(sent, [
-          { as: act, protocol, action: { name: "addNumbered", args: { title: "milk" } } },
-          { as: act, protocol, action: { name: "addNumbered", args: { title: "bread" } } },
-          { as: submit, protocol: "2", action: undefined },
+          { as, protocol: "4", action: { name: "addNumbered", args: { title: "milk" } } },
+          { as, protocol: "4", action: { name: "addNumbered", args: { title: "bread" } } },
+          { as, protocol: "4", action: undefined },
         ]);
         // The first action reuses the socket that is open.
-        assert.deepEqual(upgrades, kind === "http" ? [] : ["2", "2"]);
+        assert.deepEqual(upgrades, kind === "http" ? [] : ["4", "4"]);
         assert.equal(server.snapshot().serverSeq, 3);
       });
 
@@ -155,11 +153,11 @@ describe("actions over sync", () => {
 
       it("keeps the action when the server is too old for it, and sends it once the server is updated", { timeout: 10_000 }, async (t) => {
         const { server, release, connect } = await host(t);
-        release.old = true;
         let saved: unknown;
         const sync = await connect(kind, { save(checkpoint) { saved = json(checkpoint); } });
         sync.doc.state.order.push("plain");
-        assert.equal(await sync.sync(), true, "an app without actions works with the old server");
+        assert.equal(await sync.sync(), true);
+        release.old = true;
         sync.doc.act(actions.addNumbered, { title: "kept" });
         await assert.rejects(sync.sync(), (error) => {
           assert.ok(error instanceof SyncRequestError);
@@ -201,14 +199,13 @@ describe("actions over sync", () => {
         assert.deepEqual(ann.doc.state.order.toArray(), ["#1", "#2"]);
       });
 
-      it("rejects a pending action without running it, on an old server too", { timeout: 10_000 }, async (t) => {
-        const { server, release, sent, connect } = await host(t);
-        release.old = true;
+      it("rejects a pending action without sending its arguments", { timeout: 10_000 }, async (t) => {
+        const { server, sent, connect } = await host(t);
         const sync = await connect(kind);
         sync.doc.act(actions.addNumbered, { title: "never mind" });
         assert.equal(await sync.rejectPending(), true);
         assert.deepEqual(sync.doc.state.order.toArray(), []);
-        assert.deepEqual(sent, [{ as: kind === "http" ? "rejections" : "reject", protocol: "2", action: undefined }]);
+        assert.deepEqual(sent, [{ as: kind === "http" ? "rejections" : "reject", protocol: "4", action: undefined }]);
         assert.deepEqual(server.commitsSince(0)!.map((commit) => commit.operations), [[]]);
       });
     });

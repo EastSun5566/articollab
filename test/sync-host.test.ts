@@ -7,6 +7,7 @@ import {
   type ServerStore, type SyncHostOptions, type SyncSocket,
 } from "@articollab/sync";
 import { openPostgresServerStore } from "@articollab/sync/postgres";
+import { syncRequest } from "./fixtures/sync-request.ts";
 import { PGlite } from "@electric-sql/pglite";
 
 const Board = defineDocument({ items: list<string>() });
@@ -61,8 +62,8 @@ function setup(t: TestContext, options: Partial<SyncHostOptions<Shape>> & { know
   });
   t.after(() => host.close());
   const post = (path: string, body: unknown) =>
-    host(new Request(base + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
-  const get = (path: string, signal?: AbortSignal) => host(new Request(base + path, signal === undefined ? {} : { signal }));
+    host(syncRequest(base + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
+  const get = (path: string, signal?: AbortSignal) => host(syncRequest(base + path, signal === undefined ? {} : { signal }));
   /** Opens a writer session in a document and inserts one item. */
   async function write(id: string, item: string) {
     const registered = await post(`${id}/clients`, {});
@@ -95,8 +96,8 @@ describe("createSyncHost", () => {
     assert.deepEqual([...host.documents].sort(), ["board-1", "board-2"]);
     const commits = await get("board-1/commits?since=0");
     assert.equal(commits.status, 200);
-    assert.equal((await commits.json() as unknown[]).length, 1, "board-1's one batch"); // oxlint-disable-line typescript/no-unsafe-type-assertion -- Commits as JSON.
-    assert.equal((await host(new Request("http://sync.test/commits?since=0"))).status, 404, "no segment before the route");
+    assert.equal((await commits.json() as { commits: unknown[] }).commits.length, 1, "board-1's one batch"); // oxlint-disable-line typescript/no-unsafe-type-assertion -- Commits as JSON.
+    assert.equal((await host(syncRequest("http://sync.test/commits?since=0"))).status, 404, "no segment before the route");
     for (const path of ["bad%20id/commits?since=0", "%E0%A4%A/commits?since=0", `${"x".repeat(201)}/commits?since=0`]) {
       const response = await get(path);
       assert.equal(response.status, 404, path);
@@ -128,7 +129,7 @@ describe("createSyncHost", () => {
       open: async (id) => { opens++; await new Promise((resolve) => setTimeout(resolve, 20)); return openServer(Board, stores.store(id)); },
     });
     t.after(() => host.close());
-    const responses = await Promise.all(Array.from({ length: 20 }, () => host(new Request(base + "doc/commits?since=0"))));
+    const responses = await Promise.all(Array.from({ length: 20 }, () => host(syncRequest(base + "doc/commits?since=0"))));
     assert.deepEqual(responses.map(({ status }) => status), Array.from({ length: 20 }, () => 200));
     assert.equal(opens, 1);
   });
@@ -142,7 +143,7 @@ describe("createSyncHost", () => {
     const controller = new AbortController();
     const stream = await get("doc/events?since=0", controller.signal);
     assert.equal(stream.status, 200);
-    const socket = host.accept({ send() {}, close() {} }, new Request(base + "doc/socket"));
+    const socket = host.accept({ send() {}, close() {} }, syncRequest(base + "doc/socket"));
     await new Promise((resolve) => setTimeout(resolve, 100));
     assert.deepEqual(host.documents, ["doc"]);
     controller.abort();
@@ -234,7 +235,7 @@ describe("createSyncHost", () => {
     assert.deepEqual(await reply.json(), body);
 
     const sent = Promise.withResolvers<string>();
-    const connection = host.accept({ send(message) { sent.resolve(message); }, close() {} }, new Request(base + "doc/socket"));
+    const connection = host.accept({ send(message) { sent.resolve(message); }, close() {} }, syncRequest(base + "doc/socket"));
     t.after(() => connection.close());
     connection.message(JSON.stringify({ id: 1, type: "register" }));
     assert.equal(await sent.promise, JSON.stringify({ id: 1, status: 500, body }));
@@ -273,7 +274,7 @@ describe("createSyncHost", () => {
     assert.deepEqual(await items("doc"), ["saved"]);
 
     const reply = Promise.withResolvers<string>();
-    const socket = host.accept({ send(message) { reply.resolve(message); }, close() {} }, new Request(base + "doc/socket"));
+    const socket = host.accept({ send(message) { reply.resolve(message); }, close() {} }, syncRequest(base + "doc/socket"));
     t.after(() => socket.close());
     socket.message(JSON.stringify({ id: 1, type: "submit", batch: refused }));
     assert.deepEqual(JSON.parse(await reply.promise), { id: 1, status: 409, body });
@@ -333,7 +334,7 @@ describe("createSyncHost", () => {
     const { host } = setup(t, { delay: 30, known: ["doc"] });
     const sent: { id?: number; status?: number }[] = [];
     const socket: SyncSocket = { send(message) { sent.push(JSON.parse(message) as { id?: number; status?: number }); }, close() {} }; // oxlint-disable-line typescript/no-unsafe-type-assertion -- The handler sends objects.
-    const connection = host.accept(socket, new Request(base + "doc/socket"));
+    const connection = host.accept(socket, syncRequest(base + "doc/socket"));
     connection.message(JSON.stringify({ id: 1, type: "register" }));
     connection.message(JSON.stringify({ id: 2, type: "commits", since: 0 }));
     await until(() => sent.length === 2, "both replies");
@@ -341,7 +342,7 @@ describe("createSyncHost", () => {
     connection.close();
     for (const [path, code] of [["missing/socket", 1008], ["socket", 1008]] as const) {
       let closed: number | undefined;
-      host.accept({ send() {}, close(reason) { closed = reason; } }, new Request(base + path));
+      host.accept({ send() {}, close(reason) { closed = reason; } }, syncRequest(base + path));
       await until(() => closed !== undefined, path);
       assert.equal(closed, code, path);
     }
@@ -353,12 +354,12 @@ describe("createSyncHost", () => {
     function ask(id: string): Promise<string | number | undefined> {
       const result = Promise.withResolvers<string | number | undefined>();
       const connection = host.accept({ send(message) { result.resolve(message); }, close(code) { result.resolve(code); } },
-        new Request(base + `${id}/socket`));
+        syncRequest(base + `${id}/socket`));
       connection.message(catchUp);
       return result.promise;
     }
 
-    const reply = JSON.stringify({ id: 1, status: 200, body: [] });
+    const reply = JSON.stringify({ id: 1, status: 200, body: { commits: [], readOnly: false } });
     assert.equal(await ask("a"), reply);
     assert.equal(await ask("a"), 1013);
     assert.equal(await ask("b"), reply);
@@ -374,18 +375,18 @@ describe("createSyncHost", () => {
     const reply = Promise.withResolvers<string>();
     const codes: (number | undefined)[] = [];
     const socket = { send: reply.resolve, close(code?: number) { codes.push(code); } };
-    const first = host.accept(socket, new Request(base + "a/socket"));
-    host.accept(socket, new Request(base + "b/socket"));
+    const first = host.accept(socket, syncRequest(base + "a/socket"));
+    host.accept(socket, syncRequest(base + "b/socket"));
     assert.deepEqual(codes, [1013]);
     assert.deepEqual(asked, ["a"]);
     first.close();
-    host.accept(socket, new Request(base + "b/socket"));
+    host.accept(socket, syncRequest(base + "b/socket"));
     assert.deepEqual(codes, [1013, 1013], "a disconnect does not create a second pending authorization");
     authorized.resolve(true);
     await authorized.promise;
-    const admitted = host.accept(socket, new Request(base + "b/socket"));
+    const admitted = host.accept(socket, syncRequest(base + "b/socket"));
     admitted.message(JSON.stringify({ id: 1, type: "commits", since: 0 }));
-    assert.equal(await reply.promise, JSON.stringify({ id: 1, status: 200, body: [] }));
+    assert.equal(await reply.promise, JSON.stringify({ id: 1, status: 200, body: { commits: [], readOnly: false } }));
     assert.deepEqual(stores.opened, ["b"], "an already disconnected socket does not open its document");
   });
 
@@ -395,7 +396,7 @@ describe("createSyncHost", () => {
     const { host } = setup(t, { maxBodySize: mib, authorizeDocument: () => authorized.promise });
     const codes: (number | undefined)[] = [];
     const socket = { send() {}, close(code?: number) { codes.push(code); } };
-    const accept = (id: string) => host.accept(socket, new Request(base + id + "/socket"));
+    const accept = (id: string) => host.accept(socket, syncRequest(base + id + "/socket"));
     const open = accept("a");
     const emoji = "😀".repeat(mib / 4);
     open.message(emoji);
@@ -480,7 +481,7 @@ describe("createSyncHost", () => {
     await until(() => !stores.locked.has("doc"), "the failed document to unload");
     const response = await get("doc/commits?since=0");
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), []);
+    assert.deepEqual(await response.json(), { commits: [], readOnly: false });
   });
 
   it("refuses requests still waiting for authorization when the host closes", async (t) => {
@@ -492,8 +493,8 @@ describe("createSyncHost", () => {
       async open(id) { opened.push(id); return undefined; },
     });
     const response = get("http/commits?since=0");
-    host.accept({ send() {}, close(code) { socketClosed.resolve(code); } }, new Request(base + "ws/socket"));
-    const holder = host.holderOf(new Request(base + "forward/socket"));
+    host.accept({ send() {}, close(code) { socketClosed.resolve(code); } }, syncRequest(base + "ws/socket"));
+    const holder = host.holderOf(syncRequest(base + "forward/socket"));
 
     await host.close();
     authorization.resolve(true);
@@ -598,7 +599,7 @@ describe("createSyncHost", () => {
     host.accept({ send() {}, close(code) {
       reentrantClose = host.close();
       closed.resolve(code);
-    } }, new Request(base + "doc/socket"));
+    } }, syncRequest(base + "doc/socket"));
     await authorized.promise;
     const work = host.use("doc", async () => {
       working.resolve();
@@ -653,7 +654,7 @@ describe("createSyncHost", () => {
     const second = hostFor({ query: database.query.bind(database) });
     t.after(() => Promise.all([first.close(), second.close()]));
     const register = (host: typeof first, id: string) =>
-      host(new Request(`${base}${id}/clients`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }));
+      host(syncRequest(`${base}${id}/clients`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }));
     const statuses = await Promise.all(["a", "b", "c", "a", "b", "c"].map(async (id) => (await register(first, id)).status));
     assert.deepEqual(statuses, [201, 201, 201, 201, 201, 201]);
     assert.deepEqual([...first.documents].sort(), ["a", "b", "c"]);

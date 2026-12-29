@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { createServer, defineDocument, list } from "@articollab/core";
+import { syncRequest } from "./fixtures/sync-request.ts";
 import { createSyncHandler, type SyncSocket } from "@articollab/sync";
 
 const Board = defineDocument({ items: list<string>() });
@@ -34,7 +35,7 @@ function setup(writers: number) {
   });
   held = new Promise((resolve) => { state.release = () => { state.hold = false; resolve(); }; });
   const clients = Array.from({ length: writers }, () => server.openClient());
-  const post = (body: unknown) => handle(new Request(base + "batches", {
+  const post = (body: unknown) => handle(syncRequest(base + "batches", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   }));
   return { server, handle, state, clients, post };
@@ -47,7 +48,7 @@ describe("writes that arrive together", () => {
     await tick();
     assert.equal(state.flushes, 1, "the first write is saving");
     // A read queued now must not see the commit being saved.
-    const read = handle(new Request(base + "commits?since=0"));
+    const read = handle(syncRequest(base + "commits?since=0"));
     const rest = clients.slice(1).map((clientId, index) => post(insert(clientId, String(index + 1))));
     await tick();
     assert.equal(state.flushes, 1, "the others wait for the save in progress");
@@ -56,7 +57,7 @@ describe("writes that arrive together", () => {
     assert.deepEqual(statuses, Array.from({ length: 10 }, () => 204));
     assert.equal(state.flushes, 2, "the nine that waited share one save");
     assert.equal(server.snapshot().serverSeq, 10);
-    const commits = await (await read).json() as unknown[]; // oxlint-disable-line typescript/no-unsafe-type-assertion -- The handler's reply.
+    const { commits } = await (await read).json() as { commits: unknown[] }; // oxlint-disable-line typescript/no-unsafe-type-assertion -- The handler's reply.
     assert.equal(commits.length, 1, "the read saw only the saved commit");
   });
 
@@ -111,7 +112,7 @@ describe("writes that arrive together", () => {
     const handle = createSyncHandler(Board, server, {
       persist: { flush: () => (calls++ === 0 ? blocked : Promise.reject(new Error("disk full"))) },
     });
-    const send = (body: unknown) => handle(new Request(base + "batches", {
+    const send = (body: unknown) => handle(syncRequest(base + "batches", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     }));
     const saved = insert(ids[0]!, "a"), socketBatch = insert(ids[1]!, "b"), httpBatch = insert(ids[2]!, "c");
@@ -120,7 +121,7 @@ describe("writes that arrive together", () => {
     const connection = handle.accept({
       send(message) { sent.push(message); },
       close(code) { closed = code; },
-    }, new Request(base + "socket"));
+    }, syncRequest(base + "socket"));
     const first = send(saved);
     await tick();
     connection.message(JSON.stringify({ id: 1, type: "submit", batch: socketBatch }));
@@ -143,7 +144,7 @@ describe("writes that arrive together", () => {
       send(message) { replies.push(JSON.parse(message) as Record<string, unknown>); }, // oxlint-disable-line typescript/no-unsafe-type-assertion -- The handler sends objects.
       close() {},
     };
-    const connection = handle.accept(socket, new Request("http://sync.test/socket"));
+    const connection = handle.accept(socket, syncRequest("http://sync.test/socket"));
     clients.forEach((clientId, id) => { connection.message(JSON.stringify({ id, type: "submit", batch: insert(clientId, clientId) })); });
     await tick();
     assert.equal(state.flushes, 1);

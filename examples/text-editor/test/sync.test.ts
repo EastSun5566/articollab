@@ -360,7 +360,7 @@ describe("Text editor on the sync adapter", { timeout: 30_000 }, () => {
   it("refuses a malformed cursor on the host", async (t) => {
     const f = await fixture(t), a = await f.connect();
     const clientId = a.sync.doc.checkpoint().clientId;
-    const response = await fetch(f.host.url + "/sync/presence", { method: "POST", headers: { "Content-Type": "application/json" },
+    const response = await fetch(f.host.url + "/sync/presence?articollab-protocol=4", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ clientId, state: { selection: { from: { anchor: null, bind: "up" }, to: { anchor: null, bind: "left" } } } }) });
     assert.equal(response.status, 400);
     await response.text();
@@ -391,8 +391,8 @@ describe("Text editor on the sync adapter", { timeout: 30_000 }, () => {
       "/pnpm-lock.yaml", "/node_modules/@codemirror/view/dist/index.js", "/dist/core/index.js.map", "/dist/core/index.d.ts", "/sync/unknown"]) {
       const asset = await fetch(f.host.url + route); assert.equal(asset.status, 404, route); await asset.text();
     }
-    const commits = await fetch(f.host.url + "/sync/commits?since=0");
-    assert.equal(commits.status, 200); assert.deepEqual(await commits.json(), []);
+    const commits = await fetch(f.host.url + "/sync/commits?since=0&articollab-protocol=4");
+    assert.equal(commits.status, 200); assert.deepEqual(await commits.json(), { commits: [], readOnly: false });
     const wrong = await fetch(f.host.url + "/text-editor/editor.js", { method: "POST", body: "ignored" });
     assert.equal(wrong.status, 405); await wrong.text();
     await f.host.close(); await f.host.close();

@@ -6,6 +6,7 @@ import {
   connectSync, createHttpTransport, createSyncHandler,
   type PresenceSyncClient, type SyncHandlerOptions,
 } from "@articollab/sync";
+import { syncRequest } from "./fixtures/sync-request.ts";
 import { onClientClosed } from "@articollab/core/adapter";
 
 const Board = defineDocument({ items: list<string>() });
@@ -57,7 +58,7 @@ function setup(t: TestContext, options: SyncHandlerOptions<Shape> = { presence: 
     await until(() => sync.push === "open", "the push channel");
     return sync;
   }
-  const post = (body: unknown) => handle(new Request(base + "presence", {
+  const post = (body: unknown) => handle(syncRequest(base + "presence", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   }));
   return { server, handle, writer, post, drop() { for (const abort of streams) abort.abort(); streams.clear(); } };
@@ -81,7 +82,7 @@ describe("Presence over the sync channel", () => {
       const pending = post({ clientId: server.openClient(), state: { name: "Late" } });
       await entered.promise;
       if (end === "close") await handle.close();
-      else assert.equal((await handle(new Request(base + "clients", {
+      else assert.equal((await handle(syncRequest(base + "clients", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
       }))).status, 500);
       allow.resolve(true);

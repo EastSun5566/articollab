@@ -235,12 +235,6 @@ importers:
       commit-and-tag-version:
         specifier: ^13.2.1
         version: 13.2.1(conventional-commits-filter@6.0.1)(conventional-commits-parser@7.1.3)
-      core-020:
-        specifier: npm:@articollab/core@0.20.0
-        version: '@articollab/core@0.20.0'
-      core-024:
-        specifier: npm:@articollab/core@0.24.0
-        version: '@articollab/core@0.24.0'
       core-025:
         specifier: npm:@articollab/core@0.25.0
         version: '@articollab/core@0.25.0'
@@ -298,12 +292,6 @@ importers:
       react-dom:
         specifier: ^19.3.1
         version: 19.3.1(react@19.3.1)
-      sync-020:
-        specifier: npm:@articollab/sync@0.20.0
-        version: '@articollab/sync@0.20.0'
-      sync-024:
-        specifier: npm:@articollab/sync@0.24.0
-        version: '@articollab/sync@0.24.0'
       sync-025:
         specifier: npm:@articollab/sync@0.25.0
         version: '@articollab/sync@0.25.0'
@@ -593,24 +581,8 @@ importers:
 
 packages:
 
-  '@articollab/core@0.20.0':
-    resolution: {integrity: sha512-a40/ghqLbB3XXXR7d/Sm3W/ojJfM2L6RtWM5PW0F3iTLZzhjyjyXVGpGDFSkOaTL7Q2NoJtdpI5KJc6H1MxwrA==}
-    engines: {node: '>=24.0.0'}
-
-  '@articollab/core@0.24.0':
-    resolution: {integrity: sha512-AdsmRqzTf6lLskSTlT2wI6qV/xcyCNkmZdQgNE428ERMnHixCF38WFflXlO0BhmNKv0Y5cGx9HnUrm3JMG2GDw==}
-    engines: {node: '>=24.0.0'}
-
   '@articollab/core@0.25.0':
     resolution: {integrity: sha512-Ic1kWngw2rNUXHKKUNmLWmETc9ZFEEADMYBKq0UBNjCIR19vB6KYC8F2y5OaGEfifF09DCK3vsn8Kp/Pvoyp9A==}
-    engines: {node: '>=24.0.0'}
-
-  '@articollab/sync@0.20.0':
-    resolution: {integrity: sha512-lLywP+qKCAf53OMLCgFZHTboS8Ueih08Ymq6wC7uZ55Tzj9aTOeDm/gPnobItKQDGHzzu6jVo6MvjWSNFKdtxQ==}
-    engines: {node: '>=24.0.0'}
-
-  '@articollab/sync@0.24.0':
-    resolution: {integrity: sha512-L7QflXunYvqx7pVXLj0190cT3TnzHIU+SOGFbwBM5l4cxEPJxrO7ZU1uFL4ZTRJn626ZoK2L+rCVMTiQ5dzS5w==}
     engines: {node: '>=24.0.0'}
 
   '@articollab/sync@0.25.0':
@@ -2257,25 +2229,9 @@ packages:
 
 snapshots:
 
-  '@articollab/core@0.20.0':
-    dependencies:
-      articulated: 1.4.0
-
-  '@articollab/core@0.24.0':
-    dependencies:
-      articulated: 1.4.0
-
   '@articollab/core@0.25.0':
     dependencies:
       articulated: 1.4.0
-
-  '@articollab/sync@0.20.0':
-    dependencies:
-      '@articollab/core': 0.20.0
-
-  '@articollab/sync@0.24.0':
-    dependencies:
-      '@articollab/core': 0.24.0
 
   '@articollab/sync@0.25.0':
     dependencies:

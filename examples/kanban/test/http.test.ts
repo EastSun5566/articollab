@@ -324,10 +324,10 @@ describe("Kanban board over HTTP", { timeout: 30_000 }, () => {
     for (const route of ["/server.ts", "/kanban/view.js", "/kanban/policy.ts", "/kanban/server.ts", "/kanban/proposal.ts", "/package.json", "/src/index.ts", "/sync/unknown"]) {
       const asset = await fetch(f.host.url + route); assert.equal(asset.status, 404, route); await asset.text();
     }
-    const commits = await fetch(f.host.url + "/sync/commits?since=0");
+    const commits = await fetch(f.host.url + "/sync/commits?since=0&articollab-protocol=4");
     assert.equal(commits.status, 200);
     const seeded: unknown = await commits.json();
-    assert.ok(Array.isArray(seeded) && seeded.length === 1, "the seed is one server write");
+    assert.ok(typeof seeded === "object" && seeded !== null && "commits" in seeded && Array.isArray(seeded.commits) && seeded.commits.length === 1, "the seed is one server write");
     await f.host.close(); await f.host.close();
   });
 

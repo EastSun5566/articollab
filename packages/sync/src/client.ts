@@ -168,7 +168,7 @@ function finishCleanup(...steps: (() => void)[]): void {
   if (first !== undefined) throw first.cause;
 }
 
-/** The batch as a rejection sends it: rejecting runs nothing, and servers of protocol 2 refuse an action. */
+/** Cancellation needs only the batch identity and operations. Keep action arguments local. */
 function withoutAction({ action: _action, ...batch }: ClientBatch): ClientBatch {
   return batch;
 }

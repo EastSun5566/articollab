@@ -6,6 +6,7 @@ import {
   createClient, createServer, defineActions, defineDocument, map, PayloadValidationError, type DocumentSnapshot,
   type StandardSchemaV1,
 } from "@articollab/core";
+import { syncRequest } from "./fixtures/sync-request.ts";
 import {
   connectSync, createHttpTransport, createSyncHandler, createSyncHost, openServer, type ServerStore, type SyncAction, type SyncSocket,
 } from "@articollab/sync";
@@ -217,15 +218,15 @@ describe("the user over sync", () => {
       send(data) { replies.push(JSON.parse(data) as { id: number; status: number }); }, // oxlint-disable-line typescript/no-unsafe-type-assertion -- The handler's reply.
       close() {},
     };
-    const connection = handle.accept(socket, new Request("http://sync.test/socket?articollab-protocol=3"));
+    const connection = handle.accept(socket, syncRequest("http://sync.test/socket"));
     const page = writer(server, { user: ada });
     page.act(actions.add, { id: "a" });
     page.act(actions.add, { id: "b" });
     const [first, second] = page.checkpoint().pendingBatches;
-    connection.message(JSON.stringify({ id: 1, type: "act", batch: first }));
+    connection.message(JSON.stringify({ id: 1, type: "submit", batch: first }));
     await until(() => replies.length === 1);
     current = bob;
-    connection.message(JSON.stringify({ id: 2, type: "act", batch: second }));
+    connection.message(JSON.stringify({ id: 2, type: "submit", batch: second }));
     await until(() => replies.length === 2);
     assert.deepEqual(asked, ["submit", "submit"]);
     assert.deepEqual(replies.map(({ status }) => status), [204, 204]);
@@ -262,12 +263,12 @@ describe("the user over sync", () => {
     });
     t.after(() => host.close());
     for (const [path, init] of [["commits?since=0", {}], ["events?since=0", {}], ["clients", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }]] as const) {
-      const response = await host(new Request(`http://sync.test/board/${path}`, init));
+      const response = await host(syncRequest(`http://sync.test/board/${path}`, init));
       assert.equal(response.status, 500, path);
     }
     assert.equal(problems.length, 3);
     const replies: unknown[] = [];
-    const connection = host.accept({ send(data) { replies.push(JSON.parse(data)); }, close() {} }, new Request("http://sync.test/board/socket"));
+    const connection = host.accept({ send(data) { replies.push(JSON.parse(data)); }, close() {} }, syncRequest("http://sync.test/board/socket"));
     connection.message(JSON.stringify({ id: 1, type: "subscribe", since: 0 }));
     await until(() => replies.length === 1);
     assert.deepEqual(replies, [{ id: 1, status: 500, body: { error: "Internal server error" } }]);
