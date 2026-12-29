@@ -1,4 +1,4 @@
-// Actions over the sync transports and in a client's saved data: protocol 3 and saved-data format 3.
+// Actions use the same wire protocol as plain edits. Pending actions use checkpoint format 3.
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer as createHttpServer } from "node:http";

@@ -96,7 +96,7 @@ const isNonNegativeInteger = (value: unknown): value is number =>
 /** Serves one socket with the same operations as the HTTP routes. */
 export function acceptSocket(core: SyncCore, socket: SyncSocket, request: Request): SyncConnection {
   const allowed = core.allow(request);
-  const refused = protocolRefusal(request);
+  const refused = protocolRefusal(request.headers, new URL(request.url).searchParams);
   /** Identifies this socket as the sender of presence states. */
   let open = true;
   const owner: PresenceOwner = { get active() { return open; } };

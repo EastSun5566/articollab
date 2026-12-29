@@ -167,7 +167,8 @@ describe("sync protocol versions", () => {
     const invalid: [string, Record<string, string>][] = [
       ["", { "Articollab-Protocol": "abc" }], ["", { "Articollab-Protocol": "0" }], ["", { "Articollab-Protocol": "1.0" }],
       ["", { "Articollab-Protocol": "01" }], ["", { "Articollab-Protocol": "1, 2" }],
-      ["?articollab-protocol=1&articollab-protocol=2", {}], ["?articollab-protocol=2", { "Articollab-Protocol": "1" }],
+      ["?articollab-protocol=1&articollab-protocol=2", {}], ["?articollab-protocol=4", { "Articollab-Protocol": "3" }],
+      ["?articollab-protocol=3", { "Articollab-Protocol": "4" }], ["?articollab-protocol=4&articollab-protocol=3", {}],
     ];
     for (const [query, headers] of invalid) {
       const response = await handle(new Request(`http://sync.test/api/commits${query ? `${query}&` : "?"}since=0`, { headers }));

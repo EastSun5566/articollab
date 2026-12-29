@@ -618,11 +618,11 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
 
   async function handle(request: Request): Promise<Response> {
     // First: a client of another protocol may not even know the routes or their answers.
-    const refused = protocolRefusal(request);
+    const url = new URL(request.url);
+    const refused = protocolRefusal(request.headers, url.searchParams);
     if (refused !== undefined) return toResponse(refused);
     if (failed) return error(503, STORAGE_FAILED);
     if (closing !== undefined) return error(503, CLOSED);
-    const url = new URL(request.url);
     const route = url.pathname.slice(url.pathname.lastIndexOf("/") + 1);
     const method = routeMethod(route);
     if (method === undefined || (route === "rejections" && options.allowRejections !== true) ||

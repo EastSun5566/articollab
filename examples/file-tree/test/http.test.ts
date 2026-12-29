@@ -65,7 +65,7 @@ describe("Folder tree over HTTP", { timeout: 30_000 }, () => {
     await until(() => b.sync.presence.peers.get(aId)?.selected === "seed-notes", "A's selection at B");
     a.sync.presence.set({ selected: null });
     await until(() => b.sync.presence.peers.get(aId)?.selected === null, "A's cleared selection");
-    const refused = await fetch(f.host.url + "/sync/presence", { method: "POST", headers: { "Content-Type": "application/json" },
+    const refused = await fetch(f.host.url + "/sync/presence?articollab-protocol=4", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ clientId: aId, state: { selected: 42 } }) });
     assert.equal(refused.status, 400, "the host checks the selection schema");
   });
@@ -99,7 +99,7 @@ describe("Folder tree over HTTP", { timeout: 30_000 }, () => {
       assert.equal(asset.headers.get("Content-Type"), "text/javascript; charset=utf-8");
       assert.ok((await asset.text()).length > 0);
     }
-    for (const route of ["/server.ts", "/file-tree/policy.ts", "/file-tree/server.ts", "/package.json", "/src/index.ts", "/sync/unknown"]) {
+    for (const route of ["/server.ts", "/file-tree/policy.ts", "/file-tree/server.ts", "/package.json", "/src/index.ts", "/sync/unknown?articollab-protocol=4"]) {
       const asset = await fetch(f.host.url + route); assert.equal(asset.status, 404, route); await asset.text();
     }
     const document = await fetch(f.host.url + "/document");

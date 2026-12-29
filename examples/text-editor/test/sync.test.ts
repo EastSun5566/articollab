@@ -388,7 +388,7 @@ describe("Text editor on the sync adapter", { timeout: 30_000 }, () => {
       assert.ok((await asset.text()).length > 0);
     }
     for (const route of ["/src/index.ts", "/server.ts", "/presence-relay.ts", "/presence", "/sync-ui.js", "/browser-http-smoke/smoke.js", "/text-editor/actions.js", "/text-editor/presence.js", "/text-editor/binding.js", "/package.json",
-      "/pnpm-lock.yaml", "/node_modules/@codemirror/view/dist/index.js", "/dist/core/index.js.map", "/dist/core/index.d.ts", "/sync/unknown"]) {
+      "/pnpm-lock.yaml", "/node_modules/@codemirror/view/dist/index.js", "/dist/core/index.js.map", "/dist/core/index.d.ts", "/sync/unknown?articollab-protocol=4"]) {
       const asset = await fetch(f.host.url + route); assert.equal(asset.status, 404, route); await asset.text();
     }
     const commits = await fetch(f.host.url + "/sync/commits?since=0&articollab-protocol=4");
