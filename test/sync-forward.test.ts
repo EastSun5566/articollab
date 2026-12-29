@@ -12,6 +12,7 @@ import {
   type SyncHost, type SyncHostOptions,
 } from "@articollab/sync";
 import { forwardUpgrade, toFetchRequest, toNodeListener } from "@articollab/sync/node";
+import { syncRequest } from "./fixtures/sync-request.ts";
 import { openPostgresServerStore, type PostgresClient } from "@articollab/sync/postgres";
 
 const Board = defineDocument({ items: list<string>() });
@@ -72,7 +73,7 @@ describe("several hosts", () => {
     const a = await startHost(t, database), b = await startHost(t, database);
     const first = await connect(a.url);
     t.after(() => { first.close(); });
-    const answer = await fetch(`${b.url}commits?since=0`);
+    const answer = await fetch(syncRequest(`${b.url}commits?since=0`));
     assert.equal(answer.status, 421);
     assert.equal(answer.headers.get("Retry-After"), "1");
     assert.deepEqual(await answer.json(), { error: "The document is held by another host", holder: a.address });
@@ -119,19 +120,19 @@ describe("several hosts", () => {
 
     const body = "{}".padEnd(16);
     const headers = { "content-type": "application/json", cookie: "session=demo" };
-    const accepted = await fetch(b.url + "clients", { method: "POST", headers, body });
+    const accepted = await fetch(syncRequest(b.url + "clients", { method: "POST", headers, body }));
     assert.equal(accepted.status, 201);
     await accepted.json();
     assert.deepEqual(cookies, ["session=demo"]);
 
-    const response = await fetch(b.url + "clients", { method: "POST", headers, body: body + " " });
+    const response = await fetch(syncRequest(b.url + "clients", { method: "POST", headers, body: body + " " }));
     assert.equal(response.status, 413);
     assert.deepEqual(await response.json(), { error: "Body exceeds 16 bytes" });
 
     // The sender leaves the body open. The front must answer once the byte limit is crossed.
     for (const [url, limit] of [[b.url, 16], [a.url, 128]] as const) {
       const { promise, resolve, reject } = Promise.withResolvers<{ status: number | undefined; body: string }>();
-      const request = httpRequest(url + "clients", { method: "POST", headers }, (reply) => {
+      const request = httpRequest(url + "clients?articollab-protocol=4", { method: "POST", headers }, (reply) => {
         reply.setEncoding("utf8");
         let received = "";
         reply.on("data", (chunk: string) => { received += chunk; });
@@ -155,12 +156,12 @@ describe("several hosts", () => {
     const a = await startHost(t, database, { forward: forwardRequest }), b = await startHost(t, database, { forward: forwardRequest });
     const first = await connect(a.url);
     t.after(() => { first.close(); });
-    const forwarded = await fetch(`${b.url}commits?since=0`, { headers: { "Articollab-Forwarded": "1" } });
+    const forwarded = await fetch(syncRequest(`${b.url}commits?since=0`, { headers: { "Articollab-Forwarded": "1" } }));
     assert.equal(forwarded.status, 503);
     await forwarded.text();
     // A's lease, but no A to answer: as when its process died before the lease expired.
     await database.query("UPDATE articollab_leases SET address = 'http://127.0.0.1:1' WHERE document = 'board'");
-    const unreachable = await fetch(`${b.url}commits?since=0`);
+    const unreachable = await fetch(syncRequest(`${b.url}commits?since=0`));
     assert.equal(unreachable.status, 502);
     assert.equal(unreachable.headers.get("Retry-After"), "1");
     await unreachable.text();

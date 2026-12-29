@@ -158,7 +158,7 @@ describe("React todo example", { timeout: 30_000 }, () => {
     await until(() => host.host.documents.length === 0, "both lists to unload");
     const again = await page(t, { existing: host });
     await until(() => again.titles(0).join() === "Milk", "Milk to come back");
-    assert.equal((await fetch(host.url + "/sync/not%20a%20list/commits?since=0")).status, 404);
+    assert.equal((await fetch(host.url + "/sync/not%20a%20list/commits?since=0&articollab-protocol=4")).status, 404);
   });
 
   it("refuses requests without a session, edits from read-only users and writer IDs another user opened", async (t) => {
@@ -169,7 +169,7 @@ describe("React todo example", { timeout: 30_000 }, () => {
       return { status: response.status, token: response.ok ? ((await response.json()) as { token: string }).token : "" }; // oxlint-disable-line typescript/no-unsafe-type-assertion -- The example's own reply.
     };
     const post = (list: string, route: string, body: unknown, token?: string) =>
-      fetch(`${host.url}/sync/${list}/${route}`, {
+      fetch(`${host.url}/sync/${list}/${route}?articollab-protocol=4`, {
         method: "POST", body: JSON.stringify(body),
         headers: { "Content-Type": "application/json", ...(token === undefined ? {} : { Authorization: `Bearer ${token}` }) },
       });
@@ -195,7 +195,7 @@ describe("React todo example", { timeout: 30_000 }, () => {
     const refused = await post("groceries", "batches", rename(cyWriter), cy);
     assert.equal(refused.status, 403);
     assert.equal((await refused.json() as { code: string }).code, "read_only"); // oxlint-disable-line typescript/no-unsafe-type-assertion -- The handler's refusal.
-    assert.equal((await fetch(`${host.url}/sync/groceries/commits?since=0`, { headers: { Authorization: `Bearer ${cy}` } })).status, 200);
+    assert.equal((await fetch(`${host.url}/sync/groceries/commits?since=0&articollab-protocol=4`, { headers: { Authorization: `Bearer ${cy}` } })).status, 200);
     assert.equal((await post("groceries", "resume", { clientId: cyWriter }, cy)).status, 200, "a reader resumes its own writer");
 
     // A private list is for its owner only, and stays out of /lists.
@@ -223,7 +223,7 @@ describe("React todo example", { timeout: 30_000 }, () => {
     const sessions = createSessions();
     const first = await startTodoServer({ sessions });
     const token = sessions.issue("ana");
-    const post = (url: string, route: string, body: unknown) => fetch(`${url}/sync/groceries/${route}`, {
+    const post = (url: string, route: string, body: unknown) => fetch(`${url}/sync/groceries/${route}?articollab-protocol=4`, {
       method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
     });
     const { clientId } = await (await post(first.url, "clients", {})).json() as { clientId: string }; // oxlint-disable-line typescript/no-unsafe-type-assertion -- The handler's registration reply.

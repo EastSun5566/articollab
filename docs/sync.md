@@ -29,13 +29,15 @@ export const handleSync = createSyncHandler(Board, server, {
 });
 ```
 
+The built-in transports add `articollab-protocol=4` to every request and WebSocket upgrade. The table omits it for readability. For example, a raw HTTP client can send `GET /sync/commits?since=42&articollab-protocol=4`.
+
 | Route | Method | Purpose |
 | --- | --- | --- |
 | `clients` | POST `{}` | Open a writer session; `201 { clientId, snapshot }`, with `readOnly: true` for one that may only read |
 | `batches` | POST batch | Submit the next batch and receive 204. The commit confirms it when delivered. |
 | `batches?since=n` | POST batch | Submit and ask for every saved commit after `n`, including this batch’s result. |
-| `commits?since=n` | GET | Every commit after watermark `n`, or `null` when history no longer covers it |
-| `events?since=n` | GET | A `text/event-stream` of the commits after `n`, then each new commit; see [Live updates](#live-updates) |
+| `commits?since=n` | GET | `{ commits, readOnly }` with every commit after `n`, or `commits: null` for a gap |
+| `events?since=n` | GET | An `access` event followed by saved commits after `n`. See [Live updates](#live-updates). |
 | `resume` | POST `{ clientId }` | Get a fresh snapshot and the last batch processed for this writer |
 | `rejections` | POST batch | Confirm cancellation when `allowRejections: true`. |
 | `presence` | POST `{ clientId, state }` | Share this writer's [presence](#share-presence) when `presence` is enabled. |
@@ -601,7 +603,7 @@ If `sync.error` is a `SyncRequestError` with `code: "watermark_ahead"`, the clie
 
 If `sync.error` is a `SyncRequestError` with `code: "schema_version"`, this writer's code is on another [schema version](reference.md#schema-versions) than the server's. Ask the user to reload; see [Deploying a new schema](recovery.md#deploying-a-new-schema).
 
-If `sync.error` is a `SyncRequestError` with `code: "protocol_version"`, the client and the server come from Articollab releases whose sync protocols do not overlap, or the client sent an action to a server from before 0.21. Retrying cannot help. Pending work and the checkpoint are kept, so ask the user to reload once the app is updated, or update the server. A new client gets the same error from `connectSync()` itself.
+If `sync.error` is a `SyncRequestError` with `code: "protocol_version"`, check that both ends use [protocol 4](upgrading.md#sync-protocol-4-after-025) and that proxies preserve `articollab-protocol=4`. An unsupported or missing version stops sync and keeps pending work. Reopen the saved checkpoint with matching builds. A new client gets the error from `connectSync()` itself.
 
 A checkpoint saved by a newer release, in `store` or `checkpoint`, makes `connectSync()` reject with `WireDecodeError` and `code: "newer_format"` before it contacts the server. Keep the checkpoint and ask the user to reload once the app is updated. See [Saved-data formats](reference.md#saved-data-formats).
 

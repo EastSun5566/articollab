@@ -26,7 +26,7 @@ import {
   READ_ONLY, READ_ONLY_MESSAGE, SCHEMA_VERSION, SCHEMA_VERSION_MESSAGE, WATERMARK_AHEAD, WATERMARK_AHEAD_MESSAGE,
 } from "./errors.ts";
 import { bodyTooLarge, DEFAULT_MAX_BODY_SIZE, readBody } from "./http-body.ts";
-import { commitsFor, requestProtocol, wantsAccess } from "./protocol.ts";
+import { protocolRefusal } from "./protocol.ts";
 import { restoreServer } from "./restore.ts";
 import {
   acceptSocket,
@@ -348,7 +348,7 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
     if (commits === null) { subscriber.push({ type: "gap" }); subscriber.close(); return; }
     const last = commits.at(-1);
     if (last === undefined) return;
-    if (subscriber.push({ type: "commits", commits: commitsFor(subscriber.protocol, commits), last: last.serverSeq })) subscriber.sent = last.serverSeq;
+    if (subscriber.push({ type: "commits", commits, last: last.serverSeq })) subscriber.sent = last.serverSeq;
     // Finish after the queued frames so the client can catch up from what it received.
     else subscriber.close();
   }
@@ -381,7 +381,7 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
     };
   }
   function tellAccess(subscriber: Subscriber, readOnly: boolean): void {
-    if (subscriber.hearsAccess && !subscriber.push({ type: "access", readOnly })) subscriber.close();
+    if (!subscriber.push({ type: "access", readOnly })) subscriber.close();
   }
   /** Removes expired states; runs only while some exist. */
   function sweep(): void {
@@ -483,7 +483,7 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
         if (writes.length === 1) void serialize(applyWrites);
       });
     },
-    async catchUp(watermark, protocol, allowed, access) {
+    async catchUp(watermark, allowed) {
       const reader = await allowed("catchUp");
       if (reader === undefined) return failure(403, "Forbidden");
       return admit(() => {
@@ -491,9 +491,7 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
         // Read inside the queue: a write that is still saving cannot have its commit served.
         const refused = checkWatermark(watermark);
         if (refused !== undefined) return refused;
-        const since = server.commitsSince(watermark);
-        const commits = since === null ? null : commitsFor(protocol, since);
-        return { status: 200, body: access ? { commits, readOnly: reader.readOnly } : commits };
+        return { status: 200, body: { commits: server.commitsSince(watermark), readOnly: reader.readOnly } };
       });
     },
     async resume(clientId, allowed) {
@@ -567,7 +565,7 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
   };
 
   /** Opens an event stream as a subscriber; the response, or the reason it was refused. */
-  async function openStream(request: Request, watermark: number, protocol: number): Promise<Response> {
+  async function openStream(request: Request, watermark: number): Promise<Response> {
     let response: Response | undefined;
     const refused = await core.subscribe(watermark, request, () => {
       let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -593,8 +591,6 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
       };
       const stream: Subscriber = {
         sent: watermark,
-        protocol,
-        hearsAccess: wantsAccess(request),
         get closed() { return !open; },
         push: (event) => send(eventFrame(event)),
         close() {
@@ -622,12 +618,11 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
 
   async function handle(request: Request): Promise<Response> {
     // First: a client of another protocol may not even know the routes or their answers.
-    const spoken = requestProtocol(request);
-    if ("refused" in spoken) return toResponse(spoken.refused);
-    const { protocol } = spoken;
+    const url = new URL(request.url);
+    const refused = protocolRefusal(request.headers, url.searchParams);
+    if (refused !== undefined) return toResponse(refused);
     if (failed) return error(503, STORAGE_FAILED);
     if (closing !== undefined) return error(503, CLOSED);
-    const url = new URL(request.url);
     const route = url.pathname.slice(url.pathname.lastIndexOf("/") + 1);
     const method = routeMethod(route);
     if (method === undefined || (route === "rejections" && options.allowRejections !== true) ||
@@ -646,8 +641,8 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
       const resumed = request.headers.get("last-event-id");
       if (route === "events" && resumed !== null && WATERMARK.test(resumed)) watermark = Math.max(watermark, Number(resumed));
       if (!Number.isSafeInteger(watermark)) return error(400, "Invalid catch-up watermark");
-      if (route === "commits") return toResponse(await core.catchUp(watermark, protocol, allowed, wantsAccess(request)));
-      if (route === "events") return openStream(request, watermark, protocol);
+      if (route === "commits") return toResponse(await core.catchUp(watermark, allowed));
+      if (route === "events") return openStream(request, watermark);
     }
 
     if (request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") {
@@ -680,7 +675,7 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
     if (reply.status !== 204 || watermark === undefined) return toResponse(reply);
     // Read only after the save, through the same authorization and queue as GET commits.
     // A policy may allow reads only on GET. Leave the writer to make that request.
-    const catchUp = await core.catchUp(watermark, protocol, allowed, true);
+    const catchUp = await core.catchUp(watermark, allowed);
     return toResponse(catchUp.status === 403 ? reply : catchUp);
   }
 

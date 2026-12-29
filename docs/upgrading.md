@@ -33,9 +33,15 @@ Stop writes and isolate the candidate's data, including pending drafts. Restore 
 
 The backup excludes later edits. Compare the two copies and reconcile those edits before reopening writes. If you cannot account for them, keep both copies and pause recovery.
 
+## Sync protocol 4 after 0.25
+
+Deploy matching clients and servers together. HTTP requests and WebSocket upgrades must name protocol 4, including requests for plain edits. A 0.25 client and a current server refuse each other at registration, as do a current client and a 0.25 server. An existing writer that receives `409 protocol_version` stops with pending edits intact. Preserve the draft and reopen it with a matching build.
+
+The built-in transports set `articollab-protocol=4`. If you send [requests](reference.md#requests) yourself, preserve that parameter through proxies. For example, `GET commits?since=0&articollab-protocol=4` returns `{ commits, readOnly }`. Subscriptions always start with an `access` event. Send actions as `submit` on WebSocket. This change leaves checkpoint formats and schema versions alone.
+
 ## HTTP catch-up after 0.25
 
-New HTTP clients send `POST batches?since=n`. A 0.25 server answers 204 and the client follows up with a GET. New servers still answer 204 for a POST without `since`. WebSocket messages and stored checkpoints are unchanged.
+The HTTP transport sends `POST batches?since=n` to get saved commits in the same response. The handler returns 204 for a POST without `since` or when the writer needs a separate GET for read access.
 
 If your app inspects URLs, match the route by pathname and preserve the query when forwarding. A single POST can now ask `authorize` for both `submit` and `catchUp`. Custom transports that return `Promise<void>` from `submit` still work. If you wrap the method, forward the optional watermark and return its result to save the extra request.
 
