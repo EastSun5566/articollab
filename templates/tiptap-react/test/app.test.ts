@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { WebSocket as NodeWebSocket } from "ws";
-import { connectSync, createWebSocketTransport } from "@articollab/sync";
+import { connectSync, createWebSocketTransport, SYNC_PROTOCOL } from "@articollab/sync";
 import { Note } from "../src/schema.ts";
 import { start } from "../server/server.ts";
 
@@ -234,7 +234,7 @@ test("refuses writers without a session, and requests that use another session's
   t.after(() => server.close());
 
   // No cookie: the socket is closed as forbidden.
-  const anonymous = new NodeWebSocket(`${server.url.replace("http", "ws")}/sync/notes/socket`);
+  const anonymous = new NodeWebSocket(`${server.url.replace("http", "ws")}/sync/notes/socket?articollab-protocol=${SYNC_PROTOCOL}`);
   const code = await new Promise<number>((resolve) => { anonymous.once("close", resolve); });
   assert.equal(code, 1008);
 
@@ -251,7 +251,7 @@ test("refuses writers without a session, and requests that use another session's
   a.close();
 
   // Another browser naming A's writer session is refused.
-  const presence = (cookie: string) => fetch(`${server.url}/sync/notes/presence`, {
+  const presence = (cookie: string) => fetch(`${server.url}/sync/notes/presence?articollab-protocol=${SYNC_PROTOCOL}`, {
     method: "POST", headers: { "Content-Type": "application/json", cookie }, body: JSON.stringify({ clientId, state: { selection: null } }),
   });
   const forged = await presence(await session(server.url));
@@ -259,7 +259,7 @@ test("refuses writers without a session, and requests that use another session's
   await forged.text();
 
   // Names starting with "." are the server's own files.
-  const hidden = await fetch(`${server.url}/sync/.writers.json/clients`, { method: "POST", headers: { "Content-Type": "application/json", cookie: mine }, body: "{}" });
+  const hidden = await fetch(`${server.url}/sync/.writers.json/clients?articollab-protocol=${SYNC_PROTOCOL}`, { method: "POST", headers: { "Content-Type": "application/json", cookie: mine }, body: "{}" });
   assert.equal(hidden.status, 403);
   await hidden.text();
 
