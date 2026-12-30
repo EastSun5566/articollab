@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [0.26.1](https://github.com/EastSun5566/articollab/compare/v0.26.0...v0.26.1) (2026-12-30)
+
+### Bug Fixes
+
+* **tables:** Joining paragraphs in an editor or with `setText()` now keeps text in its cell even when two writers fill the same empty cell and a third fills another. Update all writers to prevent this issue. The fix cannot restore text that already moved ([#262](https://github.com/EastSun5566/articollab/pull/262)).
+
 ## [0.26.0](https://github.com/EastSun5566/articollab/compare/v0.25.0...v0.26.0) (2026-12-30)
 
 ### ⚠ BREAKING CHANGES

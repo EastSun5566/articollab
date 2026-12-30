@@ -5,7 +5,7 @@ Connect a [ProseMirror](https://prosemirror.net) editor to a shared [Text](colle
 ## Install
 
 ```sh
-pnpm add --save-exact @articollab/core@0.26.0 @articollab/sync@0.26.0 @articollab/prosemirror@0.26.0 \
+pnpm add --save-exact @articollab/core@0.26.1 @articollab/sync@0.26.1 @articollab/prosemirror@0.26.1 \
   prosemirror-commands prosemirror-keymap prosemirror-model prosemirror-schema-basic \
   prosemirror-schema-list prosemirror-state prosemirror-view
 ```
@@ -226,7 +226,7 @@ const mapping: TextMapping = { ...basicMapping, embeds: { image: { node: "image"
 
 ## Tables
 
-Tables require 0.26.0 or later. Use matching versions of the editor binding and `@articollab/core`.
+Use matching versions of the editor binding and `@articollab/core`. For the [concurrent editing fix](tables.md), use 0.26.1 or later.
 
 Several people can edit a table at once, also its rows and columns. [Tables](tables.md) explains how that works, how to change one from your code, and what a table cannot do. For the editor, declare the tables in the document:
 

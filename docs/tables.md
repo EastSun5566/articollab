@@ -1,6 +1,6 @@
 # Tables
 
-Import `defineTables()` from `@articollab/core/tables`, available since 0.26.0.
+Import `defineTables()` from `@articollab/core/tables`, available since 0.26.0. Use 0.26.1 or later on all writers to keep text in the right cell when people join paragraphs during concurrent edits.
 
 A table in a document is edited in two ways at once: Ann adds a column while Bob types in a cell and Cy moves a row. `defineTables()` stores the rows, the columns and the text of the cells separately, so all three edits hold.
 

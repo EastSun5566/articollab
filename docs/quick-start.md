@@ -8,10 +8,10 @@ Use Node.js 24 or later. Set `"type": "module"` in your project's `package.json`
 
 ## Install and run
 
-Use matching Articollab versions across your app. These examples target 0.26.0. If it is not yet on npm, [build from source](#run-the-development-build) or follow the [0.25.0 guides](https://github.com/EastSun5566/articollab/tree/v0.25.0/docs).
+Use matching Articollab versions across your app. These examples target 0.26.1. If it is not yet on npm, [build from source](#run-the-development-build) or follow the [0.26.0 guides](https://github.com/EastSun5566/articollab/tree/v0.26.0/docs).
 
 ```sh
-pnpm add --save-exact @articollab/core@0.26.0
+pnpm add --save-exact @articollab/core@0.26.1
 ```
 
 Save this example as `score.ts` and run `node score.ts`.
