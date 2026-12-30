@@ -2461,6 +2461,7 @@ describe("server checkpoint", () => {
     const checkpoint = server.checkpoint();
     assert.deepEqual(checkpoint, {
       snapshot: { serverSeq: 2, data: { count: 1 } },
+      historyBaseSeqs: [[1, 0], [2, 0]],
       history: [
         replay("client-1", 1, 1, 1).commit,
         { serverSeq: 2, source: { clientId: "client-2", seq: 1 }, operations: [] },
