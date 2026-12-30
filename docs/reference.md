@@ -343,7 +343,7 @@ const Note = defineDocument({ body: text({ embeds: { table: {} } }), ...tables.c
 - A cell is a row and a column, so nothing creates it: a row and a column added at the same time have their cell.
 - The text of a deleted row or column stays in the document, and undo brings it back. Nothing removes it yet.
 - Concurrent `setText()` calls on one cell in plain edits keep what both inserted. In an action, the last one the server runs replaces the text.
-- Two writers who fill an empty cell at the same time each make a paragraph.
+- Two writers who fill an empty cell at the same time each make a paragraph. In `tableCells`, an empty paragraph without a cell ID separates independently started groups of paragraphs. It never appears in the table.
 - Moving a row or column that another writer deleted first rejects the batch, as for a Map `update()`.
 - If two writers each delete one of the last two columns, no column is left. A [check](server-wire.md#check-the-result) can refuse the second delete.
 - An undo manager with `paths` needs both `tables` and `tableCells`. For what undo keeps in a cell, see [Undoing](#undoing).
@@ -582,7 +582,7 @@ A non-number option throws `TypeError`, and an out-of-range one `RangeError`. A 
 | Paragraph attributes | the paragraph still exists and still has the value the step left for that key | `text/block` of the earlier value; a joined paragraph that undo splits again gets its attributes back |
 | Text marks | an element still has the value the step left for that key; text typed into the mark since follows its neighbor | `text/mark` over the step's own range with the most common earlier value, so the old mark stops expanding, then `text/mark` on exactly each run that needs another value |
 
-- In the cells of [tables](#tables), a line break the step inserted stays while it keeps the text of two cells apart. So when others typed in a cell the step started, their text stays in that cell. An emptied cell reads as `""`.
+- In [tables](#tables), undo keeps the line breaks around each group of paragraphs started independently. This keeps other writers' text in its cell. You can still undo a line break typed inside a group. An emptied cell reads as `""`.
 - All writes of one undo form one transaction, so one batch, except in a [step with actions](#undoing-an-action) or when a pending counter edit needs a later correction.
 - For each Counter or CounterMap key, the manager replaces each batch's local addition with the amount the server committed. A refusal contributes zero. A reset that removed 5 on the server restores 5, even if the page showed only 2.
 - If you undo before the answer, the first batch reverses what you saw. If the server accepts that undo as sent but kept a different amount of the original edit, the manager sends the difference in a separate batch. For example, after +5 became +2 and the server accepted −5, it sends +3. If you already redid the edit and the server accepts the +5 redo, that cancels the −5 and leaves +2 without a correction. The server can refuse a correction. A refused or rewritten plain undo gets no automatic retry.

@@ -10,7 +10,7 @@ import { isRank, rankInto } from "./rank.ts";
 import {
   CELL, cellTexts, map, text, type BlockConfig, type BlockShape, type EmbedShape, type JsonValue, type MapSchema, type MarkShape, type TextSchema,
 } from "./schema.ts";
-import { isTableId, shownInCell } from "./table-helpers.ts";
+import { isTableId, shownInCell, startCellRun } from "./table-helpers.ts";
 import { RuntimeText, type TextBlock, type TextState } from "./text.ts";
 
 /** What is stored for one row or column, under `<table>/r/<row>` or `<table>/c/<column>`. */
@@ -304,10 +304,7 @@ function writeCell(cells: RuntimeText, cell: string, value: string): void {
   const index = cellIndex(cells.state), kept = shown.length < 2;
   cellIndexes.delete(cells.state);
   if (shown.length === 0) {
-    // At the start of the Text, where nobody types. At its end, text typed at the same time in the
-    // last cell could come after this line break, and so be in this cell.
-    cells.insert(0, "\n");
-    cells.formatBlocks(1, 0, CELL, cell);
+    startCellRun(cells, cell);
     const line = { id: cells.state.idAt(0), run: 0 };
     shown = [{ ...line, index: 1, text: "", empty: true }];
     index.set(cell, [line]);
