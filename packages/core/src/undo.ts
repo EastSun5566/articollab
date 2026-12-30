@@ -189,12 +189,11 @@ function sameEntry(left: JsonValue | undefined, right: JsonValue | undefined): b
   return left === undefined || right === undefined ? left === right : jsonEquals(left, right);
 }
 
-/** Whether an element is a line break that keeps two table cells apart. */
-function startsCell(state: TextState, id: Readonly<ElementId>): boolean {
+/** Keep both ends of a cell run, including the break that starts its empty separator. */
+function boundsCellRun(state: TextState, id: Readonly<ElementId>): boolean {
   if (!state.has(id) || state.valueFor(id) !== "\n") return false;
   const cell = (start: Readonly<ElementId> | null) => attributeValue(state.blockAttributesOf(start), CELL);
-  const own = cell(id);
-  return own !== undefined && !sameEntry(own, cell(state.blockStartAt(state.indexOf(id))));
+  return !sameEntry(cell(id), cell(state.blockStartAt(state.indexOf(id))));
 }
 
 /** Whether two adjacent Text elements would merge into one code point if inserted together. */
@@ -928,16 +927,13 @@ export function createUndoManager<S extends SchemaShape>(
     return writes;
   }
 
-  /**
-   * A step without the line breaks it inserted that start a table cell now: with one gone, text
-   * typed in that cell since would join another cell. An emptied cell looks the same as a new one.
-   */
+  /** Leave the boundaries of each run in place so that other writers' text stays in its cell. */
   function keepingCells(path: string, entry: PathStep, stamp: number, now: TextState): PathStep {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Text paths keep TextState snapshots.
     const after = entry.after as TextState;
     const kept = new Set<string>();
     for (const id of idsIn(entry.ranges)) {
-      if (after.has(id) && startsCell(now, current(path, id, stamp, now))) kept.add(idKey(id));
+      if (after.has(id) && boundsCellRun(now, current(path, id, stamp, now))) kept.add(idKey(id));
     }
     if (kept.size === 0) return entry;
     return {

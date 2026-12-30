@@ -96,6 +96,22 @@ describe("tables in the editor", () => {
     shows("top [two+one next]", a, b);
   });
 
+  it("keeps joined paragraphs in their cell when a third writer starts another cell before the first edit lands", () => {
+    const [a, b] = two([["", ""]]), c = net.writer();
+    a.at(0, 0).type("A");
+    b.at(0, 0).type("B");
+    b.send();
+    a.receive();
+    assert.equal(a.shown, "top [A¶B ·]");
+
+    // A has seen B, but the server receives C's edit in the other cell before A's first edit.
+    c.at(0, 1).type("C");
+    c.send();
+    a.view.dispatch(a.state.tr.join(cellBefore(a.state.doc, 0, 0) + 1 + 3));
+    assert.equal(a.shown, "top [AB ·]");
+    shows("top [AB C]", a, b, c);
+  });
+
   it("gives a row and a column added at the same time their cell", () => {
     const [a, b] = two([["A", "B"], ["C", "D"]]);
     a.at(0, 0).run(PT.addRowAfter);
