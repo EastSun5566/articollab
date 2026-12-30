@@ -2,6 +2,8 @@
 
 Articollab lets people edit the same document in a TypeScript app. Each client shows its own edits immediately. The server puts edits in order and can accept, change or reject them.
 
+These guides follow `main`. For the packages installed from npm at 0.25.0, use the [0.25.0 guides](https://github.com/EastSun5566/articollab/tree/v0.25.0/docs). To try tables, sync protocol 4 or `flushLocal()`, [build from source](quick-start.md#run-the-development-build).
+
 ## When to use it
 
 On a task board, you can show a card move as soon as someone drags it. The server can still decide whether the move is allowed. Use the same [document schema](collections.md) on the server and each client.

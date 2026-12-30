@@ -1,5 +1,7 @@
 # Tables
 
+The `@articollab/core/tables` entry point was added after 0.25.0. To run these examples, [build from source](quick-start.md#run-the-development-build).
+
 A table in a document is edited in two ways at once: Ann adds a column while Bob types in a cell and Cy moves a row. `defineTables()` stores the rows, the columns and the text of the cells separately, so all three edits hold.
 
 The simpler ways to store a table lose some of them:

@@ -200,6 +200,8 @@ See [ProseMirror](prosemirror.md#images-rules-and-other-leaf-nodes) for how such
 
 ## Tables
 
+For tables, [build from source](quick-start.md#run-the-development-build) so the editor binding and `@articollab/core/tables` come from the same checkout. The npm packages at 0.25.0 lack table support.
+
 Tiptap's TableKit edits the [tables](tables.md) of `defineTables()`. Declare them in the document, with a `table` embed in the Text, and pass the same `tables` to the extension:
 
 ```ts
