@@ -33,23 +33,25 @@ Stop writes and isolate the candidate's data, including pending drafts. Restore 
 
 The backup excludes later edits. Compare the two copies and reconcile those edits before reopening writes. If you cannot account for them, keep both copies and pause recovery.
 
-## Client batches after 0.25
+## Upgrading from 0.25 to 0.26
+
+### Client batches after 0.25
 
 `ClientBatch.baseSeq` is required. `createClient()` already supplies it. A custom writer must send the last server sequence it had applied when it made the edit (`0` if none) and keep it on retries. A missing value fails decoding, including in pending edits, server replay entries and logs. Keep the original data for recovery with the build that wrote it. Guessing a value can change which edits count as concurrent.
 
-## Sync protocol 4 after 0.25
+### Sync protocol 4 after 0.25
 
 Deploy matching clients and servers together. HTTP requests and WebSocket upgrades must name protocol 4, including requests for plain edits. A 0.25 client and a current server refuse each other at registration, as do a current client and a 0.25 server. An existing writer that receives `409 protocol_version` stops with pending edits intact. Preserve the draft and reopen it with a matching build.
 
 The built-in transports set `articollab-protocol=4`. If you send [requests](reference.md#requests) yourself, preserve that parameter through proxies. For example, `GET commits?since=0&articollab-protocol=4` returns `{ commits, readOnly }`. Subscriptions always start with an `access` event. Send actions as `submit` on WebSocket. This change leaves checkpoint formats and schema versions alone.
 
-## HTTP catch-up after 0.25
+### HTTP catch-up after 0.25
 
 The HTTP transport sends `POST batches?since=n` to get saved commits in the same response. The handler returns 204 for a POST without `since` or when the writer needs a separate GET for read access.
 
-If your app inspects URLs, match the route by pathname and preserve the query when forwarding. A single POST can now ask `authorize` for both `submit` and `catchUp`. Custom transports that return `Promise<void>` from `submit` still work. If you wrap the method, forward the optional watermark and return its result to save the extra request.
+If your app inspects URLs, match the route by pathname and preserve the query when forwarding. A single POST can now ask `authorize` for both `submit` and `catchUp`. If your wrapper promises `Promise<void>`, await the result or widen the return type. Custom transports that return `Promise<void>` from `submit` still work. If you wrap the method, forward the optional watermark and return its result to save the extra request.
 
-## Creating documents after 0.25
+### Creating documents after 0.25
 
 Create schemas with `defineDocument(definition, { version, user })`. Import `DocumentSchema` as a type. Direct construction and `instanceof DocumentSchema` are no longer available from the package.
 

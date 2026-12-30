@@ -2,7 +2,7 @@
 
 Articollab lets people edit the same document in a TypeScript app. Each client shows its own edits immediately. The server puts edits in order and can accept, change or reject them.
 
-These guides follow `main`. For the packages installed from npm at 0.25.0, use the [0.25.0 guides](https://github.com/EastSun5566/articollab/tree/v0.25.0/docs). To try tables, sync protocol 4 or `flushLocal()`, [build from source](quick-start.md#run-the-development-build).
+These guides follow `main`. The [quick start](quick-start.md) targets 0.26.0. If you use 0.25.0, follow the [0.25.0 guides](https://github.com/EastSun5566/articollab/tree/v0.25.0/docs).
 
 ## When to use it
 
