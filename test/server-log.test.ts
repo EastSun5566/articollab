@@ -45,11 +45,11 @@ describe("Server log entries", () => {
     const entries: Entry[] = [];
     const stop = server.on("entry", (entry) => { entries.push(entry); });
     const a = server.openClient();
-    const batch: Batch = { clientId: a, seq: 1, operations: [{ type: "value/set", path: "count", value: 3 }] };
+    const batch: Batch = { clientId: a, seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 3 }] };
     const { commit } = server.receive(batch);
     server.receive(batch); // A retry.
-    assert.throws(() => server.receive({ clientId: a, seq: 3, operations: [] })); // A gap.
-    const rejected = server.reject({ clientId: a, seq: 2, operations: [{ type: "value/set", path: "count", value: 4 }] });
+    assert.throws(() => server.receive({ clientId: a, seq: 3, baseSeq: 0, operations: [] })); // A gap.
+    const rejected = server.reject({ clientId: a, seq: 2, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 4 }] });
     server.closeClient(a);
     server.closeClient(a);
     stop();
@@ -74,7 +74,7 @@ describe("Server log entries", () => {
     fails({ type: "open", clientId: "alice" }, "/clientId");
     fails({ type: "open", clientId: "client-1", extra: 1 }, "/extra");
     fails({ type: "move", clientId: "client-1" }, "/type");
-    const batch = { clientId: "client-1", seq: 1, operations: [{ type: "value/set", path: "count", value: 1 }] };
+    const batch = { clientId: "client-1", seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 1 }] };
     fails({ type: "batch", batch, commit: { serverSeq: 1, source: { clientId: "client-1", seq: 2 }, operations: [] } }, "/commit/source");
     fails({ type: "batch", batch, commit: { serverSeq: 1, source: { clientId: "client-1", seq: 1 }, operations: [{ type: "value/set", path: "nope", value: 1 }] } },
       "/commit/operations/0/path");
@@ -89,7 +89,7 @@ describe("Server log entries", () => {
     const open = (clientId: string) => ({ type: "open" as const, clientId });
     const batch = (seq: number, serverSeq: number, count = seq) => ({
       type: "batch" as const,
-      batch: { clientId: "client-1", seq, operations: [{ type: "value/set" as const, path: "count" as const, value: count }] },
+      batch: { clientId: "client-1", seq, baseSeq: 0, operations: [{ type: "value/set" as const, path: "count" as const, value: count }] },
       commit: { serverSeq, source: { clientId: "client-1", seq }, operations: [{ type: "value/set" as const, path: "count" as const, value: count }] },
     });
     const refuses = (log: readonly Entry[], message: RegExp | (new (...args: never[]) => Error)) =>
@@ -103,7 +103,7 @@ describe("Server log entries", () => {
     assert.throws(() => createServer(Board, { maxClients: 1, log: [open("client-1"), open("client-2")] }), /exceeds maxClients/);
     const unknownTarget: Entry = {
       type: "batch",
-      batch: { clientId: "client-1", seq: 1, operations: [{ type: "value/set", path: "count", value: 1 }] },
+      batch: { clientId: "client-1", seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 1 }] },
       commit: { serverSeq: 1, source: { clientId: "client-1", seq: 1 },
         operations: [{ type: "list/delete", path: "items", id: { bunchId: '["client-9","items",1]', counter: 0 } }] },
     };

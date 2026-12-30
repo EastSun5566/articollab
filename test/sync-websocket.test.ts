@@ -117,7 +117,7 @@ function direct(handle: SyncHandler, url = "http://sync.test/socket", bufferedAm
   };
 }
 const insert = (clientId: string, seq: number, item: string) => ({
-  clientId, seq, operations: [{
+  clientId, seq, baseSeq: 0, operations: [{
     type: "list/insert" as const, path: "items" as const, before: null,
     id: { bunchId: JSON.stringify([clientId, "items", seq]), counter: 0 }, value: item,
   }],
@@ -306,6 +306,7 @@ describe("SyncHandler.accept", () => {
       [{ type: "register", extra: 1 }, 400],
       [{ type: "commits", since: -1 }, 400],
       [{ type: "submit", batch: { nope: true } }, 400],
+      [{ type: "submit", batch: { clientId, seq: 2, operations: [] } }, 400],
       [{ type: "submit", batch: insert("nobody", 1, "z") }, 409],
     ] as const) assert.equal((await s.ask(message)).status, status, JSON.stringify(message));
     assert.equal(s.closed, undefined);

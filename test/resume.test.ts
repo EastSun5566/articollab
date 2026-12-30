@@ -404,7 +404,7 @@ describe("in-memory resume example", () => {
     const source = network.connect();
     const peer = network.connect();
     const missed: Batch = {
-      clientId: server.openClient(), seq: 1,
+      clientId: server.openClient(), seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 4 }],
     };
     server.receive(missed); // Bypass routing to deliberately create a gap.

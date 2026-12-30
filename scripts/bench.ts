@@ -151,7 +151,7 @@ function timeTrial(api: Api, kind: Kind, size: number, scenario: typeof scenario
   }
   const pendingBefore = doc.checkpoint().pendingBatches;
   // Construct the remote commit outside the receive-only measurement.
-  const remote = scenario === "pending-replay" ? server.receive({ clientId: remoteId, seq: 1,
+  const remote = scenario === "pending-replay" ? server.receive({ clientId: remoteId, seq: 1, baseSeq: 0,
     operations: [{ type: "value/set", path: "count", value: 1 }] }).commit : undefined;
   const rounds = scenario === "pending-replay" ? 1 : iterations;
   let materialized: string | string[] | undefined;
@@ -169,7 +169,7 @@ function timeTrial(api: Api, kind: Kind, size: number, scenario: typeof scenario
       case "materialize": materialized = kind === "list" ? doc.state.items.toArray() : doc.state.body.toString(); break;
       case "snapshot": saved = server.snapshot(); break;
       case "unused-policy-snapshot": case "unchanged-receive": {
-        const receipt = server.receive({ clientId: remoteId, seq: index + 1,
+        const receipt = server.receive({ clientId: remoteId, seq: index + 1, baseSeq: 0,
           operations: [{ type: "value/set", path: "count", value: index + 1 }] });
         if (scenario === "unchanged-receive") doc.receive(receipt.commit);
         break;
@@ -592,7 +592,7 @@ function checkpointStorageTrial(api: Api, document: ReturnType<typeof fragmented
   if (retainedFrom > 0) assert.equal(restored.commitsSince(retainedFrom - 1), null);
   const next = restored.receive({
     clientId: replay.batch.clientId,
-    seq: replay.batch.seq + 1,
+    seq: replay.batch.seq + 1, baseSeq: 0,
     operations: [{ type: "value/set", path: "count", value: 1 }],
   });
   assert.equal(next.replayed, false);
@@ -706,7 +706,7 @@ function prepareFragmentedEdit(api: Api, fragment: ReturnType<typeof fragmentedF
       onBatch(batch) { const commit = server.receive(batch).commit; commits.push(commit); remote.receive(commit); } });
     for (let index = 0; index < rounds; index++) {
       if (scenario === "remote-noop-delete") {
-        commits.push(server.receive({ clientId: fragment.remoteId, seq: index + 1,
+        commits.push(server.receive({ clientId: fragment.remoteId, seq: index + 1, baseSeq: 0,
           operations: [{ type: "text/delete", path: "body", ranges: [{ start: fragment.tombstone, count: 1 }] }] }).commit);
       } else if (scenario === "pending-replay") remote.state.body.insert(0, "R");
       else remote.transact(() => {
@@ -754,7 +754,7 @@ function prepareFragmentedEdit(api: Api, fragment: ReturnType<typeof fragmentedF
 function historyFixture(api: Api, limit: number) {
   const schema = board(api), server = api.createServer(schema, { maxHistory: 0 });
   const clientId = server.openClient(), history: ServerCommit<DocumentOperation<Shape>>[] = [];
-  for (let seq = 1; seq <= limit; seq++) history.push(server.receive({ clientId, seq,
+  for (let seq = 1; seq <= limit; seq++) history.push(server.receive({ clientId, seq, baseSeq: 0,
     operations: [{ type: "value/set", path: "count", value: seq }] }).commit);
   // Build a legal, full suffix without repeatedly copying history during prefill.
   return JSON.stringify({ ...server.checkpoint(), history });
@@ -764,7 +764,7 @@ function historyTrial(api: Api, checkpointJson: string, limit: number, iteration
   const schema = board(api), checkpoint = api.decodeServerCheckpoint(schema, JSON.parse(checkpointJson));
   const server = api.createServer(schema, { maxHistory: limit, checkpoint });
   const batches: Batch[] = Array.from({ length: iterations }, (_, index) => ({ clientId: "client-1",
-    seq: limit + index + 1, operations: [{ type: "value/set", path: "count", value: limit + index + 1 }] }));
+    seq: limit + index + 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: limit + index + 1 }] }));
   collect();
   const start = performance.now();
   for (const batch of batches) server.receive(batch);

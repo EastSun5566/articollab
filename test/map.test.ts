@@ -227,7 +227,7 @@ describe("Map collection", () => {
   });
 
   it("decodes Map operations and snapshots strictly", () => {
-    const batch = (operation: unknown) => ({ clientId: "client-1", seq: 1, operations: [operation] });
+    const batch = (operation: unknown) => ({ clientId: "client-1", seq: 1, baseSeq: 0, operations: [operation] });
     assert.deepEqual(decodeClientBatch(Settings, batch({ type: "map/set", path: "fields", key: "__proto__", value: { x: 1 } })).operations,
       [{ type: "map/set", path: "fields", key: "__proto__", value: { x: 1 } }]);
     assert.deepEqual(decodeClientBatch(Settings, batch({ type: "map/delete", path: "fields", key: "" })).operations,
@@ -253,13 +253,13 @@ describe("Map collection", () => {
   it("applies Map operations on the server and rejects them on other paths", () => {
     const server = createServer(Settings);
     const clientId = server.openClient();
-    server.receive({ clientId, seq: 1, operations: [
+    server.receive({ clientId, seq: 1, baseSeq: 0, operations: [
       { type: "map/set", path: "fields", key: "a", value: 1 },
       { type: "map/set", path: "fields", key: "b", value: 2 },
       { type: "map/delete", path: "fields", key: "a" },
     ] });
     assert.deepEqual(server.snapshot().data.fields, { b: 2 });
-    assert.throws(() => server.receive({ clientId, seq: 2, operations: [
+    assert.throws(() => server.receive({ clientId, seq: 2, baseSeq: 0, operations: [
       // @ts-expect-error -- A Map operation on a List path.
       { type: "map/set", path: "items", key: "a", value: 1 },
     ] }));

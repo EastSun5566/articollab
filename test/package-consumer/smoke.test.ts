@@ -201,7 +201,7 @@ assert.notEqual(server.openClient(), sourceId);
 const guarded = createServer(Board);
 const writerId = guarded.openClient();
 const custom = decodeClientBatch(Board, {
-  clientId: writerId, seq: 1, operations: [{ type: "list/insert", path: "items",
+  clientId: writerId, seq: 1, baseSeq: 0, operations: [{ type: "list/insert", path: "items",
     before: null, id: { bunchId: "custom", counter: 0 }, value: "custom" }],
 });
 const beforeGuard = guarded.checkpoint();
@@ -478,7 +478,7 @@ resumed.close();
 const sessionServer = createServer(Board);
 const sessionId = sessionServer.openClient();
 assert.deepEqual(sessionServer.listClients(), [{ clientId: sessionId, lastSeq: 0, lastServerSeq: null }]);
-sessionServer.receive({ clientId: sessionId, seq: 1, operations: [{ type: "value/set", path: "count", value: 1 }] });
+sessionServer.receive({ clientId: sessionId, seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 1 }] });
 assert.deepEqual(sessionServer.listClients(), [{ clientId: sessionId, lastSeq: 1, lastServerSeq: 1 }]);
 
 const cursorServer = createServer(Board);
@@ -1117,61 +1117,6 @@ try {
 }
 `;
 
-const legacyFixture = `
-import { writeFileSync } from "node:fs";
-import { createClient, createServer, defineDocument, list, text, value } from "articollab";
-
-const Board = defineDocument({ count: value(0), items: list(), body: text() });
-const server = createServer(Board);
-const writer = createClient(Board, {
-  clientId: server.openClient(),
-  onBatch(batch) { if (batch.seq <= 2) writer.receive(server.receive(batch).commit); },
-});
-writer.transact(() => {
-  writer.state.items.push("old");
-  writer.state.items.push("keep");
-  writer.state.body.insert(0, "A😀B");
-});
-writer.transact(() => {
-  writer.state.items.delete(0);
-  writer.state.body.delete(1, 1);
-});
-writer.transact(() => {
-  writer.state.count.value = 7;
-  writer.state.items.push("pending");
-  writer.state.body.insert(1, "🌿");
-});
-writeFileSync("legacy.json", JSON.stringify({ server: server.checkpoint(), client: writer.checkpoint() }));
-`;
-
-const restoreLegacyFixture = `
-import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { createClient, createServer, decodeClientCheckpoint, decodeServerCheckpoint, defineDocument, list, text, value } from "@articollab/core";
-
-const Board = defineDocument({ count: value(0), items: list(), body: text() });
-const saved = JSON.parse(readFileSync(process.argv[2], "utf8"));
-const checkpoint = decodeClientCheckpoint(Board, saved.client);
-const server = createServer(Board, { checkpoint: decodeServerCheckpoint(Board, saved.server) });
-const doc = createClient(Board, {
-  clientId: checkpoint.clientId, checkpoint,
-  onBatch(batch) { doc.receive(server.receive(batch).commit); },
-});
-assert.deepEqual(doc.checkpoint(), saved.client);
-assert.deepEqual(server.checkpoint(), saved.server);
-assert.deepEqual([...doc.state.body], ["A", "🌿", "B"]);
-const original = checkpoint.pendingBatches[0];
-const commit = server.receive(original).commit;
-assert.equal(server.receive(original).replayed, true);
-doc.receive(commit);
-doc.state.body.insert(3, "!");
-assert.equal(doc.state.body.toString(), "A🌿B!");
-assert.deepEqual(doc.state.items.toArray(), ["keep", "pending"]);
-assert.equal(doc.checkpoint().pendingBatches.length, 0);
-assert.equal(doc.checkpoint().snapshot.serverSeq, 4);
-assert.deepEqual(doc.checkpoint().snapshot, server.snapshot());
-`;
-
 describe("installed package consumer", { timeout: 180_000 }, () => {
   const packed = new Map<string, { filename: string; files: string[] }>();
   const versions: Record<string, string> = {};
@@ -1194,9 +1139,8 @@ describe("installed package consumer", { timeout: 180_000 }, () => {
     // prosemirror-model would install a second copy of it.
     const overrides = [...[...packed].map(([pkg, { filename }]) => [pkg, `file:${filename}`]), ...Object.entries(proseMirror)]
       .map(([pkg, spec]) => `  ${JSON.stringify(pkg)}: ${JSON.stringify(spec)}`).join("\n");
-    const releaseAgeException = name === "legacy" ? 'minimumReleaseAgeExclude:\n  - "articollab@0.11.0"\n' : "";
     await writeFile(join(cwd, "pnpm-workspace.yaml"),
-      `strictPeerDependencies: true\noverrides:\n${overrides}\n${releaseAgeException}`);
+      `strictPeerDependencies: true\noverrides:\n${overrides}\n`);
     await pnpm(["install", "--ignore-scripts", "--no-frozen-lockfile"], cwd, 90_000);
     return cwd;
   }
@@ -1322,14 +1266,6 @@ describe("installed package consumer", { timeout: 180_000 }, () => {
       assert.equal(result.stdout, "");
       assert.equal(result.stderr, "");
     }
-  });
-
-  it("restores checkpoints from the published 0.11.0 package", async () => {
-    const legacy = await install("legacy", { articollab: "0.11.0" });
-    await writeFile(join(legacy, "save.mjs"), legacyFixture);
-    await run(process.execPath, ["--unhandled-rejections=strict", "save.mjs"], legacy);
-    await writeFile(join(consumer, "restore.mjs"), restoreLegacyFixture);
-    await run(process.execPath, ["--unhandled-rejections=strict", "restore.mjs", join(legacy, "legacy.json")], consumer);
   });
 
   it("preserves public schema types and rejects invalid inputs through installed declarations", async () => {

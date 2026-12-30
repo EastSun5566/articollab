@@ -104,7 +104,7 @@ describe("Payload schemas", () => {
     const tags = map(schema<string>((input) => { checked.push(input); return undefined; }));
     const server = createServer(defineDocument({ tags }));
     const batch = {
-      clientId: server.openClient(), seq: 1,
+      clientId: server.openClient(), seq: 1, baseSeq: 0,
       operations: ["a", "b"].map((key) => ({ type: "map/set" as const, path: "tags" as const, key, value: key })),
     };
     const { commit } = server.receive(batch);

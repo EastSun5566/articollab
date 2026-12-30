@@ -25,7 +25,7 @@ async function host(t: TestContext, server: ServerDocument<Shape> = createServer
 }
 
 function makeBatch(clientId = "client-1", seq = 1, value = 1) {
-  return { clientId, seq, operations: [{ type: "value/set", path: "count", value }] };
+  return { clientId, seq, baseSeq: 0, operations: [{ type: "value/set", path: "count", value }] };
 }
 
 function roundTrip(checkpoint: ClientCheckpoint<Shape>): ClientCheckpoint<Shape> {

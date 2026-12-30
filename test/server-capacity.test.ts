@@ -9,7 +9,7 @@ const Board = defineDocument({ count: value(0), items: list<string>(), body: tex
 type Shape = typeof Board.definition;
 type Batch = ClientBatch<DocumentOperation<Shape>>;
 function batch(clientId: string, seq = 1, count = seq): Batch {
-  return { clientId, seq, operations: [{ type: "value/set", path: "count", value: count }] };
+  return { clientId, seq, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: count }] };
 }
 
 describe("server client capacity", () => {

@@ -277,7 +277,7 @@ describe("connectSync push", () => {
     const h = hub(), base = h.transport({ push: false });
     const peer = h.server.openClient();
     const write = (seq: number) => h.server.receive({
-      clientId: peer, seq, operations: [{ type: "value/set", path: "count", value: seq }],
+      clientId: peer, seq, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: seq }],
     });
     write(1);
     const subscribe = t.mock.fn((_watermark: number, _handlers: SyncSubscription) => t.mock.fn(() => {}));
@@ -464,7 +464,7 @@ describe("connectSync push", () => {
     });
     const applied: number[] = [];
     a.doc.on("change", (event) => { if (event.origin === "server") applied.push(event.commit.serverSeq); });
-    const write = (seq: number) => server.receive({ clientId: peer, seq, operations: [{ type: "value/set", path: "count", value: seq }] }).commit;
+    const write = (seq: number) => server.receive({ clientId: peer, seq, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: seq }] }).commit;
     await a.sync(); await settle();
     const first = write(1);
     streams[0]!.enqueue(encoder.encode(`event: commits\ndata: ${JSON.stringify([first])}\n\n`));
@@ -574,8 +574,8 @@ describe("connectSync push", () => {
     const subscriber = [...h.subscribers][0]!;
     const writer = h.server.openClient();
     // Two commits past a one-commit history, without pushing them.
-    h.server.receive({ clientId: writer, seq: 1, operations: [{ type: "value/set", path: "count", value: 1 }] });
-    h.server.receive({ clientId: writer, seq: 2, operations: [{ type: "value/set", path: "count", value: 2 }] });
+    h.server.receive({ clientId: writer, seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 1 }] });
+    h.server.receive({ clientId: writer, seq: 2, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 2 }] });
     subscriber.handlers.onGap();
     await settle();
     assert.equal(a.status, "gap");

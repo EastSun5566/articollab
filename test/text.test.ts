@@ -214,7 +214,7 @@ describe("text runtime", () => {
           } } : operation),
       } : {});
       const clientId = server.openClient();
-      const batch = (counter: number): NoteBatch => ({ clientId, seq: 1, operations: [
+      const batch = (counter: number): NoteBatch => ({ clientId, seq: 1, baseSeq: 0, operations: [
         { type: "value/set", path: "title", value: "Ready" },
         { type: "text/insert", path: "body", before: null,
           id: { bunchId: JSON.stringify([clientId, "body", 1]), counter }, value: "A😀" },
@@ -245,14 +245,14 @@ describe("text runtime", () => {
       assert.equal(restored.snapshot().data.body.value, "A😀");
 
       const saved = server.checkpoint();
-      assert.throws(() => server.receive({ clientId, seq: 2, operations: [
+      assert.throws(() => server.receive({ clientId, seq: 2, baseSeq: 0, operations: [
         { type: "value/set", path: "title", value: "Broken" },
         { type: "text/delete", path: "body", ranges: [{
           start: { bunchId: JSON.stringify([clientId, "body", 1]), counter: Number.MAX_SAFE_INTEGER }, count: 2,
         }] },
       ] }));
       assert.deepEqual(server.checkpoint(), saved);
-      assert.equal(server.receive({ clientId, seq: 2, operations: [{ type: "text/delete", path: "body",
+      assert.equal(server.receive({ clientId, seq: 2, baseSeq: 0, operations: [{ type: "text/delete", path: "body",
         ranges: [{ start: { bunchId: JSON.stringify([clientId, "body", 1]), counter: Number.MAX_SAFE_INTEGER }, count: 1 }],
       }] }).commit.serverSeq, 2);
       assert.equal(server.snapshot().data.body.value, "A");
@@ -611,7 +611,7 @@ describe("text runtime", () => {
       clientId: string,
       seq: number,
       operations: readonly NoteOperation[]
-    ) => server.receive({ clientId, seq, operations }).commit;
+    ) => server.receive({ clientId, seq, baseSeq: 0, operations }).commit;
 
     assert.throws(
       () =>

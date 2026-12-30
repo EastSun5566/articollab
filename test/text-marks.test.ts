@@ -248,7 +248,7 @@ describe("Text marks", () => {
     a.send();
 
     const other = server.openClient();
-    const mark = (fields: Record<string, unknown>) => ({ clientId: other, seq: 1, operations: [{
+    const mark = (fields: Record<string, unknown>) => ({ clientId: other, seq: 1, baseSeq: 0, operations: [{
       type: "text/mark", path: "body", start: { anchor: null, bind: "left" }, end: { anchor: null, bind: "right" },
       key: "bold", value: true, ...fields }] });
     assert.throws(() => decodeClientBatch(Doc, mark({ key: "underline" })), WireDecodeError);

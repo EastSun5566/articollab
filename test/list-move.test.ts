@@ -158,7 +158,7 @@ describe("List move", () => {
       ["reused position", { type: "list/move", path: "items", id: element, before: null, position: element }],
       ["unknown element", { type: "list/move", path: "items", id: own(7), before: null, position: own(1) }],
     ] as const) {
-      assert.throws(() => server.receive({ clientId, seq: 1, operations: [operation] }), Error, message);
+      assert.throws(() => server.receive({ clientId, seq: 1, baseSeq: 0, operations: [operation] }), Error, message);
     }
   });
 
@@ -175,14 +175,14 @@ describe("List move", () => {
       { type: "list/delete", path: "items", id: move.position },
       { type: "list/move", path: "items", id: move.position, before: null, position: fresh },
     ] as const) {
-      assert.throws(() => server.receive({ clientId, seq: 1, operations: [operation] }), /Unknown list element id/, operation.type);
+      assert.throws(() => server.receive({ clientId, seq: 1, baseSeq: 0, operations: [operation] }), /Unknown list element id/, operation.type);
     }
     const { data } = server.snapshot();
     assert.deepEqual([data.items.values, data.items.moves], [["b", "c", "a", "d"], [{ id: move.id, position: move.position }]]);
     // Once the element moves on, its old position is a known tombstone: naming it is a no-op.
     a.doc.state.items.move(2, 0);
     deliver(submit(a), a.doc, b.doc);
-    server.receive({ clientId, seq: 1, operations: [{ type: "list/set", path: "items", id: move.position, value: "X" }] });
+    server.receive({ clientId, seq: 1, baseSeq: 0, operations: [{ type: "list/set", path: "items", id: move.position, value: "X" }] });
     assert.deepEqual(server.snapshot().data.items.values, ["a", "b", "c", "d"]);
   });
 

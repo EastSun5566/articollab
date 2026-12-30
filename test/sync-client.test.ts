@@ -615,7 +615,7 @@ describe("connectSync", () => {
     h.fault(() => undefined);
 
     const peer = h.server.openClient();
-    const { commit } = h.server.receive({ clientId: peer, seq: 1, operations: [{ type: "value/set", path: "count", value: 42 }] });
+    const { commit } = h.server.receive({ clientId: peer, seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 42 }] });
     if (push) {
       assert.equal(a.push, "open");
       const subscription = subscribe.mock.calls[0]?.arguments[1];
@@ -784,7 +784,7 @@ describe("connectSync", () => {
     const a = await connectSync(Board, { pollInterval: 0, transport: h.transport(), save() { saves++; } });
     t.after(() => a.close());
     const peer = h.server.openClient();
-    for (const seq of [1, 2]) h.server.receive({ clientId: peer, seq, operations: [{ type: "value/set", path: "count", value: seq }] });
+    for (const seq of [1, 2]) h.server.receive({ clientId: peer, seq, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: seq }] });
     a.doc.on("change", () => a.close());
     assert.equal(await a.sync(), false);
     assert.equal(a.status, "closed");

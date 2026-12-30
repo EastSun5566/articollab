@@ -90,7 +90,7 @@ describe("schema versions", () => {
   });
 
   it("decodes a batch's version, refusing one that is not a positive integer", () => {
-    const batch = { clientId: "client-1", seq: 1, operations: [{ type: "map/delete", path: "tasks", key: "t1" }] };
+    const batch = { clientId: "client-1", seq: 1, baseSeq: 0, operations: [{ type: "map/delete", path: "tasks", key: "t1" }] };
     assert.equal(decodeClientBatch(V2, { ...batch, version: 2 }).version, 2);
     assert.equal(Object.hasOwn(decodeClientBatch(V2, batch), "version"), false);
     for (const version of [0, 1.5, "2", null]) {

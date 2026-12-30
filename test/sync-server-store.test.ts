@@ -48,7 +48,7 @@ function memoryStore(saved: { checkpoint?: unknown; entries: unknown[] } = { ent
 }
 
 const set = (clientId: string, seq: number, count = seq): Batch =>
-  ({ clientId, seq, operations: [{ type: "value/set", path: "count", value: count }] });
+  ({ clientId, seq, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: count }] });
 
 describe("Server persistence", () => {
   it("starts an empty store with a checkpoint, appends each flush and compacts every compactEvery entries", async () => {
@@ -98,7 +98,7 @@ describe("Server persistence", () => {
     const { server } = opened;
     const a = server.openClient();
     const big = (seq: number, item: string): Batch => ({
-      clientId: a, seq, operations: [{
+      clientId: a, seq, baseSeq: 0, operations: [{
         type: "list/insert", path: "items", before: null, id: { bunchId: JSON.stringify([a, "items", seq]), counter: 0 }, value: item,
       }],
     });

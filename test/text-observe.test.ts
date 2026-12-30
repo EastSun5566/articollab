@@ -504,7 +504,7 @@ describe("Text visible changes", () => {
     const view = mirror(peer.doc.state.body);
     for (let seq = 3; seq <= 6; seq++) {
       peer.doc.receive(wire(net.server.receive({ clientId: writer.batches[0]!.clientId,
-        seq, operations: writer.batches[1]!.operations }).commit));
+        seq, baseSeq: 0, operations: writer.batches[1]!.operations }).commit));
     }
     assert.equal(view.events.length, 0);
     // oxlint-disable-next-line typescript/unbound-method -- The scoped mock calls this method with its original TextState receiver below.

@@ -168,7 +168,7 @@ What it does not cover:
 - Both work whichever edit arrives first, with plain edits and no tags in the document. The [tests](https://github.com/EastSun5566/articollab/blob/main/test/concurrency-scenarios.test.ts) check each in both orders, offline and typed a character at a time.
 - Every deletion takes the concurrent typing inside it, not only a selection the writer deleted. Two writers deleting next to each other at the same time also take what a third typed between them.
 - A replacement becomes a proposal when another writer deleted the text next to it first, whether that writer replaced it or only deleted it. A deletion that only overlaps another, with typing elsewhere in the batch, is not a replacement.
-- `concurrent` is `null` for a batch from a writer before 0.16, or when its `baseSeq` is older than the commits the server keeps. The edits then land as they would without the policies. Raise `maxHistory` for writers that stay offline long, or reject such batches.
+- `concurrent` is `null` when the batch's `baseSeq` is older than the commits the server keeps. The edits then land as they would without the policies. Raise `maxHistory` for writers that stay offline long, or reject such batches.
 - A Map [`expect`](collections.md#write-only-if-unchanged) is built in and checks values instead: the server compares them with what it has when the batch arrives. `mergeMapSets` merges sets instead of rejecting them.
 
 [Previous: Concepts](concepts.md) · [Next: Collections](collections.md)

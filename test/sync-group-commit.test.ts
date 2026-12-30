@@ -9,7 +9,7 @@ const Board = defineDocument({ items: list<string>() });
 const base = "http://sync.test/api/";
 
 const insert = (clientId: string, item: string) => ({
-  clientId, seq: 1, operations: [{
+  clientId, seq: 1, baseSeq: 0, operations: [{
     type: "list/insert" as const, path: "items" as const, before: null,
     id: { bunchId: JSON.stringify([clientId, "items", 1]), counter: 0 }, value: item,
   }],
