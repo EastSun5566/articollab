@@ -8,10 +8,6 @@ This guide uses protocol 4 and `flushLocal()`. To run it, [build from source](qu
 
 For npm 0.25.0, follow the [0.25.0 sync guide](https://github.com/EastSun5566/articollab/blob/v0.25.0/docs/sync.md). Its clients use protocols 2 and 3 and have no `flushLocal()` method.
 
-```sh
-pnpm add --save-exact @articollab/core@0.25.0 @articollab/sync@0.25.0
-```
-
 ## Serve the routes
 
 Mount `createSyncHandler` under a path such as `/sync/` in your HTTP host. It takes a Fetch API `Request` and returns a `Response`, so frameworks such as Hono accept it directly.
