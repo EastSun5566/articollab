@@ -32,7 +32,7 @@ function click(element: Element | null | undefined) {
 }
 
 /** A batch that renames the list. */
-const rename = (clientId: string, seq = 1) => ({ clientId, seq, operations: [{ type: "value/set", path: "title", value: `Title ${seq}` }] });
+const rename = (clientId: string, seq = 1) => ({ clientId, seq, baseSeq: 0, operations: [{ type: "value/set", path: "title", value: `Title ${seq}` }] });
 
 /** Waits for `condition`, letting React and the network run in between. */
 async function until(condition: () => boolean, what: string, timeout = 5000): Promise<void> {
@@ -230,7 +230,7 @@ describe("React todo example", { timeout: 30_000 }, () => {
     await first.close();
     const second = await startTodoServer({ sessions, directory: first.directory });
     t.after(() => second.close());
-    const response = await post(second.url, "batches", { clientId, seq: 1, operations: [{ type: "value/set", path: "title", value: "Shop" }] });
+    const response = await post(second.url, "batches", { clientId, seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "title", value: "Shop" }] });
     assert.equal(response.status, 204);
   });
 
