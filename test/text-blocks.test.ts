@@ -186,7 +186,7 @@ describe("Text paragraph attributes", () => {
     const checkpoint = server.checkpoint().snapshot.data.body;
     const range = checkpoint.idList[0]!;
     const element = (offset: number) => ({ bunchId: range.bunchId, counter: range.startCounter + offset });
-    const block = (fields: Record<string, unknown>) => ({ clientId: other, seq: 1, operations: [{
+    const block = (fields: Record<string, unknown>) => ({ clientId: other, seq: 1, baseSeq: 0, operations: [{
       type: "text/block", path: "body", id: null, key: "list", value: "bullet", ...fields }] });
     assert.throws(() => decodeClientBatch(Doc, block({ key: "quote" })), WireDecodeError);
     assert.throws(() => decodeClientBatch(Marked, block({})), WireDecodeError);

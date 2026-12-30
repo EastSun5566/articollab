@@ -75,7 +75,7 @@ describe("pending replay conflict", () => {
     let changes = 0;
     doc.on("change", () => changes++);
     // Policy restores the old anchor; only the authoritative List path changes remotely.
-    doc.receive(server.receive({ clientId: peerId, seq: 1,
+    doc.receive(server.receive({ clientId: peerId, seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 0 }] }).commit);
     assert.equal(doc.replayConflict, null);
     assert.equal(doc.state.count.value, 9);
@@ -117,7 +117,7 @@ describe("pending replay conflict", () => {
         assert.equal(changes, 1); // Even deleting A had already left the optimistic state empty.
         assert.deepEqual(doc.checkpoint().pendingBatches, [batches[1]]);
         assert.equal(doc.checkpoint().snapshot.serverSeq, 1);
-        doc.receive(server.receive({ clientId: "client-2", seq: 1,
+        doc.receive(server.receive({ clientId: "client-2", seq: 1, baseSeq: 0,
           operations: [{ type: "value/set", path: "count", value: 7 }] }).commit);
         assert.equal(doc.state.count.value, 7);
         assert.equal(doc.replayConflict, conflict);
@@ -165,7 +165,7 @@ describe("pending replay conflict", () => {
     assert.equal(invoked, false);
     doc.state.body.insert(0, ""); doc.state.body.delete(0, 0);
     assert.deepEqual(doc.checkpoint(), before);
-    doc.receive(server.receive({ clientId: "client-2", seq: 1,
+    doc.receive(server.receive({ clientId: "client-2", seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 5 }] }).commit);
     assert.equal(changes, 1); // Prefix still shows 9; same conflict.
     doc.receive(server.receive(batches[1]!).commit);
@@ -229,7 +229,7 @@ describe("pending replay conflict", () => {
     const seen: Array<number | null> = [];
     const unsubscribe = doc.on("change", () => seen.push(doc.replayConflict?.batch.seq ?? null));
     doc.receive(server.receive(batches[0]!).commit);
-    doc.receive(server.receive({ clientId: "client-2", seq: 1,
+    doc.receive(server.receive({ clientId: "client-2", seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 0 }] }).commit);
     assert.deepEqual(seen, [2]);
     doc.receive(server.receive(batches[1]!).commit);
@@ -264,7 +264,7 @@ describe("pending replay conflict", () => {
       assert.deepEqual(doc.checkpoint(), before);
       assert.equal(doc.replayConflict, conflict);
     }
-    assert.throws(() => replayPending(initialStates(Board, undefined), [{ clientId: "client-1", seq: 1,
+    assert.throws(() => replayPending(initialStates(Board, undefined), [{ clientId: "client-1", seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "missing", value: 1 }] }]), (error) =>
       error instanceof PendingReplayError && error.operationIndex === 0 && /Unknown document path/.test(error.message));
   });
@@ -272,7 +272,7 @@ describe("pending replay conflict", () => {
   it("notifies when the first conflict moves to another batch without visible changes", () => {
     const base = setup().doc.checkpoint();
     const unknown = { bunchId: "unknown", counter: 0 };
-    const pending: Batch[] = [1, 2].map((seq) => ({ clientId: "client-1", seq,
+    const pending: Batch[] = [1, 2].map((seq) => ({ clientId: "client-1", seq, baseSeq: 0,
       operations: [{ type: "list/delete", path: "items", id: unknown }] }));
     const doc = createClient(Board, { clientId: "client-1", onBatch() {}, checkpoint: {
       ...base, lastLocalSeq: 2, pendingBatches: pending,
@@ -334,11 +334,11 @@ describe("pending replay conflict", () => {
     assert.equal(textInsert.type, "text/insert");
     if (textInsert.type !== "text/insert") return;
     invalid({ ...blocked, lastLocalSeq: 3, pendingBatches: [...blocked.pendingBatches,
-      { ...second, seq: 3, operations: [{ ...textInsert, value: "XY" }] }] },
+      { ...second, seq: 3, baseSeq: 0, operations: [{ ...textInsert, value: "XY" }] }] },
       "/pendingBatches/2/operations/0");
     invalid({ ...blocked, lastLocalSeq: 3, pendingBatches: [blocked.pendingBatches[0],
       { ...second, operations: [{ ...textInsert, value: "XY" }] },
-      { ...second, seq: 3, operations: [{ ...textInsert,
+      { ...second, seq: 3, baseSeq: 0, operations: [{ ...textInsert,
         id: { ...textInsert.id, counter: textInsert.id.counter + 1 }, value: "Z" }] }] },
       "/pendingBatches/2/operations/0");
     invalid({ ...blocked, pendingBatches: [blocked.pendingBatches[0], { ...second, operations: [{
@@ -388,13 +388,13 @@ describe("blocked resume examples", { timeout: 15_000 }, () => {
         seed = a.doc.checkpoint().pendingBatches[0]!;
       }
     });
-    network.submit({ clientId: server.openClient(), seq: 1,
+    network.submit({ clientId: server.openClient(), seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 1 }] });
     assert.equal(a.doc.replayConflict?.batch.seq, 2);
     assert.deepEqual(resolved, ["client-3:1", "client-1:1"]);
     b.doc.state.count.value = 2;
     assert.equal(a.doc.state.count.value, 2);
-    network.submit({ clientId: server.openClient(), seq: 1,
+    network.submit({ clientId: server.openClient(), seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 0 }] });
     assert.equal(a.doc.replayConflict, null);
     a.doc.state.count.value = 3;
@@ -425,7 +425,7 @@ describe("blocked resume examples", { timeout: 15_000 }, () => {
     assert.equal(a.doc.state.count.value, 7);
     // Explicit server policy restores A's old IDs; no automatic rebase or repair.
     const seed = saved.find((entry) => entry.clientId === "client-1" && entry.lastLocalSeq === 1)!.pendingBatches[0]!;
-    await network.submit({ clientId: server.openClient(), seq: 1,
+    await network.submit({ clientId: server.openClient(), seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 0 }] });
     await network.idle();
     assert.equal(a.doc.replayConflict, null);
@@ -444,7 +444,7 @@ describe("blocked resume examples", { timeout: 15_000 }, () => {
     const a = network.connect(), b = network.connect();
     a.doc.state.items.push("A");
     await entered.promise;
-    await network.submit({ clientId: server.openClient(), seq: 1,
+    await network.submit({ clientId: server.openClient(), seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 0 }] });
     // Incoming delivery must complete before releasing a's queued submission.
     const seen = new Promise<void>((resolve) => {

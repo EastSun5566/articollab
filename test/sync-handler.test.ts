@@ -27,9 +27,9 @@ function setup(options: SyncHandlerOptions<Shape> = {}) {
   return { server, handle, post, get };
 }
 const batch = (clientId: string, seq: number, count = seq) =>
-  ({ clientId, seq, operations: [{ type: "value/set" as const, path: "count" as const, value: count }] });
+  ({ clientId, seq, baseSeq: 0, operations: [{ type: "value/set" as const, path: "count" as const, value: count }] });
 const insert = (clientId: string, item: string) => ({
-  clientId, seq: 1, operations: [{
+  clientId, seq: 1, baseSeq: 0, operations: [{
     type: "list/insert" as const, path: "items" as const, before: null,
     id: { bunchId: JSON.stringify([clientId, "items", 1]), counter: 0 }, value: item,
   }],
@@ -85,6 +85,16 @@ describe("createSyncHandler", () => {
     assert.deepEqual(writer.doc.state.items.toArray(), ["concurrent"]);
     assert.equal(writer.doc.checkpoint().pendingBatches.length, 0);
     assert.deepEqual(writer.doc.checkpoint().snapshot, h.server.snapshot());
+  });
+
+  it("rejects a missing baseSeq without consuming the writer's sequence", async () => {
+    const h = setup();
+    const edit = batch(h.server.openClient(), 1);
+    const { baseSeq: _, ...missing } = edit;
+    const before = h.server.checkpoint();
+    assert.equal((await h.post("batches", missing)).status, 400);
+    assert.deepEqual(h.server.checkpoint(), before);
+    assert.equal((await h.post("batches", edit)).status, 204);
   });
 
   it("validates the catch-up watermark before applying the batch", async () => {
@@ -212,9 +222,9 @@ describe("createSyncHandler", () => {
       [h.get("commits?since=9007199254740992"), 400],
       [h.post("batches", batch(clientId, 1), { "Content-Type": "text/plain" }), 415],
       [h.post("batches", "{<script>"), 400],
-      [h.post("batches", { clientId, seq: 1, operations: [{ type: "evil", path: "<script>" }] }), 400],
+      [h.post("batches", { clientId, seq: 1, baseSeq: 0, operations: [{ type: "evil", path: "<script>" }] }), 400],
       [h.post("clients", { extra: true }), 400],
-      [h.post("batches", { clientId, seq: 1, operations: [{ type: "value/set", path: "count", value: "x".repeat(300) }] }), 413],
+      [h.post("batches", { clientId, seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: "x".repeat(300) }] }), 413],
       [h.post("batches", batch(clientId, 3)), 409],
       [h.post("batches", batch("client-99", 1)), 409],
     ];
@@ -367,7 +377,7 @@ describe("createSyncHandler", () => {
   });
 
   it("carries each batch's baseSeq to the resolver, which sees the commits its writer had not", async () => {
-    const seen: { baseSeq: number | undefined; concurrent: number[] | undefined }[] = [];
+    const seen: { baseSeq: number; concurrent: number[] | undefined }[] = [];
     const server = createServer(Board, { resolve(context) {
       seen.push({ baseSeq: context.batch.baseSeq, concurrent: context.concurrent?.commits.map((commit) => commit.serverSeq) });
       return context.batch.operations;
@@ -397,7 +407,7 @@ describe("createSyncHandler", () => {
     h.server.receive(insert(writer, "kept"));
     // Kept as JSON, as an application stores versions.
     const version: unknown = JSON.parse(JSON.stringify(h.server.snapshot()));
-    h.server.receive({ clientId: writer, seq: 2, operations: [
+    h.server.receive({ clientId: writer, seq: 2, baseSeq: 0, operations: [
       { type: "list/insert", path: "items", before: null, id: { bunchId: JSON.stringify([writer, "items", 2]), counter: 0 }, value: "later" },
       { type: "value/set", path: "count", value: 5 },
     ] });
@@ -429,7 +439,7 @@ describe("createSyncHandler", () => {
     const handle = createSyncHandler(Board, server);
     const version = server.snapshot();
     const writer = server.openClient();
-    server.receive({ clientId: writer, seq: 1, operations: [
+    server.receive({ clientId: writer, seq: 1, baseSeq: 0, operations: [
       { type: "list/insert", path: "items", before: null, id: { bunchId: JSON.stringify([writer, "items", 1]), counter: 0 }, value: "stays" },
       { type: "value/set", path: "count", value: 5 },
     ] });

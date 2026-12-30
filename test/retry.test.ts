@@ -26,7 +26,7 @@ type BoardBatch = ClientBatch<BoardOperation>;
 
 const makeBatch = (clientId: string, seq: number, count: number): BoardBatch => ({
   clientId,
-  seq,
+  seq, baseSeq: 0,
   operations: [{ type: "value/set", path: "count", value: count }],
 });
 
@@ -198,12 +198,12 @@ describe("server retry", () => {
       path: "data" as const,
       value: { a: [1, 2], b: { enabled: true } },
     };
-    const input = { clientId: "client-1", seq: 1, operations: [operation] };
+    const input = { clientId: "client-1", seq: 1, baseSeq: 0, operations: [operation] };
     const first = server.receive(input);
     operation.value = { a: [9], b: { enabled: false } }; // Library owns operation containers.
     input.operations.length = 0;
     const retry = {
-      clientId: "client-1", seq: 1,
+      clientId: "client-1", seq: 1, baseSeq: 0,
       operations: [{
         type: "value/set" as const,
         path: "data" as const,
@@ -230,7 +230,7 @@ describe("server retry", () => {
       let nested = leaf;
       for (let index = 0; index < depth; index++) nested = [nested];
       return {
-        clientId: "client-1", seq: 1,
+        clientId: "client-1", seq: 1, baseSeq: 0,
         operations: [{ type: "value/set" as const, path: "data" as const, value: nested }],
       };
     };
@@ -261,7 +261,7 @@ describe("server retry", () => {
     }
     assert.deepEqual(payload, { a: 1, b: [true, null] });
     assert.equal(restored.receive({
-      clientId: "client-1", seq: 2,
+      clientId: "client-1", seq: 2, baseSeq: 0,
       operations: [{ type: "value/set", path: "data", value: null }],
     }).commit.serverSeq, 2);
   });

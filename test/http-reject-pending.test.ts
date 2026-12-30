@@ -21,7 +21,7 @@ async function host(t: TestContext, server: ServerDocument<Shape>, options: Host
 }
 
 function makeBatch(clientId = "client-1", seq = 1, value = 1) {
-  return { clientId, seq, operations: [{ type: "value/set", path: "count", value }] };
+  return { clientId, seq, baseSeq: 0, operations: [{ type: "value/set", path: "count", value }] };
 }
 
 async function post(url: string, route: string, input: unknown): Promise<number> {
@@ -111,7 +111,7 @@ describe("HTTP pending rejection recovery", { timeout: 15_000 }, () => {
         rejected.push(decodeClientBatch(Board, JSON.parse(typeof init?.body === "string" ? init.body : assert.fail("Expected JSON request body"))).seq);
         // A remote commit races the rejection after the initial catch-up response.
         const peerId = server.openClient();
-        assert.equal(await post(url, "/batches", { clientId: peerId, seq: 1, operations: [
+        assert.equal(await post(url, "/batches", { clientId: peerId, seq: 1, baseSeq: 0, operations: [
           { type: "list/insert", path: "items", before: null, id: { bunchId: JSON.stringify([peerId, "items", 1]), counter: 0 }, value: "Peer" },
         ] }), 204);
       }
@@ -142,7 +142,7 @@ describe("HTTP pending rejection recovery", { timeout: 15_000 }, () => {
       if (event.commit.source.clientId === "client-1") a.doc.state.count.value = 8;
     });
     const peerId = server.openClient();
-    assert.equal(await post(url, "/batches", { clientId: peerId, seq: 1, operations: [
+    assert.equal(await post(url, "/batches", { clientId: peerId, seq: 1, baseSeq: 0, operations: [
       { type: "list/insert", path: "items", before: null, id: { bunchId: JSON.stringify([peerId, "items", 1]), counter: 0 }, value: "Peer" },
     ] }), 204);
     assert.equal(await a.rejectPending(), true);
@@ -261,7 +261,7 @@ describe("HTTP pending rejection recovery", { timeout: 15_000 }, () => {
     assert.equal(await post(url, "/rejections", { ...makeBatch(), operations: [{ type: "value/set", path: "items", value: 1 }] }), 400);
     assert.equal(await post(url, "/rejections", makeBatch("client-1", 2)), 409);
     assert.equal(server.snapshot().serverSeq, 0);
-    const invalidState = { clientId: "client-1", seq: 1, operations: [
+    const invalidState = { clientId: "client-1", seq: 1, baseSeq: 0, operations: [
       { type: "list/insert", path: "items", before: { bunchId: "unknown", counter: 0 },
         id: { bunchId: JSON.stringify(["client-1", "items", 1]), counter: 0 }, value: "A" },
       { type: "text/delete", path: "body", ranges: [{ start: { bunchId: "unknown", counter: 0 }, count: 1 }] },

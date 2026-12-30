@@ -9,7 +9,7 @@ const Board = defineDocument({ count: value(0), items: list<string>(), body: tex
 type Shape = typeof Board.definition;
 type Batch = ClientBatch<DocumentOperation<Shape>>;
 function batch(clientId: string, seq = 1, count = seq): Batch {
-  return { clientId, seq, operations: [{ type: "value/set", path: "count", value: count }] };
+  return { clientId, seq, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: count }] };
 }
 
 describe("server client capacity", () => {
@@ -148,7 +148,7 @@ describe("server client capacity", () => {
     }
     const corrupt = { ...checkpoint, snapshot: { ...checkpoint.snapshot, serverSeq: 0 } };
     assert.throws(() => createServer(Board, { checkpoint: corrupt, maxClients: 0 }), WireDecodeError);
-    assert.deepEqual(Object.keys(checkpoint).sort(), ["clients", "history", "lastClientNumber", "snapshot"]);
+    assert.deepEqual(Object.keys(checkpoint).sort(), ["clients", "history", "historyBaseSeqs", "lastClientNumber", "snapshot"]);
   });
 
   it("preserves unregistered mixed work until the intended session is explicitly opened", () => {

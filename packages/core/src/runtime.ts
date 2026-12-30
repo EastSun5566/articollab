@@ -147,9 +147,9 @@ export interface ClientBatch<TOperation extends Operation = Operation>
   readonly version?: number;
   /**
    * The last server commit its writer had applied when it made the batch. Commits after it were
-   * made concurrently, without the writer seeing them. Absent from batches of writers before 0.16.
+   * made concurrently, without the writer seeing them.
    */
-  readonly baseSeq?: number;
+  readonly baseSeq: number;
 }
 
 /** The first batch that cannot currently be replayed on authoritative state. */
@@ -424,9 +424,8 @@ export interface ServerResolveContext<S extends SchemaShape, U = unknown> {
    */
   readonly state: DocumentState<S>;
   /**
-   * What other writers changed after the last commit the batch's writer had seen, or null when that
-   * is unknown: the batch has no `baseSeq`, from a writer before 0.16, or the server no longer keeps
-   * commits that old (`maxHistory`).
+   * What other writers changed after the last commit the batch's writer had seen, or null when
+   * the server no longer keeps commits that old (`maxHistory`).
    */
   readonly concurrent: ConcurrentChanges<S> | null;
   /**
@@ -2216,7 +2215,6 @@ export class ServerDocument<S extends SchemaShape> {
   private concurrentWith(
     batch: ClientBatch<DocumentOperation<S>>, watermark: number, states: ReadonlyMap<string, CollectionState>
   ): ConcurrentChanges<S> | null {
-    if (batch.baseSeq === undefined) return null;
     const later = this.commitsSince(batch.baseSeq);
     if (later === null) return null;
     // A writer's own earlier batches were on its copy when it made this one.
@@ -2276,12 +2274,12 @@ export class ServerDocument<S extends SchemaShape> {
 
   /** Appends to retained history in amortized O(1); runs only after the commit is fully applied. */
   private retain(
-    commit: ServerCommit<DocumentOperation<S>>, baseSeq: number | undefined, copies: readonly TextCopy[],
+    commit: ServerCommit<DocumentOperation<S>>, baseSeq: number, copies: readonly TextCopy[],
     before: ReadonlyMap<string, CollectionState>, sent: readonly Operation[]
   ): void {
     if (this.maxHistory === 0) return;
     this.history.push(commit);
-    if (baseSeq !== undefined) this.baseSeqs.set(commit.serverSeq, baseSeq);
+    this.baseSeqs.set(commit.serverSeq, baseSeq);
     if (copies.length > 0) this.copies.set(commit.serverSeq, copies);
     const mapBefore = mapValuesBefore(before, commit.operations, sent);
     if (mapBefore.length > 0) this.mapBefore.set(commit.serverSeq, mapBefore);
@@ -2428,6 +2426,10 @@ export class ServerDocument<S extends SchemaShape> {
     try {
       const previous = trusted ? null : this.clients.get(batch.clientId);
       if (previous === undefined) throw new Error("Client session is not open");
+      const { baseSeq } = batch;
+      if (!Number.isSafeInteger(baseSeq) || baseSeq < 0 || baseSeq >= this.nextServerSeq) {
+        throw new RangeError(`Batch baseSeq must be from 0 to the server's last commit, ${this.nextServerSeq - 1}: ${baseSeq}`);
+      }
       const expectedClientSeq = (previous?.batch.seq ?? 0) + 1;
       if (previous !== null && batch.seq === previous.batch.seq) {
         if (!jsonEquals(batch.operations, previous.batch.operations)) {
@@ -2449,15 +2451,11 @@ export class ServerDocument<S extends SchemaShape> {
       if (!reject && !trusted) checkUser(this.schema, user);
       // A cancelled batch is never applied, so it may come from any version.
       if (!reject && batch.version !== this.version) throw new SchemaVersionError(this.version, batch.version);
-      const { baseSeq } = batch;
-      if (baseSeq !== undefined && (!Number.isSafeInteger(baseSeq) || baseSeq < 0 || baseSeq >= this.nextServerSeq)) {
-        throw new RangeError(`Batch baseSeq must be from 0 to the server's last commit, ${this.nextServerSeq - 1}: ${baseSeq}`);
-      }
       const incomingOperations = freezeOperations(batch.operations);
       const ownedBatch: ClientBatch<DocumentOperation<S>> = Object.freeze({
         clientId: batch.clientId,
         seq: batch.seq,
-        ...(baseSeq === undefined ? {} : { baseSeq }),
+        baseSeq,
         operations: incomingOperations,
         ...(batch.version === undefined ? {} : { version: batch.version }),
       });

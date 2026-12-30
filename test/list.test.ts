@@ -213,14 +213,14 @@ describe("list runtime", () => {
     const server = createServer(Board);
     const { batches, doc } = setup(server.openClient());
     const before = server.checkpoint();
-    assert.throws(() => server.receive({ clientId: doc.checkpoint().clientId, seq: 1,
+    assert.throws(() => server.receive({ clientId: doc.checkpoint().clientId, seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "title", value: "must rollback" },
         { type: "list/set", path: "items", id: { bunchId: "unknown", counter: 0 }, value: "B" }],
     }));
     assert.deepEqual(server.checkpoint(), before);
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A set on a Value path must retain atomic collection-kind validation at the typed boundary.
     const wrongKind = { type: "list/set", path: "title", id: { bunchId: "unknown", counter: 0 }, value: "B" } as unknown as BoardOperation;
-    assert.throws(() => server.receive({ clientId: doc.checkpoint().clientId, seq: 1, operations: [wrongKind] }));
+    assert.throws(() => server.receive({ clientId: doc.checkpoint().clientId, seq: 1, baseSeq: 0, operations: [wrongKind] }));
     assert.deepEqual(server.checkpoint(), before);
     doc.state.items.push("A");
     doc.state.items.set(0, "dependent");
@@ -594,7 +594,7 @@ describe("list runtime", () => {
       clientId: string,
       seq: number,
       operations: readonly BoardOperation[]
-    ) => server.receive({ clientId, seq, operations }).commit;
+    ) => server.receive({ clientId, seq, baseSeq: 0, operations }).commit;
 
     const wrongKind = {
       type: "list/insert",
@@ -754,7 +754,7 @@ describe("list runtime", () => {
     assert.equal(server.openClient(), "client-1");
     const batch: BoardBatch = {
       clientId: "client-1",
-      seq: 1,
+      seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "title", value: "Ready" }],
     };
 

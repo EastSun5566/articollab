@@ -33,6 +33,10 @@ Stop writes and isolate the candidate's data, including pending drafts. Restore 
 
 The backup excludes later edits. Compare the two copies and reconcile those edits before reopening writes. If you cannot account for them, keep both copies and pause recovery.
 
+## Client batches after 0.25
+
+`ClientBatch.baseSeq` is required. `createClient()` already supplies it. A custom writer must send the last server sequence it had applied when it made the edit (`0` if none) and keep it on retries. A missing value fails decoding, including in pending edits, server replay entries and logs. Keep the original data for recovery with the build that wrote it. Guessing a value can change which edits count as concurrent.
+
 ## Sync protocol 4 after 0.25
 
 Deploy matching clients and servers together. HTTP requests and WebSocket upgrades must name protocol 4, including requests for plain edits. A 0.25 client and a current server refuse each other at registration, as do a current client and a 0.25 server. An existing writer that receives `409 protocol_version` stops with pending edits intact. Preserve the draft and reopen it with a matching build.

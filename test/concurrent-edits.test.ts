@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  createClient, createServer, decodeClientBatch, decodeClientCheckpoint, decodeServerCheckpoint, defineDocument, list, map, text,
+  createClient, createServer, decodeClientBatch, decodeClientCheckpoint, decodeServerCheckpoint, decodeServerLogEntry, defineDocument, list, map, text,
   WireDecodeError, type ClientBatch, type ClientDocument, type ConcurrentChanges, type DocumentOperation, type ServerLogEntry, type ServerResolver,
 } from "@articollab/core";
 
@@ -55,19 +55,40 @@ describe("batch.baseSeq", () => {
     const batch = { clientId: "client-1", seq: 1, operations, baseSeq: 3 };
     assert.equal(decodeClientBatch(Doc, batch).baseSeq, 3);
     assert.equal(decodeClientBatch(Doc, { ...batch, baseSeq: 0 }).baseSeq, 0);
-    assert.equal(decodeClientBatch(Doc, { clientId: "client-1", seq: 1, operations }).baseSeq, undefined);
+    assert.throws(() => decodeClientBatch(Doc, { clientId: "client-1", seq: 1, operations }),
+      { name: "WireDecodeError", path: "/baseSeq" });
     for (const baseSeq of [-1, 1.5, "3", null]) {
       assert.throws(() => decodeClientBatch(Doc, { ...batch, baseSeq }), WireDecodeError, String(baseSeq));
     }
   });
 
-  it("is refused by the server when it is past the server's last commit", () => {
+  it("rejects incomplete batches in pending edits, server retries and log entries", () => {
     const server = createServer(Doc);
     const a = writer(server);
     a.doc.state.items.push("one");
+    const { baseSeq: _, ...batch } = a.outbox[0]!;
+    const pending = { ...a.doc.checkpoint(), pendingBatches: [batch] };
+    assert.throws(() => decodeClientCheckpoint(Doc, pending), { name: "WireDecodeError", path: "/pendingBatches/0/baseSeq" });
+    const { commit } = a.send();
+    const saved = { ...server.checkpoint(), clients: [{ clientId: batch.clientId, replay: { batch, commit } }] };
+    assert.throws(() => decodeServerCheckpoint(Doc, saved), { name: "WireDecodeError", path: "/clients/0/replay/batch/baseSeq" });
+    assert.throws(() => decodeServerLogEntry(Doc, { type: "batch", batch, commit }), { name: "WireDecodeError", path: "/batch/baseSeq" });
+  });
+
+  it("is required and cannot be past the last commit", () => {
+    const server = createServer(Doc);
+    const a = writer(server);
+    a.doc.state.items.push("one");
+    const before = server.checkpoint();
+    const { baseSeq: _, ...missing } = a.outbox[0]!;
+    // @ts-expect-error -- a JS writer must supply baseSeq too.
+    const invalid = () => server.receive(missing);
+    assert.throws(invalid, RangeError);
     assert.throws(() => server.receive({ ...a.outbox[0]!, baseSeq: 1 }), RangeError);
+    assert.deepEqual(server.checkpoint(), before);
     // Nothing was applied, so the writer can send its real batch.
     assert.equal(a.send().commit.serverSeq, 1);
+    assert.throws(invalid, RangeError);
   });
 });
 
@@ -103,15 +124,6 @@ describe("the resolver's concurrent changes", () => {
     a.send();
     assert.deepEqual(seen[0]?.commits.map((commit) => commit.serverSeq), [1]);
     assert.deepEqual([...seen[0]?.keys("owners") ?? []], ["x"]);
-  });
-
-  it("are null for a batch without baseSeq, from an older writer", () => {
-    const { server, seen } = watching();
-    const a = writer(server);
-    a.doc.state.items.push("one");
-    const { baseSeq: _, ...older } = a.outbox.shift()!;
-    server.receive(older);
-    assert.deepEqual(seen, [null]);
   });
 
   it("are null when the server no longer keeps commits that old", () => {
@@ -231,8 +243,8 @@ describe("concurrent.textInsideDeletions()", () => {
     assert.deepEqual([result.ab.view, result.ba.view], ["The reddish", "The reddish"]);
   });
 
-  it("is not used without baseSeq: an older writer's text lands as before", () => {
-    const server = createServer(Note, { resolve: dropStranded });
+  it("is skipped when the concurrent deletion has been evicted", () => {
+    const server = createServer(Note, { resolve: dropStranded, maxHistory: 1 });
     const outboxes: ClientBatch<DocumentOperation<NoteShape>>[][] = [[], [], []];
     const [seed, a, b] = outboxes.map((outbox) =>
       createClient(Note, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { outbox.push(batch); } }));
@@ -242,9 +254,9 @@ describe("concurrent.textInsideDeletions()", () => {
     a!.state.body.delete(4, 6);
     b!.state.body.insert(8, "u");
     server.receive(outboxes[1]!.shift()!);
-    const { baseSeq: _, ...older } = outboxes[2]!.shift()!;
-    server.receive(older);
-    assert.equal(body(createClient(Note, { clientId: "reader", snapshot: server.snapshot(), onBatch() {} })), "The ured");
+    server.write((state) => { state.body.insert(0, "!"); });
+    server.receive(outboxes[2]!.shift()!);
+    assert.equal(body(createClient(Note, { clientId: "reader", snapshot: server.snapshot(), onBatch() {} })), "!The ured");
   });
 
   it("refuses a path that is not Text", () => {
@@ -372,12 +384,8 @@ describe("judged as the writer who deleted saw the text", () => {
     assert.equal(createServer(Note, { checkpoint: { ...saved, history: [] } }).checkpoint().historyBaseSeqs, undefined);
     // A stray future pair must not attach to a new commit at that sequence.
     const restored = createServer(Note, { maxHistory: 1, checkpoint: { ...saved, historyBaseSeqs: [[1, 0], [2, 0], [3, 1]] } });
-    restored.receive({ clientId: restored.openClient(), seq: 1, operations: [] });
-    assert.equal(restored.checkpoint().historyBaseSeqs, undefined);
-    // A server whose batches carry no baseSeq leaves the field out.
-    const plain = createServer(Note);
-    plain.receive({ clientId: plain.openClient(), seq: 1, operations: [] });
-    assert.equal("historyBaseSeqs" in plain.checkpoint(), false);
+    restored.receive({ clientId: restored.openClient(), seq: 1, baseSeq: 0, operations: [] });
+    assert.deepEqual(restored.checkpoint().historyBaseSeqs, [[3, 0]]);
   });
 });
 

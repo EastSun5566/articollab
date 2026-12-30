@@ -356,7 +356,7 @@ describe("asking again about open connections", () => {
     const clientId = server.openClient();
     hold = true;
     const write = handle(syncRequest("http://sync.test/batches", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ clientId, seq: 1, operations: [{ type: "value/set", path: "count", value: 1 }] }) }));
+      body: JSON.stringify({ clientId, seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 1 }] }) }));
     await saving.promise;
     // Let in, and waiting for the save, when the access is revoked.
     const stream = handle(syncRequest("http://sync.test/events?since=1"));
@@ -386,7 +386,7 @@ describe("asking again about open connections", () => {
     const registered: unknown = await (await post("clients", {})).json();
     assert.ok(typeof registered === "object" && registered !== null && "clientId" in registered && "readOnly" in registered);
     assert.equal(registered.readOnly, true);
-    const batch = { clientId: registered.clientId, seq: 1, operations: [{ type: "value/set", path: "count", value: 1 }] };
+    const batch = { clientId: registered.clientId, seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 1 }] };
     const refused = await post("batches", batch);
     assert.equal(refused.status, 403);
     assert.deepEqual(await refused.json(), { error: "This writer may only read the document", code: "read_only" });
@@ -413,7 +413,7 @@ describe("asking again about open connections", () => {
     roles.delete("vic");
     await handle.reauthorize();
     assert.deepEqual(await reader.read(), { done: true, value: undefined });
-    const body = JSON.stringify({ clientId: "client-9", seq: 1, operations: [{ type: "value/set", path: "count", value: 1 }] });
+    const body = JSON.stringify({ clientId: "client-9", seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 1 }] });
     assert.equal((await handle(viewer("http://sync.test/batches", { method: "POST", body, headers: { "Content-Type": "application/json" } }))).status, 403);
   });
 });

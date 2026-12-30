@@ -250,7 +250,7 @@ class Runner<S extends SchemaShape, U, A extends Actions<S, U>> {
 
   /** A rule that the start breaks would be blamed on the first edit. */
   checkStart(): void {
-    const state = this.start(), batch: ClientBatch<DocumentOperation<S>> = { clientId: "start", seq: 1, operations: [] };
+    const state = this.start(), batch: ClientBatch<DocumentOperation<S>> = { clientId: "start", seq: 1, baseSeq: 0, operations: [] };
     for (const [name, rule] of Object.entries(this.options.rules)) {
       const failure = broken<S, U>(name, rule, {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Undefined only when the document declares no user.

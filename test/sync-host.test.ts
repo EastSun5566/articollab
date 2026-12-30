@@ -69,7 +69,7 @@ function setup(t: TestContext, options: Partial<SyncHostOptions<Shape>> & { know
     const registered = await post(`${id}/clients`, {});
     assert.equal(registered.status, 201, `register in ${id}`);
     const { clientId } = await registered.json() as { clientId: string }; // oxlint-disable-line typescript/no-unsafe-type-assertion -- The handler's registration reply.
-    const batch = { clientId, seq: 1, operations: [{ type: "list/insert", path: "items", before: null,
+    const batch = { clientId, seq: 1, baseSeq: 0, operations: [{ type: "list/insert", path: "items", before: null,
       id: { bunchId: JSON.stringify([clientId, "items", 1]), counter: 0 }, value: item }] };
     assert.equal((await post(`${id}/batches`, batch)).status, 204);
   }
@@ -262,7 +262,7 @@ describe("createSyncHost", () => {
     const [first, second] = await host.use("doc", (server) => [server.openClient(), server.openClient()] as const);
     refusedWriter = first;
     const insert = (clientId: string, value: string) => ({
-      clientId, seq: 1, operations: [{ type: "list/insert", path: "items", before: null,
+      clientId, seq: 1, baseSeq: 0, operations: [{ type: "list/insert", path: "items", before: null,
         id: { bunchId: JSON.stringify([clientId, "items", 1]), counter: 0 }, value }],
     });
     const refused = insert(first, "retry");
@@ -428,7 +428,7 @@ describe("createSyncHost", () => {
     // A server-side edit, as a webhook might make: a session and its batch.
     await host.use("doc", (server) => {
       const clientId = server.openClient();
-      server.receive({ clientId, seq: 1, operations: [{ type: "list/insert", path: "items", before: null,
+      server.receive({ clientId, seq: 1, baseSeq: 0, operations: [{ type: "list/insert", path: "items", before: null,
         id: { bunchId: JSON.stringify([clientId, "items", 1]), counter: 0 }, value: "from the server" }] });
     });
     const decoder = new TextDecoder();

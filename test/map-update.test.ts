@@ -251,7 +251,7 @@ describe("contradictory typed Map operations", () => {
       const checkpoint = server.checkpoint();
       const entries: ServerLogEntry<Shape>[] = [];
       server.on("entry", (entry) => { entries.push(entry); });
-      const batch: Batch = { clientId, seq: 1, operations: [set, transform ? update : invalid] };
+      const batch: Batch = { clientId, seq: 1, baseSeq: 0, operations: [set, transform ? update : invalid] };
 
       assert.throws(() => boundary === "reject" ? server.reject(batch) : server.receive(batch),
         { name: "TypeError", message: /both set and removed: title/ });

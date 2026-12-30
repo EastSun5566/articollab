@@ -76,7 +76,7 @@ describe("Counter collection", () => {
     // Two writers that each stay in range can overflow together: a replay conflict, and the server refuses it.
     const other = createClient(Board, { clientId: server.openClient(), onBatch() {} });
     other.state.likes.add(1);
-    const otherBatch = wire({ clientId: other.checkpoint().clientId, seq: 1, operations: [{ type: "counter/add", path: "likes", delta: 1 }] });
+    const otherBatch = wire({ clientId: other.checkpoint().clientId, seq: 1, baseSeq: 0, operations: [{ type: "counter/add", path: "likes", delta: 1 }] });
     server.receive(decodeClientBatch(Board, otherBatch));
     assert.throws(() => server.receive(decodeClientBatch(Board, wire(batches[0]))),
       (error) => error instanceof CollectionConflictError && error.name === "CollectionConflictError" && /safe integer range/.test(error.message));
@@ -163,7 +163,7 @@ describe("CounterMap collection", () => {
 });
 
 describe("Counter wire format", () => {
-  const batch = (operation: unknown) => ({ clientId: "client-1", seq: 1, operations: [operation] });
+  const batch = (operation: unknown) => ({ clientId: "client-1", seq: 1, baseSeq: 0, operations: [operation] });
 
   it("decodes exact operations and refuses malformed ones", () => {
     assert.deepEqual(decodeClientBatch(Board, batch({ type: "counter/add", path: "likes", delta: -4 })).operations,

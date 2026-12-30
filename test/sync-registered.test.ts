@@ -18,7 +18,7 @@ function clientIdOf(body: unknown): string {
   return body.clientId;
 }
 const batch = (clientId: string, seq = 1) =>
-  ({ clientId, seq, operations: [{ type: "value/set", path: "count", value: seq }] });
+  ({ clientId, seq, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: seq }] });
 
 /** A handler whose saves are recorded; `user` header names the caller. */
 function setup(options: SyncHandlerOptions<Shape> = {}) {

@@ -494,7 +494,7 @@ describe("connectSync with a store", () => {
     const first = await connectSync(Board, { transport, pollInterval: 0, store });
     t.after(() => first.close());
     const peer = server.openClient();
-    server.receive({ clientId: peer, seq: 1, operations: [{ type: "value/set", path: "count", value: 1 }] });
+    server.receive({ clientId: peer, seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 1 }] });
     assert.equal(await first.sync(), false);
     assert.equal(first.status, "gap");
 

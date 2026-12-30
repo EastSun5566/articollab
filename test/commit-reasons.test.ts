@@ -154,7 +154,7 @@ describe("saved reasons", () => {
     assert.deepEqual(decodeServerCheckpoint(Files, json(replayOnly)), replayOnly);
     // A later edit replaces that retry record.
     const short = createServer(Files, { checkpoint, maxHistory: 1 });
-    short.receive({ clientId: doc.clientId, seq: 3, operations: [{ type: "map/set", path: "names", key: "a", value: "fine again" }] });
+    short.receive({ clientId: doc.clientId, seq: 3, baseSeq: 0, operations: [{ type: "map/set", path: "names", key: "a", value: "fine again" }] });
     assert.equal(Object.hasOwn(short.checkpoint(), "format"), false);
   });
 
