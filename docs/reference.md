@@ -4,7 +4,7 @@ Look up public APIs, data formats and sync rules. For a runnable example, start 
 
 ## Compatibility
 
-This reference describes [the development build](quick-start.md#run-the-development-build). If you installed 0.25.0 from npm, use the [0.25.0 reference](https://github.com/EastSun5566/articollab/blob/v0.25.0/docs/reference.md). Before 1.0, [APIs, sync protocols and saved data formats can change](upgrading.md#compatibility-before-10). Update every reader of a document before enabling [new operations](upgrading.md#enabling-new-operations).
+This reference follows `main` and includes the APIs added in 0.26.0. If you installed 0.25.0 from npm, use the [0.25.0 reference](https://github.com/EastSun5566/articollab/blob/v0.25.0/docs/reference.md). Before 1.0, [APIs, sync protocols and saved data formats can change](upgrading.md#compatibility-before-10). Update every reader of a document before enabling [new operations](upgrading.md#enabling-new-operations).
 
 Numeric options, indices and counts follow one rule: a non-number throws `TypeError`, and a number that is out of range or not an integer throws `RangeError`. Size and count limits are named `max*`, and objects that hold connections, locks or storage are released with `close()`.
 

@@ -7,7 +7,7 @@ Add the `ArticollabText` extension to [Tiptap](https://tiptap.dev) to edit share
 Use Tiptap 3.
 
 ```sh
-pnpm add @articollab/core @articollab/sync @articollab/tiptap @tiptap/core @tiptap/pm @tiptap/starter-kit
+pnpm add --save-exact @articollab/core@0.26.0 @articollab/sync@0.26.0 @articollab/tiptap@0.26.0 @tiptap/core @tiptap/pm @tiptap/starter-kit
 ```
 
 For a complete app, copy the [Tiptap and React starter](https://github.com/EastSun5566/articollab/tree/main/templates/tiptap-react#readme).
@@ -200,7 +200,7 @@ See [ProseMirror](prosemirror.md#images-rules-and-other-leaf-nodes) for how such
 
 ## Tables
 
-For tables, [build from source](quick-start.md#run-the-development-build) so the editor binding and `@articollab/core/tables` come from the same checkout. The npm packages at 0.25.0 lack table support.
+Tables require 0.26.0 or later. Use matching versions of the editor binding and `@articollab/core`.
 
 Tiptap's TableKit edits the [tables](tables.md) of `defineTables()`. Declare them in the document, with a `table` embed in the Text, and pass the same `tables` to the extension:
 

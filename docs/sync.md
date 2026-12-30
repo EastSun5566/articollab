@@ -4,7 +4,11 @@ Connect a writer to a server over HTTP or WebSocket. The sync client sends edits
 
 ## Install
 
-This guide uses protocol 4 and `flushLocal()`. To run it, [build from source](quick-start.md#run-the-development-build) and use the same build on both ends.
+Use the same version on both ends. This guide uses protocol 4 and `flushLocal()`, introduced in 0.26.0.
+
+```sh
+pnpm add --save-exact @articollab/core@0.26.0 @articollab/sync@0.26.0
+```
 
 For npm 0.25.0, follow the [0.25.0 sync guide](https://github.com/EastSun5566/articollab/blob/v0.25.0/docs/sync.md). Its clients use protocols 2 and 3 and have no `flushLocal()` method.
 
@@ -416,7 +420,7 @@ The store restores the same writer and pending edits after a reload. If another 
 
 ### Switch documents without losing the last edit
 
-`flushLocal()` requires a [build after 0.25.0](quick-start.md#run-the-development-build). Stop accepting edits while you switch. With a `store` or `save` configured, wait for the latest local checkpoint before closing the old document. This works offline, even while a network request is waiting.
+Stop accepting edits while you switch. With a `store` or `save` configured, wait for the latest local checkpoint before closing the old document. This works offline, even while a network request is waiting.
 
 ```ts
 await sync.flushLocal();

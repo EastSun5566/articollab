@@ -5,7 +5,7 @@ Connect a [ProseMirror](https://prosemirror.net) editor to a shared [Text](colle
 ## Install
 
 ```sh
-pnpm add @articollab/core @articollab/sync @articollab/prosemirror \
+pnpm add --save-exact @articollab/core@0.26.0 @articollab/sync@0.26.0 @articollab/prosemirror@0.26.0 \
   prosemirror-commands prosemirror-keymap prosemirror-model prosemirror-schema-basic \
   prosemirror-schema-list prosemirror-state prosemirror-view
 ```
@@ -226,7 +226,7 @@ const mapping: TextMapping = { ...basicMapping, embeds: { image: { node: "image"
 
 ## Tables
 
-For tables, [build from source](quick-start.md#run-the-development-build) so the editor binding and `@articollab/core/tables` come from the same checkout. The npm packages at 0.25.0 lack table support.
+Tables require 0.26.0 or later. Use matching versions of the editor binding and `@articollab/core`.
 
 Several people can edit a table at once, also its rows and columns. [Tables](tables.md) explains how that works, how to change one from your code, and what a table cannot do. For the editor, declare the tables in the document:
 

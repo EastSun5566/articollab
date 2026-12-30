@@ -8,10 +8,10 @@ Use Node.js 24 or later. Set `"type": "module"` in your project's `package.json`
 
 ## Install and run
 
-This example works with both the [0.25.0 release](https://github.com/EastSun5566/articollab/tree/v0.25.0/docs) and the development build. For a standalone project, install the published core package.
+Use matching Articollab versions across your app. These examples target 0.26.0. If it is not yet on npm, [build from source](#run-the-development-build) or follow the [0.25.0 guides](https://github.com/EastSun5566/articollab/tree/v0.25.0/docs).
 
 ```sh
-pnpm add --save-exact @articollab/core@0.25.0
+pnpm add --save-exact @articollab/core@0.26.0
 ```
 
 Save this example as `score.ts` and run `node score.ts`.
@@ -74,7 +74,7 @@ This example sets a score. To add to a score that several writers share, use a [
 
 ## Run the development build
 
-The guides on this site follow `main`. To try features added after 0.25.0, including [tables](tables.md) and [sync protocol 4](sync.md), build the packages together. Use Node.js 24 or later and the pnpm version in `package.json`.
+To try unreleased changes on `main`, build the packages together. Use Node.js 24 or later and the pnpm version in `package.json`.
 
 ```sh
 git clone https://github.com/EastSun5566/articollab.git

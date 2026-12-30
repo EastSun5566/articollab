@@ -2,6 +2,27 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [0.26.0](https://github.com/EastSun5566/articollab/compare/v0.25.0...v0.26.0) (2026-12-30)
+
+### ⚠ BREAKING CHANGES
+
+* Deploy clients and servers together. HTTP requests and WebSocket upgrades require [sync protocol 4](docs/upgrading.md#sync-protocol-4-after-025). Version 0.25 cannot connect to 0.26. A protocol mismatch stops sync and leaves pending edits intact ([#256](https://github.com/EastSun5566/articollab/pull/256)).
+* Create schemas and documents with `defineDocument()`, `createClient()` and `createServer()`. Their return types are now type-only exports. Direct construction, subclassing and `instanceof` checks through the package exports no longer work ([#254](https://github.com/EastSun5566/articollab/pull/254), [#258](https://github.com/EastSun5566/articollab/pull/258)).
+* Custom writers must supply `ClientBatch.baseSeq`, the last server sequence applied when creating the batch. The built-in client already does this. Pending edits, replay entries and log entries without it fail decoding. Keep the original data for recovery with its original build ([#259](https://github.com/EastSun5566/articollab/pull/259)).
+* `SyncTransport.submit` can return catch-up data. Wrappers typed to return `Promise<void>` can await the result or widen their return type ([#247](https://github.com/EastSun5566/articollab/pull/247)).
+
+### Features
+
+* Edit [tables](docs/tables.md) collaboratively with `defineTables()` from `@articollab/core/tables`, including in ProseMirror and Tiptap.
+* Call [`flushLocal()`](docs/sync.md) to wait for local saves before switching documents, even while offline ([#237](https://github.com/EastSun5566/articollab/pull/237)).
+* HTTP submissions can return missing commits in the same response, saving a round trip during offline catch-up ([#247](https://github.com/EastSun5566/articollab/pull/247)).
+
+### Bug Fixes
+
+* Undo and redo preserve paragraph boundaries and typing alongside moved paragraphs, including empty paragraphs and moves at the start of the document ([#230](https://github.com/EastSun5566/articollab/pull/230), [#249](https://github.com/EastSun5566/articollab/pull/249), [#250](https://github.com/EastSun5566/articollab/pull/250)).
+* Counter undo accounts for the changes the server kept. Offline undo and redo count each change once ([#232](https://github.com/EastSun5566/articollab/pull/232)). Redo of pending actions uses the submitted arguments ([#238](https://github.com/EastSun5566/articollab/pull/238)).
+* Closing a sync client preserves queued local edits. Retries that share a failed server save now report that failure ([#234](https://github.com/EastSun5566/articollab/pull/234), [#237](https://github.com/EastSun5566/articollab/pull/237)).
+
 ## [0.25.0](https://github.com/EastSun5566/articollab/compare/v0.24.0...v0.25.0) (2026-12-26)
 
 ### Upgrading from 0.24
