@@ -12,7 +12,7 @@ When handling `WireDecodeError`, use its `name`, JSON Pointer `path`, `code` and
 
 ## Public API
 
-Import from `"@articollab/core"`, [`defineTables()`](#tables) from `"@articollab/core/tables"` and [`testRules()`](#testing-the-rules) from `"@articollab/core/testing"`; internal modules and example helpers are not package entrypoints. Create documents with `createClient()` and `createServer()`. Their return types, `ClientDocument` and `ServerDocument`, are type-only exports.
+Import from `"@articollab/core"`, [`defineTables()`](#tables) from `"@articollab/core/tables"` and [`testRules()`](#testing-the-rules) from `"@articollab/core/testing"`; internal modules and example helpers are not package entrypoints. Define a schema with `defineDocument()` and create documents with `createClient()` and `createServer()`. Their return types, `DocumentSchema`, `ClientDocument` and `ServerDocument`, are type-only exports. The `@articollab/core/adapter` entry point is for sync and editor bindings.
 
 | API | Purpose |
 | --- | --- |

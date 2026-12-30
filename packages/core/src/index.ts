@@ -2,7 +2,7 @@ export {
   counter,
   counterMap,
   defineDocument,
-  DocumentSchema,
+  type DocumentSchema,
   list,
   SchemaVersionError,
   type DocumentOptions,

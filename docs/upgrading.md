@@ -47,6 +47,8 @@ If your app inspects URLs, match the route by pathname and preserve the query wh
 
 ## Creating documents after 0.25
 
+Create schemas with `defineDocument(definition, { version, user })`. Import `DocumentSchema` as a type. Direct construction and `instanceof DocumentSchema` are no longer available from the package.
+
 Use `createClient(schema, options)` and `createServer(schema, options)` in place of `new ClientDocument(...)` and `new ServerDocument(...)`. The two document names remain available through `import type`. Code that subclasses these classes or uses them with `instanceof` loses the runtime exports.
 
 ## Upgrading from 0.24 to 0.25
