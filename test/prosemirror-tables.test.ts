@@ -8,7 +8,7 @@ import { EditorState, TextSelection } from "prosemirror-state";
 import { createClient, defineDocument, text } from "@articollab/core";
 import { defineTables } from "@articollab/core/tables";
 import { basicMapping, resolveSelection, selectionCursors, setHighlights, setRemoteSelections, textSync, textToDoc } from "@articollab/prosemirror";
-import { editorSchema } from "./prosemirror-helpers.ts";
+import { editorSchema, imageMapping } from "./prosemirror-helpers.ts";
 import {
   cellBefore, makeCell, makeTable, network, plainTableSchema, PT, show, tables, tableSchema, Tabled, type Writer,
 } from "./prosemirror-tables-helpers.ts";
@@ -94,6 +94,56 @@ describe("tables in the editor", () => {
     shows("top [twoone next]", a, b);
     a.at(0, 0, 3).type("+");
     shows("top [two+one next]", a, b);
+  });
+
+  it("preserves the other writer's bold suffix when setText changes only the first paragraph", () => {
+    const [a, b] = two([[""]]);
+    a.at(0, 0).run(toggleMark(tableSchema.marks.strong!));
+    a.type("B");
+    b.at(0, 0).type("A");
+    shows("top [A¶B]", a, b);
+    const cell = (writer: Writer) => tableOf(writer).firstChild!.firstChild!;
+    assert.equal(cell(b).lastChild!.toString(), 'paragraph(strong("B"))');
+    const table = tables.open(b.doc.state, idOf(tableOf(b)));
+    table.setText(table.rows[0]!, table.columns[0]!, "X\nB");
+    shows("top [X¶B]", a, b);
+    assert.equal(cell(net.writer()).lastChild!.toString(), 'paragraph(strong("B"))');
+    table.setText(table.rows[0]!, table.columns[0]!, "XB");
+    shows("top [XB]", a, b);
+    assert.equal(cell(net.writer()).firstChild!.toString(), 'paragraph("X", strong("B"))');
+  });
+
+  it("preserves the other writer's image when setText changes only the first paragraph", () => {
+    net = network(tableSchema, imageMapping);
+    const a = net.writer(), b = net.writer();
+    a.type("top");
+    a.view.dispatch(a.state.tr.insert(a.state.doc.content.size, makeTable([[""]])));
+    net.sync();
+    a.at(0, 0).type("B");
+    a.view.dispatch(a.state.tr.replaceSelectionWith(tableSchema.nodes.image!.create({ src: "test.png" })));
+    b.at(0, 0).type("A");
+    shows("top [A¶B]", a, b);
+    const last = (writer: Writer) => tableOf(writer).firstChild!.firstChild!.lastChild!.lastChild!;
+    assert.equal(last(b).type.name, "image");
+    const table = tables.open(b.doc.state, idOf(tableOf(b)));
+    const row = table.rows[0]!, column = table.columns[0]!;
+    table.setText(row, column, table.text(row, column).replace("A", "X"));
+    shows("top [X¶B]", a, b);
+    const checkImage = () => {
+      const image = last(net.writer());
+      assert.equal(image.type.name, "image");
+      assert.equal(image.attrs.src, "test.png");
+    };
+    checkImage();
+    table.setText(row, column, table.text(row, column).replace("\n", ""));
+    shows("top [XB]", a, b);
+    checkImage();
+    b.history.undo();
+    shows("top [X¶B]", a, b);
+    checkImage();
+    b.history.redo();
+    shows("top [XB]", a, b);
+    checkImage();
   });
 
   it("keeps joined paragraphs in their cell when a third writer starts another cell before the first edit lands", () => {

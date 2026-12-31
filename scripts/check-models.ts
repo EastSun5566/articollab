@@ -53,11 +53,22 @@ async function check(jar: string, model: string, constants: Readonly<Record<stri
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
 
-const VIOLATED = 12; // TLC's exit status for an invariant that does not hold.
 const jar = await tools();
-const lease = await check(jar, "Lease");
-assert.equal(lease.status, 0, lease.output);
-console.log(`Lease holds: ${/^\d+ states generated.*$/m.exec(lease.output)?.[0]}`);
-const unlocked = await check(jar, "Lease", { Locks: "FALSE" });
-assert.equal(unlocked.status, VIOLATED, unlocked.output);
-console.log("Lease without FOR UPDATE breaks, as it should.");
+
+for (const model of ["Lease", "GroupCommit"]) {
+  const result = await check(jar, model);
+  assert.equal(result.status, 0, result.output);
+  console.log(`${model} holds: ${/^\d+ states generated.*$/m.exec(result.output)?.[0]}`);
+}
+
+// Check the named failure too, so an unrelated violation cannot pass a negative test.
+for (const guard of ["Locks", "CheckOwner"]) {
+  const result = await check(jar, "Lease", { [guard]: "FALSE" });
+  assert.equal(result.status, 13, result.output); // TLC action property violation.
+  assert.match(result.output, /Action property OnlyHolderWrites is violated/, result.output);
+  console.log(`Lease without ${guard} violates OnlyHolderWrites, as expected.`);
+}
+const retry = await check(jar, "GroupCommit", { CheckGroupStart: "FALSE" });
+assert.equal(retry.status, 12, retry.output); // TLC invariant violation.
+assert.match(retry.output, /Invariant SuccessSaved is violated/, retry.output);
+console.log("A retry compared with the previous request violates SuccessSaved, as expected.");
