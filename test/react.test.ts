@@ -203,7 +203,36 @@ describe("useTextDelta and useTextBlocks", () => {
   });
 });
 
+describe("shallowEqual", () => {
+  it("only compares arrays and plain objects by their own keys", () => {
+    const key = Symbol("title");
+    assert.equal(shallowEqual({ [key]: "Milk" }, { [key]: "Tea" }), false);
+    assert.equal(shallowEqual({ __proto__: null, title: "Milk" }, { title: "Milk" }), true);
+    assert.equal(shallowEqual([], {}), false);
+    assert.equal(shallowEqual([], new Array<unknown>(1)), false);
+    assert.equal(shallowEqual(new Array<unknown>(1), [undefined]), false);
+  });
+
+  it("compares other objects by identity", () => {
+    const titles = new Set(["Milk"]);
+    assert.equal(shallowEqual(titles, titles), true);
+    assert.equal(shallowEqual(titles, new Set(["Milk"])), false);
+    assert.equal(shallowEqual(new Map(), {}), false);
+    assert.equal(shallowEqual(new Map(), new Map([["a", 1]])), false);
+    assert.equal(shallowEqual(new Date(0), new Date(1)), false);
+  });
+});
+
 describe("useDocument", () => {
+  it("updates a Set returned by a selector when the selected values change", (t) => {
+    const { doc } = network().writer();
+    const titles = probe(() => useDocument(doc, (state) => new Set(state.items.toArray().map((item) => item.title))));
+    render(t, createElement(titles.Probe));
+    assert.deepEqual(titles.last, new Set());
+    act(() => { doc.state.items.insert(0, { title: "Milk", done: false }); });
+    assert.deepEqual(titles.last, new Set(["Milk"]));
+  });
+
   it("re-renders only when the selected result changes, with an inline selector", (t) => {
     const doc = network().writer().doc;
     const done = probe(() => useDocument(doc, (state) => state.items.toArray().filter((todo) => todo.done).length));
