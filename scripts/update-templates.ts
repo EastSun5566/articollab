@@ -1,10 +1,9 @@
-// Installs a published Articollab release in every starter under templates/: raises each
-// `@articollab/*` range to `^<version>` and updates the starter's lockfile to match.
+// Pin every starter's Articollab dependencies to the same release, even on a fresh
+// install without the starter's lockfile.
 //
 //   node scripts/update-templates.ts <version>
 //
-// The starters install from npm, so the version must already be published. Prints the starters it
-// changed, one per line; prints nothing when every starter already asks for this version.
+// Use a published version. The workflow reads one changed starter path per output line.
 
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -13,10 +12,7 @@ import { fileURLToPath } from "node:url";
 
 const STABLE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
-/**
- * The manifest text with every `@articollab/*` dependency at `^version`, or `undefined` when they
- * already are. Other fields, their order and the two-space formatting stay as they were.
- */
+/** Return the updated manifest, or `undefined` if all Articollab dependencies already match. */
 export function templateManifest(text: string, version: string): string | undefined {
   if (!STABLE_VERSION.test(version)) throw new RangeError(`Expected a stable version such as 1.2.3: ${version}`);
   const manifest = JSON.parse(text) as Record<string, unknown>; // oxlint-disable-line typescript/no-unsafe-type-assertion -- package.json is a JSON object; fields are checked before use.
@@ -24,9 +20,9 @@ export function templateManifest(text: string, version: string): string | undefi
   for (const field of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
     const dependencies = manifest[field];
     if (typeof dependencies !== "object" || dependencies === null) continue;
-    for (const [name, range] of Object.entries(dependencies)) {
-      if (!name.startsWith("@articollab/") || range === `^${version}`) continue;
-      Reflect.set(dependencies, name, `^${version}`);
+    for (const [name, current] of Object.entries(dependencies)) {
+      if (!name.startsWith("@articollab/") || current === version) continue;
+      Reflect.set(dependencies, name, version);
       changed = true;
     }
   }
@@ -42,7 +38,7 @@ function main(version: string | undefined): void {
     const next = templateManifest(readFileSync(path, "utf8"), version);
     if (next === undefined) continue;
     writeFileSync(path, next);
-    // Resolves only what the new ranges need; the rest of the lockfile keeps its versions.
+    // Keep unrelated versions in the lockfile.
     execFileSync("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"],
       { cwd: directory, stdio: ["ignore", "ignore", "inherit"] });
     console.log(`templates/${entry.name}`);
