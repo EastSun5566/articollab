@@ -17,6 +17,8 @@ Keep a backup of the previous deployment. Use an isolated copy of your app and i
 
 Record any lost, duplicated or unexpected edits. Stop the rollout if a check fails. A successful trial covers only the builds, data and workflows you tested.
 
+[Share a trial report](https://github.com/EastSun5566/articollab/issues/new?template=release-trial.yml) to help plan the [1.0 release](https://github.com/EastSun5566/articollab/issues/89). Include the results of the steps you tried, even if you stopped early. Use invented examples in public reports. Keep checkpoints, logs, session IDs and private data out of the issue. [Report suspected vulnerabilities privately](https://github.com/EastSun5566/articollab/security/advisories/new).
+
 ## Enabling new operations
 
 Deploy the tested build before using a new operation. An older reader can reject it even in a pending batch, retry record or history.
