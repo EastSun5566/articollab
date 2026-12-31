@@ -174,9 +174,7 @@ describe("action fuzz", () => {
     }
     send();
     for (let left = 100; left > 0 && undo.undo(); left--) send();
-    // Undoing a move of a paragraph whose attributes the same step changed can leave them on the first one, as for plain edits.
-    const { blocks: _blocks, ...content } = view(doc.state), { blocks: _none, ...nothing } = empty;
-    assert.deepEqual(content, nothing, `seed ${seed}`);
+    assert.deepEqual(view(doc.state), empty, `seed ${seed}`);
   });
   it("undid actions before the server answered", () => { assert.ok(undos > 0); });
 });
