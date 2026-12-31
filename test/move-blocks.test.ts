@@ -54,6 +54,84 @@ function build(seed: number, count: number, onBatch: (batch: ClientBatch<Documen
 }
 
 describe("Text moveBlocks", () => {
+  for (const change of ["heading", "bold", "image"]) {
+    for (const order of ["before", "after"]) {
+      it(`undoes and redoes the ${change} edit made ${order} a move in the same transaction`, () => {
+        for (const count of [2, 3, 4]) {
+          for (let from = 0; from < count; from++) for (let to = 0; to <= count; to++) {
+            if (to === from || to === from + 1) continue;
+            for (let paragraph = 0; paragraph < count; paragraph++) {
+              const doc = createClient(Doc, { clientId: "writer", onBatch() {} }), { body } = doc.state;
+              body.insert(0, Array.from("ABCD".slice(0, count)).join("\n"));
+              if (change === "image") {
+                for (let i = count - 1; i >= 0; i--) body.insertEmbed(body.blocks()[i]!.index, "image", "old.png");
+              }
+              const before = paragraphs(doc);
+              const history = createUndoManager(doc, { captureTimeout: 0 });
+              const edit = () => {
+                const index = body.blocks()[paragraph]!.index;
+                if (change === "heading") body.formatBlocks(index, 0, "heading", 1);
+                else if (change === "bold") body.format(index, 1, "bold", true);
+                else body.setEmbed(index, "new.png");
+              };
+              doc.transact(() => {
+                if (order === "before") edit();
+                body.moveBlocks(from, 1, to);
+                if (order === "after") edit();
+              });
+              const after = paragraphs(doc), name = JSON.stringify({ count, from, to, paragraph });
+              for (const [direction, expected] of [["undo", before], ["redo", after], ["undo", before]] as const) {
+                assert.equal(history[direction](), true, name);
+                assert.deepEqual(paragraphs(doc), expected, `${direction} ${name}`);
+              }
+            }
+          }
+        }
+      });
+    }
+  }
+
+  it("keeps a peer’s changes on a moved paragraph while reverting only the grouped edits", () => {
+    const server = createServer(Doc), batches: ClientBatch<DocumentOperation<Shape>>[] = [];
+    const connect = () => createClient(Doc, { clientId: server.openClient(), onBatch(batch) { batches.push(batch); } });
+    const doc = connect(), peer = connect(), { body } = doc.state;
+    const sync = () => {
+      for (const batch of batches.splice(0)) {
+        const { commit } = server.receive(batch);
+        doc.receive(commit);
+        peer.receive(commit);
+      }
+    };
+    body.insert(0, "A\nB");
+    body.insertEmbed(1, "image", "old.png");
+    const history = createUndoManager(doc, { captureTimeout: 0 });
+    const end = history.startGroup();
+    body.format(0, 1, "bold", true);
+    body.format(0, 1, "link", "mine");
+    body.formatBlocks(0, 0, "heading", 1);
+    body.setEmbed(1, "mine.png");
+    body.moveBlocks(0, 1, 2);
+    end();
+    sync();
+    peer.transact(() => {
+      peer.state.body.format(2, 1, "link", "theirs");
+      peer.state.body.formatBlocks(2, 0, "list", "bullet");
+      peer.state.body.setEmbed(3, "theirs.png");
+    });
+    sync();
+    const after = paragraphs(doc);
+    assert.equal(history.undo(), true);
+    assert.deepEqual(body.attributesAt(0), { link: "theirs" });
+    assert.deepEqual(body.blockAt(0), { list: "bullet" });
+    assert.deepEqual(body.embedAt(1), { image: "theirs.png" });
+    sync();
+    assert.deepEqual(paragraphs(peer), paragraphs(doc));
+    assert.equal(history.redo(), true);
+    sync();
+    assert.deepEqual(paragraphs(peer), after);
+    assert.deepEqual(paragraphs(doc), after);
+  });
+
   it("is undone and redone exactly, also past empty paragraphs", () => {
     const texts = (count: number): string[][] =>
       count === 0 ? [[]] : texts(count - 1).flatMap((lines) => ["", "ABCD"[count - 1]!].map((line) => [...lines, line]));

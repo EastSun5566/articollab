@@ -2,6 +2,7 @@
 // it keeps; and writers with pending actions converge.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 
 import {
   CollectionConflictError, createClient, createServer, createUndoManager, defineActions, defineDocument, list, map, text,
@@ -65,16 +66,19 @@ const { script } = defineActions(Page, {
 const actions: Readonly<Record<string, Action<Shape>>> = { script };
 
 describe("action fuzz", () => {
-  let agreed = 0, changed = 0;
+  let withoutPeerWrite = 0, peerWrites = 0, changedOperations = 0, changedViews = 0;
   for (const seed of fuzzSeeds(400)) it(`commits the content of the server's run, and all sent IDs when both runs agree seed=${seed}`, () => {
     const server = createServer(Page, { actions }), twin = createServer(Page);
-    const both = (edit: (state: State) => void) => { server.write(edit); twin.write(edit); };
+    const both = (edit: (state: State) => void) => {
+      const { commit } = server.write(edit);
+      twin.write(edit);
+      return commit !== undefined;
+    };
     const run = (state: State, from: number, steps: number) => { script.run(state, { seed: from, steps }, { user: undefined, refuse() { throw new Error("not used"); } }); };
     both((state) => { run(state, seed + 5000, 8); });
     const outbox: Batch[] = [];
     const doc = createClient(Page, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { outbox.push(batch); } });
-    const peer = seed % 3 !== 0;
-    if (peer) both((state) => { run(state, seed + 9000, 1 + seed % 3); });
+    const peerWrote = seed % 3 !== 0 && both((state) => { run(state, seed + 9000, 1 + seed % 3); });
     doc.act(script, { seed, steps: 1 + seed % 12 });
     if (outbox.length === 0) return;
     const mine = view(doc.state);
@@ -83,18 +87,27 @@ describe("action fuzz", () => {
     const expected = view(createClient(Page, { clientId: "reader", snapshot: twin.snapshot(), onBatch() {} }).state);
     for (const later of server.commitsSince(doc.checkpoint().snapshot.serverSeq)!) doc.receive(later);
     assert.deepEqual(view(doc.state), expected, `seed ${seed}`);
-    if (!peer) {
+    // A peer can make no edits, or the action can overwrite what it wrote.
+    // Compare the actual operations and visible results separately.
+    const sent = outbox[0]!.operations.map((operation) => {
+      if (!("copyOf" in operation)) return operation;
+      const { copyOf: _copyOf, ...rest } = operation;
+      return rest;
+    });
+    if (!peerWrote) {
       assert.deepEqual(expected, mine);
-      // `copyOf` stays out of commits.
-      assert.deepEqual(commit.operations, outbox[0]!.operations.map((operation) => {
-        if (!("copyOf" in operation)) return operation;
-        const { copyOf: _copyOf, ...rest } = operation;
-        return rest;
-      }), `seed ${seed}`);
-      agreed++;
-    } else changed++;
+      assert.deepEqual(commit.operations, sent);
+      withoutPeerWrite++;
+    } else {
+      peerWrites++;
+      if (!isDeepStrictEqual(commit.operations, sent)) changedOperations++;
+      if (!isDeepStrictEqual(expected, mine)) changedViews++;
+    }
   });
-  it("agreed with the page in some runs, and not in others", () => { assert.ok(agreed > 0 && changed > 0, `${agreed} agreed, ${changed} changed`); });
+  it("covers peer edits that change the committed operations and the visible result", (t) => {
+    t.diagnostic(JSON.stringify({ withoutPeerWrite, peerWrites, changedOperations, changedViews }));
+    assert.ok(withoutPeerWrite > 0 && changedOperations > 0 && changedViews > 0);
+  });
 
   let hidden = 0, refused = 0;
   for (const knows of ["all", "half"]) for (const seed of fuzzSeeds(25)) it(`converges with writers mostly offline, when the server knows ${knows} of the actions seed=${seed}`, () => {
@@ -150,7 +163,7 @@ describe("action fuzz", () => {
   });
   it("had pending work that stopped fitting", () => { assert.ok(hidden + refused > 0); });
 
-  let undos = 0;
+  let earlyUndos = 0;
   // 50663 left a line break after undoing a step with multiple moves.
   const undoSeeds = fuzzSeeds([...Array.from({ length: 300 }, (_, i) => i + 1), 50663]);
   for (const more of [false, true]) for (const seed of undoSeeds) it(`undoes everything one writer did offline, when the server did ${more ? "more than" : "the same as"} the page seed=${seed}`, () => {
@@ -169,14 +182,18 @@ describe("action fuzz", () => {
       // An edit made on top of what an unfinished undo wrote goes back to that: here each is finished first.
       if (more && (kind < 5 || kind === 8)) send();
       if (kind < 5) doc.act(script, { seed: next(100_000), steps: 1 + next(3) });
-      else if (kind < 8) { if (undo.undo()) undos++; } else if (kind === 8) undo.redo();
+      else if (kind < 8) {
+        const pending = outbox.at(-1)?.action !== undefined;
+        if (undo.undo() && pending) earlyUndos++;
+      } else if (kind === 8) undo.redo();
       else send(1 + next(3));
     }
     send();
     for (let left = 100; left > 0 && undo.undo(); left--) send();
-    // Undoing a move of a paragraph whose attributes the same step changed can leave them on the first one, as for plain edits.
-    const { blocks: _blocks, ...content } = view(doc.state), { blocks: _none, ...nothing } = empty;
-    assert.deepEqual(content, nothing, `seed ${seed}`);
+    assert.deepEqual(view(doc.state), empty, `seed ${seed}`);
   });
-  it("undid actions before the server answered", () => { assert.ok(undos > 0); });
+  it("undid actions before the server answered", (t) => {
+    t.diagnostic(`${earlyUndos} successful undos immediately following a pending action`);
+    assert.ok(earlyUndos > 0);
+  });
 });
