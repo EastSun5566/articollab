@@ -2,7 +2,7 @@
 
 Articollab lets people edit the same document in a TypeScript app. Each client shows its own edits immediately. The server puts edits in order and can accept, change or reject them.
 
-These guides follow `main`. The [quick start](quick-start.md) targets 0.26.1. If you use 0.25.0, follow the [0.25.0 guides](https://github.com/EastSun5566/articollab/tree/v0.25.0/docs).
+These guides follow `main`. The [quick start](quick-start.md) targets 0.26.1. If you use 0.26.0, follow the [0.26.0 guides](https://github.com/EastSun5566/articollab/tree/v0.26.0/docs).
 
 ## When to use it
 

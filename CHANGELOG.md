@@ -2,11 +2,14 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
-## [0.26.1](https://github.com/EastSun5566/articollab/compare/v0.26.0...v0.26.1) (2026-12-30)
+## [0.26.1](https://github.com/EastSun5566/articollab/compare/v0.26.0...v0.26.1) (2026-12-31)
 
 ### Bug Fixes
 
-* **tables:** Joining paragraphs in an editor or with `setText()` now keeps text in its cell even when two writers fill the same empty cell and a third fills another. Update all writers to prevent this issue. The fix cannot restore text that already moved ([#262](https://github.com/EastSun5566/articollab/pull/262)).
+* **Tables** — Joining paragraphs now keeps text in the right cell when two writers fill the same empty cell and a third fills another. Update all writers. This fix cannot restore text that already moved ([#262](https://github.com/EastSun5566/articollab/pull/262)).
+* **Tables** — `setText()` keeps independent edits to other paragraphs in the same cell. Joining paragraphs preserves inline formatting and images in the text that remains ([#265](https://github.com/EastSun5566/articollab/pull/265)).
+* **Undo** — Undoing several paragraph moves in one step restores the original paragraph breaks. Undo also reverts formatting and image edits grouped with a move while keeping later changes by other writers ([#264](https://github.com/EastSun5566/articollab/pull/264), [#268](https://github.com/EastSun5566/articollab/pull/268)).
+* **React** — The default selector comparison now detects new `Set`, `Map`, `Date` and class instances by reference. It also checks symbol keys and the length of sparse arrays ([#266](https://github.com/EastSun5566/articollab/pull/266)).
 
 ## [0.26.0](https://github.com/EastSun5566/articollab/compare/v0.25.0...v0.26.0) (2026-12-30)
 
