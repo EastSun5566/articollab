@@ -256,7 +256,7 @@ The workflow builds from the tag and checks that `main` differs only in the rele
 
 ### Update the starters
 
-The starters in `templates/` install Articollab from npm with their own lockfiles. After a stable release publishes, the **Update starters** workflow raises their `@articollab/*` ranges to the new version, updates their lockfiles and opens a pull request. It starts CI on that pull request, which checks, tests and builds each starter. Beta releases leave the starters alone.
+The starters in `templates/` install Articollab from npm with their own lockfiles. After a stable release publishes, the **Update starters** workflow pins their `@articollab/*` dependencies to the exact release version, updates their lockfiles and opens a pull request. It starts CI on that pull request, which checks, tests and builds each starter. Beta releases leave the starters alone.
 
 If the starters need code changes for the release, push them to that pull request. To make the same change by hand, run:
 
