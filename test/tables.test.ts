@@ -301,6 +301,40 @@ describe("a table with several writers", () => {
     assert.deepEqual(ann.table.toArray(), [["one\ntwo", ""]]);
   });
 
+  for (const first of ["Ann", "Bob"]) it(`keeps edits to different paragraphs independent when ${first} sends first`, () => {
+    const server = createNote(["1"], ["a"]), ann = connect(server), bob = connect(server);
+    ann.table.setText("1", "a", "B");
+    bob.table.setText("1", "a", "A");
+    sync(ann, bob);
+    assert.equal(ann.table.text("1", "a"), "A\nB");
+    assert.equal(bob.table.text("1", "a"), "A\nB");
+    bob.table.setText("1", "a", "X\nB");
+    ann.table.setText("1", "a", "A\nY");
+    if (first === "Ann") sync(ann, bob);
+    else sync(bob, ann);
+    for (const writer of [ann, bob, connect(server)]) {
+      assert.equal(writer.table.text("1", "a"), "X\nY");
+    }
+  });
+
+  it("keeps blank paragraphs when changing independently started runs", () => {
+    for (const value of ["A\n", "\n😀", "A\n\n😀", "\n", "", "A😀"]) {
+      const server = createNote(["1"], ["a"]), ann = connect(server), bob = connect(server);
+      ann.table.setText("1", "a", "😀");
+      bob.table.setText("1", "a", "A");
+      sync(ann, bob);
+      ann.table.setText("1", "a", value);
+      sync(ann, bob);
+      assert.equal(bob.table.text("1", "a"), value);
+      ann.history.undo();
+      sync(ann, bob);
+      assert.equal(bob.table.text("1", "a"), "A\n😀");
+      ann.history.redo();
+      sync(ann, bob);
+      assert.equal(connect(server).table.text("1", "a"), value);
+    }
+  });
+
   it("keeps setText in its cell when a third writer starts another cell before the first edit lands", () => {
     const server = createNote(["1"], ["a", "b"]);
     const ann = connect(server), bob = connect(server), cy = connect(server);
