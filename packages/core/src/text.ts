@@ -1370,6 +1370,9 @@ function* textOperationIds(operation: TextOperation): IterableIterator<Readonly<
   } else if (operation.type === "text/embed" || operation.type === "text/set") yield operation.id;
 }
 
+/** For local undo, the break that replaced the text start when this insertion copied it. */
+export const startSwaps = new WeakMap<TextInsertOperation, Readonly<ElementId>>();
+
 /** Internal mutable API wrapper around a persistent TextState. */
 export class RuntimeText implements Text<MarkShape, BlockShape, EmbedShape> {
   private current: TextState;
@@ -1730,6 +1733,7 @@ export class RuntimeText implements Text<MarkShape, BlockShape, EmbedShape> {
         this.beforeMutation();
         const operation = freezeTextOperation({ type: "text/insert", path: this.path, before,
           id: this.idGenerator.generateAfter(before, run.length), value, ...(copyOf.length === 0 ? {} : { copyOf }) });
+        if (copyOf.some(({ start }) => start === null)) startSwaps.set(operation, index === 0 ? deleted.at(-1)! : deleted[0]!);
         this.current = this.current.insert(operation);
         this.mutate(operation);
         for (let offset = 0; offset < run.length; offset++) inserted.push({ bunchId: operation.id.bunchId, counter: operation.id.counter + offset });

@@ -151,7 +151,9 @@ describe("action fuzz", () => {
   it("had pending work that stopped fitting", () => { assert.ok(hidden + refused > 0); });
 
   let undos = 0;
-  for (const more of [false, true]) for (const seed of fuzzSeeds(300)) it(`undoes everything one writer did offline, when the server did ${more ? "more than" : "the same as"} the page seed=${seed}`, () => {
+  // 50663 left a line break after undoing a step with multiple moves.
+  const undoSeeds = fuzzSeeds([...Array.from({ length: 300 }, (_, i) => i + 1), 50663]);
+  for (const more of [false, true]) for (const seed of undoSeeds) it(`undoes everything one writer did offline, when the server did ${more ? "more than" : "the same as"} the page seed=${seed}`, () => {
     const next = random(seed);
     const server = createServer(Page, { actions: more ? { script: { ...script, run(state: State, args: { seed: number; steps: number }, { refuse }) {
       script.run(state, args, { user: undefined, refuse });

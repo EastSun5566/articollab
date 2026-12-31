@@ -7,7 +7,7 @@ import { counterDeltas, RuntimeCounter, RuntimeCounterMap, type CounterMapState 
 import { attachHistory, clientSchemas, isTransacting, type ClientDocument, type HistoryStep, type Operation, type Value } from "./runtime.ts";
 import { CELL, cellTexts, type JsonValue, type SchemaShape } from "./schema.ts";
 import type { CollectionState } from "./state.ts";
-import { RuntimeText, type EmbedJson, type TextCopyRange, type TextIdRange, TextState } from "./text.ts";
+import { RuntimeText, startSwaps, type EmbedJson, type TextCopyRange, type TextIdRange, TextState } from "./text.ts";
 import type { Cursor } from "./cursor.ts";
 import { attributeValue, type TextAttributes } from "./marks.ts";
 
@@ -69,7 +69,12 @@ interface PathStep {
   /** Text embeds whose value the step set. */
   readonly embeds: Readonly<ElementId>[];
   /** Text elements the step inserted as copies of others, as `moveBlocks()` marks them: `null` for the text start. */
-  readonly copies: { readonly copy: Readonly<ElementId>; readonly source: Readonly<ElementId> | null }[];
+  readonly copies: {
+    readonly copy: Readonly<ElementId>;
+    readonly source: Readonly<ElementId> | null;
+    /** The line break that became the text start in this move. */
+    readonly swap?: Readonly<ElementId>;
+  }[];
   /**
    * Copies an undo deleted without bringing back what they copy, which was there again: redo
    * leaves them deleted, as it cannot move the text again. With `TEXT_START`, the move went to the
@@ -396,9 +401,11 @@ export function createUndoManager<S extends SchemaShape>(
       }
       if ((operation.type === "text/insert" || operation.type === "text/embed") && operation.copyOf !== undefined) {
         for (const range of operation.copyOf) {
+          const swap = range.start === null && operation.type === "text/insert" ? startSwaps.get(operation) : undefined;
           for (let offset = 0; offset < range.count; offset++) {
-            entry.copies.push({ copy: { bunchId: operation.id.bunchId, counter: operation.id.counter + range.offset + offset },
-              source: range.start === null ? null : { bunchId: range.start.bunchId, counter: range.start.counter + offset } });
+            const copy = { bunchId: operation.id.bunchId, counter: operation.id.counter + range.offset + offset };
+            const source = range.start === null ? null : { bunchId: range.start.bunchId, counter: range.start.counter + offset };
+            entry.copies.push(swap === undefined ? { copy, source } : { copy, source, swap });
           }
         }
       }
@@ -546,9 +553,16 @@ export function createUndoManager<S extends SchemaShape>(
       // Commits do not say what was moved: that is known only for the copies the server kept.
       for (const [path, entry] of entries) {
         const sent = part.paths.get(path), before = entry.before, after = entry.after;
-        if (sent === undefined || !(collections[path] instanceof RuntimeText)) continue;
+        if (sent === undefined || sent.copies.length === 0 || !(collections[path] instanceof RuntimeText)) continue;
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Text paths keep TextState snapshots.
         const was = before as TextState, is = after as TextState;
+        // An action can change on another path. Keep intermediate copies too when all
+        // moves on this path survived, so a second move can follow the first.
+        entry.same = sameEffect(path, sent, entry, committed);
+        if (entry.same) {
+          entry.copies.push(...sent.copies);
+          continue;
+        }
         entry.copies.push(...sent.copies.filter(({ copy, source }) =>
           !was.has(copy) && is.has(copy) && (source === null || (was.has(source) && !is.has(source)))));
       }
@@ -641,7 +655,7 @@ export function createUndoManager<S extends SchemaShape>(
       const shown = part.paths;
       amend(part, committed, transformed);
       part.action = "answered";
-      for (const [path, entry] of part.paths) entry.same = sameEffect(path, shown.get(path), entry, committed);
+      for (const [path, entry] of part.paths) entry.same ??= sameEffect(path, shown.get(path), entry, committed);
       dropEmpty();
     } else if (undo !== undefined) {
       undoing.delete(seq);
@@ -953,7 +967,14 @@ export function createUndoManager<S extends SchemaShape>(
     const copies = new Map<string, Readonly<ElementId> | null>(), copiedTo = new Map<string, Readonly<ElementId>>();
     // Within a step, a copy of a copy copies what the step started from. A copy the step deleted
     // again, or of what the step typed, moved nothing: what it copies the step deleted or typed.
-    const stepCopies = new Map(entry.copies.map(({ copy, source }) => [idKey(copy), source]));
+    // Each swap gives the next move a different first paragraph. Follow these
+    // swaps just like copies of characters, so only the original start maps to null.
+    const stepCopies = new Map<string, Readonly<ElementId> | null>();
+    let startSource: Readonly<ElementId> | null = null;
+    for (const { copy, source, swap } of entry.copies) {
+      stepCopies.set(idKey(copy), source ?? startSource);
+      if (swap !== undefined) startSource = swap;
+    }
     const origin = (source: Readonly<ElementId> | null) => {
       for (let steps = stepCopies.size; source !== null && stepCopies.has(idKey(source)) && steps > 0; steps--) source = stepCopies.get(idKey(source))!;
       return source;
@@ -961,14 +982,15 @@ export function createUndoManager<S extends SchemaShape>(
     const sources = new Set<string>(), copiedAny = new Set<string>();
     // Copies the step deleted again, by where they are now, with what they copy: that comes back.
     const deadCopies = new Map<string, Readonly<ElementId>>();
-    let starts = 0, stepStarts = 0, startCopy: Readonly<ElementId> | undefined;
+    let starts = 0, stepStarts = 0;
+    let startCopy: Readonly<ElementId> | undefined, startId: Readonly<ElementId> | undefined;
     // What the step moved, and whether its new line break came before it, as moved from the top.
     const moved: Readonly<ElementId>[] = [];
     let startFirst = false;
     // Text a redo leaves where its undo put it: the undo's copies of it stay too.
     const keptCopies = new Set<string>();
-    for (const { copy, source: copied } of entry.copies) {
-      const source = origin(copied);
+    for (const { copy } of entry.copies) {
+      const source = origin(copy);
       if (source !== null && entry.kept.has(idKey(source))) { keptCopies.add(idKey(copy)); continue; }
       if (source !== null) copiedAny.add(idKey(source));
       if (!after.has(copy) && source !== null && before.has(source)) deadCopies.set(idKey(current(path, copy, stamp, now)), source);
@@ -978,6 +1000,7 @@ export function createUndoManager<S extends SchemaShape>(
         moved.push(source);
       } else {
         stepStarts++;
+        startId = copy;
         startFirst = moved.length === 0;
       }
       const target = current(path, copy, stamp, now);
@@ -987,14 +1010,20 @@ export function createUndoManager<S extends SchemaShape>(
     }
     // Moved to or from the top, the line break the move deleted without copying it took the text
     // start's place: it comes back in place of the new line break.
-    // With other deletions in the step, it is the one next to the moved text.
-    const uncopied = new Map<string, Readonly<ElementId>>();
+    const originalStart = origin(startSource);
+    let stepTakerId: Readonly<ElementId> | undefined;
     if (stepStarts === 1) {
-      for (const id of idsIn(entry.ranges)) {
-        if (before.has(id) && !after.has(id) && !copiedAny.has(idKey(id))) uncopied.set(idKey(id), id);
+      if (originalStart !== null && before.has(originalStart)) stepTakerId = originalStart;
+      else {
+        // Undo-generated copies only have the wire metadata. Find the deleted
+        // line break adjacent to the moved text among the other deletions.
+        const uncopied = new Map<string, Readonly<ElementId>>();
+        for (const id of idsIn(entry.ranges)) {
+          if (before.has(id) && !after.has(id) && !copiedAny.has(idKey(id))) uncopied.set(idKey(id), id);
+        }
+        stepTakerId = before.swapTaker([...uncopied.values()], moved, startFirst);
       }
     }
-    const stepTakerId = stepStarts === 1 ? before.swapTaker([...uncopied.values()], moved, startFirst) : undefined;
     const stepTaker = stepTakerId === undefined ? undefined : idKey(stepTakerId);
     // With the new line break deleted since, the line break it replaced stays deleted too.
     const taker = starts === 1 ? stepTaker : undefined;
@@ -1009,6 +1038,10 @@ export function createUndoManager<S extends SchemaShape>(
         break;
       }
     }
+    // Typing at a swapped boundary stays put if the first paragraph stayed
+    // there. With several moves, the old and new first paragraphs can both move.
+    const stayedFirst = (first: TextState, other: TextState, boundary: Readonly<ElementId>) =>
+      first.length === 0 || (other.has(first.idAt(0)) && other.indexOf(first.idAt(0)) > other.indexOf(boundary));
     // A line break the step deleted that does not come back as a copy, before a paragraph whose
     // copy goes back: a move since swapped its copy with the text start. With that copy first now,
     // the line break comes back in place of the text start; otherwise in place of the line break
@@ -1082,7 +1115,7 @@ export function createUndoManager<S extends SchemaShape>(
       for (let index = 0; index < now.knownLength; index++) {
         const id = now.knownIdAt(index), key = idKey(id);
         if (copies.has(key) || deadCopies.has(key)) {
-          if (toTop && copies.get(key) === null) { group = undefined; continue; }
+          if (copies.get(key) === null && stayedFirst(before, after, startId!)) { group = undefined; continue; }
           // Typed after a copy the step deleted again, it follows what that copy copied.
           group = { copy: key, elements: [] };
           carried.push(group);
@@ -1100,8 +1133,7 @@ export function createUndoManager<S extends SchemaShape>(
       if (prefix !== undefined && prefix.elements.length > 0) {
         // When the first paragraph stays, put the returning paragraphs before its
         // prefix. Copying the prefix would tell followMoves that it moved too.
-        // For an empty paragraph only the position of the swapped break tells us.
-        beforePrefix = moved.length > 0 ? !toTop : before.indexOf(stepTakerId!) === 0;
+        beforePrefix = stayedFirst(after, before, stepTakerId!);
         if (!beforePrefix) carried.push(prefix);
       }
     }
@@ -1124,7 +1156,8 @@ export function createUndoManager<S extends SchemaShape>(
       for (let index = 0; index < now.knownLength; index++) {
         const id = now.knownIdAt(index);
         if (!now.has(id) || gone.has(idKey(id))) continue;
-        if (now.valueFor(id) === "\n") first = id;
+        // A break already here after the step belongs to an unmoved paragraph.
+        if (now.valueFor(id) === "\n" && (swappedAway !== undefined || !after.has(originalOf(id)))) first = id;
         break;
       }
     }
@@ -1233,7 +1266,8 @@ export function createUndoManager<S extends SchemaShape>(
       const top = runs.filter((run) => run.at(-1)!.index < stays);
       const opening = top[0]?.[0];
       // After an empty first paragraph that is still there, they go back after it.
-      const afterEmpty = () => equalsId(current(path, before.idAt(0), stamp, now), opening!.target) && now.valueFor(now.knownIdAt(stays)) === "\n";
+      const afterEmpty = () => equalsId(current(path, before.idAt(0), stamp, now), opening!.target) &&
+        (now.valueFor(now.knownIdAt(stays)) === "\n" || after.has(originalOf(now.knownIdAt(stays))));
       if (opening !== undefined && opening.value === "\n" && opening.copyOf !== undefined && stays < now.knownLength &&
         top.reduce((count, run) => count + run.length, 0) > 1 && !afterEmpty()) {
         lead = opening;

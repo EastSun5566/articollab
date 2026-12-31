@@ -75,6 +75,53 @@ describe("Text moveBlocks", () => {
     }
   });
 
+  it("restores paragraph boundaries through undo, redo and undo after two moves in one transaction", () => {
+    for (const size of [3, 4]) {
+      const moves: [number, number, number][] = [];
+      for (let from = 0; from < size; from++) for (let to = 0; to <= size; to++) {
+        if (to !== from && to !== from + 1) moves.push([from, 1, to]);
+      }
+      for (let mask = 0; mask < 2 ** size; mask++) for (const first of moves) for (const second of moves) {
+        const lines = Array.from({ length: size }, (_, i) => (mask & (1 << i)) === 0 ? "" : "ABCD"[i]!);
+        const doc = createClient(Doc, { clientId: "client-1", onBatch() {} }), { body } = doc.state;
+        const before = lines.join("\n");
+        body.insert(0, before);
+        const history = createUndoManager(doc, { captureTimeout: 0 });
+        doc.transact(() => {
+          for (const move of [first, second]) {
+            body.moveBlocks(...move);
+            const [from, , to] = move;
+            const line = lines.splice(from, 1)[0]!;
+            lines.splice(to > from ? to - 1 : to, 0, line);
+          }
+        });
+        const after = lines.join("\n");
+        assert.equal(body.toString(), after);
+        const steps = [["undo", before], ["redo", after], ["undo", before]] as const;
+        for (const [direction, expected] of steps) {
+          history[direction]();
+          assert.equal(body.toString(), expected, JSON.stringify({ before, first, second, direction }));
+        }
+      }
+    }
+  });
+
+  it("keeps later typing with an empty paragraph moved twice to become the first", () => {
+    const doc = createClient(Doc, { clientId: "client-1", onBatch() {} }), { body } = doc.state;
+    body.insert(0, "A\nB\n\nD\nE");
+    const history = createUndoManager(doc, { captureTimeout: 0 });
+    doc.transact(() => {
+      body.moveBlocks(1, 2, 4);
+      body.moveBlocks(3, 1, 0);
+    });
+    history.ignore(() => { body.insert(0, "!"); });
+    assert.equal(body.toString(), "!\nA\nD\nB\nE");
+    history.undo();
+    assert.equal(body.toString(), "A\nB\n!\nD\nE");
+    history.redo();
+    assert.equal(body.toString(), "!\nA\nD\nB\nE");
+  });
+
   it("moves and restores own formatting keys without copying inherited values", () => {
     const server = createServer(Doc);
     const batches: ClientBatch<DocumentOperation<Shape>>[] = [];
