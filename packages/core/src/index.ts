@@ -140,6 +140,7 @@ export {
   type ServerActionResult,
   type ServerReceipt,
   type ServerReplayEntry,
+  type ServerHistoryEntry,
   type ServerLogEntry,
   type ServerResolveContext,
   type ServerResolver,

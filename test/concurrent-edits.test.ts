@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  SAVED_DATA_FORMAT,
+  type ServerDocument,
   createClient, createServer, decodeClientBatch, decodeClientCheckpoint, decodeServerCheckpoint, decodeServerLogEntry, defineDocument, list, map, text,
   WireDecodeError, type ClientBatch, type ClientDocument, type ConcurrentChanges, type DocumentOperation, type ServerLogEntry, type ServerResolver,
 } from "@articollab/core";
@@ -72,7 +74,7 @@ describe("batch.baseSeq", () => {
     const { commit } = a.send();
     const saved = { ...server.checkpoint(), clients: [{ clientId: batch.clientId, replay: { batch, commit } }] };
     assert.throws(() => decodeServerCheckpoint(Doc, saved), { name: "WireDecodeError", path: "/clients/0/replay/batch/baseSeq" });
-    assert.throws(() => decodeServerLogEntry(Doc, { type: "batch", batch, commit }), { name: "WireDecodeError", path: "/batch/baseSeq" });
+    assert.throws(() => decodeServerLogEntry(Doc, { format: SAVED_DATA_FORMAT, type: "batch", batch, commit }), { name: "WireDecodeError", path: "/batch/baseSeq" });
   });
 
   it("is required and cannot be past the last commit", () => {
@@ -324,6 +326,8 @@ describe("judged as the writer who deleted saw the text", () => {
     assert.deepEqual(result, ["zQ", "zQ"]);
   });
 
+  const baseSeqs = (server: ServerDocument<NoteShape>) => server.checkpoint().history.map(({ commit, baseSeq }) => [commit.serverSeq, baseSeq]);
+
   it("are remembered in server checkpoints, so a restored server judges the same way", () => {
     const server = createServer(Note, { resolve: dropStranded });
     const outboxes: ClientBatch<DocumentOperation<NoteShape>>[][] = [[], [], [], []];
@@ -339,23 +343,21 @@ describe("judged as the writer who deleted saw the text", () => {
     w!.state.body.insert(1, "z");
     server.receive(outboxes[2]!.shift()!);
     const saved = server.checkpoint();
-    assert.deepEqual(saved.historyBaseSeqs, [[1, 0], [2, 1], [3, 2]]);
+    assert.deepEqual(baseSeqs(server), [[1, 0], [2, 1], [3, 2]]);
     const restored = createServer(Note, { resolve: dropStranded, checkpoint: decodeServerCheckpoint(Note, JSON.parse(JSON.stringify(saved))) });
     restored.receive(outboxes[3]!.shift()!);
     assert.equal(createClient(Note, { clientId: "reader", snapshot: restored.snapshot(), onBatch() {} }).state.body.toString(), "i");
   });
 
-  it("decodes checkpoints with and without base sequences, and refuses invalid ones", () => {
+  it("must be in every history entry, before its commit", () => {
     const server = createServer(Note);
     const a = createClient(Note, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { server.receive(batch); } });
     a.state.body.insert(0, "x");
-    const checkpoint: Record<string, unknown> = { ...server.checkpoint() };
-    assert.deepEqual(decodeServerCheckpoint(Note, checkpoint).historyBaseSeqs, [[1, 0]]);
-    const { historyBaseSeqs: _, ...older } = checkpoint;
-    assert.equal(decodeServerCheckpoint(Note, older).historyBaseSeqs, undefined);
-    assert.deepEqual(decodeServerCheckpoint(Note, { ...checkpoint, historyBaseSeqs: [] }).historyBaseSeqs, []);
-    for (const historyBaseSeqs of [[1, 0], [[1]], [[1, 0, 0]], [[0, 0]], [[1, 1]], [[1, -1]], [["1", 0]], [[2, 0], [2, 1]], [[3, 0], [2, 1]], null]) {
-      assert.throws(() => decodeServerCheckpoint(Note, { ...checkpoint, historyBaseSeqs }), WireDecodeError, JSON.stringify(historyBaseSeqs));
+    const checkpoint = server.checkpoint(), { baseSeq, ...entry } = checkpoint.history[0]!;
+    assert.equal(baseSeq, 0);
+    for (const history of [[entry], ...[1, -1, 0.5, "0", null].map((value) => [{ ...entry, baseSeq: value }])]) {
+      assert.throws(() => decodeServerCheckpoint(Note, { ...checkpoint, history }),
+        (error: unknown) => error instanceof WireDecodeError && error.path === "/history/0/baseSeq", JSON.stringify(history));
     }
   });
 
@@ -367,7 +369,7 @@ describe("judged as the writer who deleted saw the text", () => {
     a.state.body.insert(0, "x");
     server.write((state) => { state.body.insert(1, "y"); });
     a.state.body.insert(1, "z");
-    assert.deepEqual(server.checkpoint().historyBaseSeqs, [[1, 0], [2, 1], [3, 0]]);
+    assert.deepEqual(baseSeqs(server), [[1, 0], [2, 1], [3, 0]]);
     assert.deepEqual(createServer(Note, { log: entries }).checkpoint(), server.checkpoint());
   });
 
@@ -377,15 +379,12 @@ describe("judged as the writer who deleted saw the text", () => {
     a.state.body.insert(0, "x");
     a.state.body.insert(1, "y");
     const saved = server.checkpoint();
-    assert.deepEqual(saved.historyBaseSeqs, [[1, 0], [2, 0]]);
-    // History replaced on the checkpoint, as when trimming it: the other pair no longer applies.
+    assert.deepEqual(baseSeqs(server), [[1, 0], [2, 0]]);
     const trimmed = createServer(Note, { checkpoint: { ...saved, history: saved.history.slice(1) } });
-    assert.deepEqual(trimmed.checkpoint().historyBaseSeqs, [[2, 0]]);
-    assert.equal(createServer(Note, { checkpoint: { ...saved, history: [] } }).checkpoint().historyBaseSeqs, undefined);
-    // A stray future pair must not attach to a new commit at that sequence.
-    const restored = createServer(Note, { maxHistory: 1, checkpoint: { ...saved, historyBaseSeqs: [[1, 0], [2, 0], [3, 1]] } });
+    assert.deepEqual(baseSeqs(trimmed), [[2, 0]]);
+    const restored = createServer(Note, { maxHistory: 1, checkpoint: saved });
     restored.receive({ clientId: restored.openClient(), seq: 1, baseSeq: 0, operations: [] });
-    assert.deepEqual(restored.checkpoint().historyBaseSeqs, [[3, 0]]);
+    assert.deepEqual(baseSeqs(restored), [[3, 0]]);
   });
 });
 

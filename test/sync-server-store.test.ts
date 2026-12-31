@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 
 import {
+  SAVED_DATA_FORMAT,
   createClient, createServer, decodeServerLogEntry, decodeSnapshot, defineDocument, list, value, type ClientBatch, type DocumentOperation,
 } from "@articollab/core";
 import {
@@ -220,7 +221,7 @@ describe("Server persistence", () => {
     const opened = await openServer(Board, memory.store);
     opened.server.openClient();
     await opened.close();
-    const broken = memoryStore({ checkpoint: memory.saved.checkpoint, entries: [{ type: "open", clientId: "client-3" }] });
+    const broken = memoryStore({ checkpoint: memory.saved.checkpoint, entries: [{ format: SAVED_DATA_FORMAT, type: "open", clientId: "client-3" }] });
     await assert.rejects(openServer(Board, broken.store), /out of order/);
     assert.equal(broken.state.closed, false);
   });

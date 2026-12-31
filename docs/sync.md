@@ -65,7 +65,7 @@ createHttpServer((request, response) => {
 
 ## Persist the server
 
-Use a server store to save changes to files or Postgres. If you already save full checkpoints, follow the [server store migration steps](upgrading.md#upgrading-from-010-to-011).
+Use a server store to save changes to files or Postgres.
 
 A server store appends each change, a few hundred bytes. It writes a full checkpoint only every `compactEvery` changes (1,000 by default) or `compactBytes` of them (16 MiB by default), whichever comes first. With a file store:
 
@@ -607,7 +607,7 @@ If `sync.error` is a `SyncRequestError` with `code: "schema_version"`, this writ
 
 If `sync.error` is a `SyncRequestError` with `code: "protocol_version"`, check that both ends use [protocol 4](upgrading.md#sync-protocol-4-after-025) and that proxies preserve `articollab-protocol=4`. An unsupported or missing version stops sync and keeps pending work. Reopen the saved checkpoint with matching builds. A new client gets the error from `connectSync()` itself.
 
-A checkpoint saved by a newer release, in `store` or `checkpoint`, makes `connectSync()` reject with `WireDecodeError` and `code: "newer_format"` before it contacts the server. Keep the checkpoint and ask the user to reload once the app is updated. See [Saved-data formats](reference.md#saved-data-formats).
+A checkpoint saved by a release with another format, in `store` or `checkpoint`, makes `connectSync()` reject with `WireDecodeError` before it contacts the server. It leaves the checkpoint in the store. With `code: "newer_format"`, ask the user to reload once the app is updated. With `code: "older_format"`, keep the draft for the release that saved it. See [Saved-data formats](reference.md#saved-data-formats).
 
 See the [reference](reference.md#sync-adapter) for exact retry, persistence and shutdown behavior.
 

@@ -2,11 +2,11 @@ import type { ElementId } from "articulated";
 import type { Cursor } from "./cursor.ts";
 import type { JsonValue, MapSchema, SchemaShape, TextSchema } from "./schema.ts";
 import type { CollectionState } from "./state.ts";
-import type { DocumentOperation, ServerCommit } from "./runtime.ts";
+import type { DocumentOperation, ServerCommit, ServerHistoryEntry } from "./runtime.ts";
 import { applyOperations } from "./state.ts";
 import { localBunchSeq } from "./namespace.ts";
 import { isJsonObject, jsonEquals } from "./json.ts";
-import { applyMapUpdate, MapState, type MapOperation, type MapSetOperation } from "./map.ts";
+import { applyMapUpdate, isMapOperation, MapState, type MapOperation, type MapSetOperation } from "./map.ts";
 import { attributeValue } from "./marks.ts";
 import { TextState, type TextCopy, type TextCopyRange, type TextIdRange } from "./text.ts";
 
@@ -76,8 +76,7 @@ export interface ConcurrentChanges<S extends SchemaShape> {
    * - Other sets are kept: of a value that is not an object, of a key the writer saw absent or that
    *   another writer deleted, and where the merged value fails the payload schema.
    *
-   * Sets stay as they are when the values the writer saw are unknown, as for history from before
-   * 0.17. Updates, deletes and operations at other paths are returned as they are.
+   * Updates, deletes and operations at other paths are returned as they are.
    */
   mergeMapSets(path: MapPath<S>, operations: readonly DocumentOperation<S>[]): readonly DocumentOperation<S>[];
 }
@@ -94,19 +93,6 @@ export interface MapValueBefore {
   readonly sent?: readonly MapOperation[];
 }
 
-/** A commit the server retains, with the `baseSeq` of its batch (one before it when unknown). */
-export interface RetainedCommit {
-  readonly commit: ServerCommit;
-  readonly baseSeq: number;
-  /** What the commit's insertions copy, when any do. */
-  readonly copies?: readonly TextCopy[];
-  /**
-   * Each Map key the commit or its batch set, updated or deleted, with its value before. Absent when
-   * the server does not know them, as for history restored from before 0.17.
-   */
-  readonly mapBefore?: readonly MapValueBefore[];
-}
-
 /** What the server tells `concurrentChanges` about a batch and its history. */
 export interface ConcurrentSource<S extends SchemaShape> {
   /** Other writers' commits after the batch's `baseSeq`. */
@@ -116,7 +102,7 @@ export interface ConcurrentSource<S extends SchemaShape> {
   /** The document before the batch. */
   readonly states: ReadonlyMap<string, CollectionState>;
   /** Retained commits after `from`, or after the oldest retained one if `from` is older. */
-  readonly retained: (from: number) => { readonly from: number; readonly commits: readonly RetainedCommit[] };
+  readonly retained: (from: number) => { readonly from: number; readonly commits: readonly ServerHistoryEntry[] };
   /** The server sequence the batch's commit will have. */
   readonly serverSeq: number;
   /** Whether the payload schema at a Map path accepts a value. */
@@ -1791,16 +1777,14 @@ function followMoves(
 /** The changes concurrent with a batch, each path's indexed when it is first asked about. */
 /**
  * The value of each Map key at `path` that the batch's writer saw, where it may differ from the
- * server's: the value at `baseSeq`, then the writer's own later batches as it sent them. Null when
- * a commit after `baseSeq` has unknown values before it.
+ * server's: the value at `baseSeq`, then the writer's own later batches as it sent them.
  */
-function writerMapValues(source: ConcurrentSource<SchemaShape>, path: string): Map<string, JsonValue | undefined> | null {
+function writerMapValues(source: ConcurrentSource<SchemaShape>, path: string): Map<string, JsonValue | undefined> {
   const seen = new Map<string, JsonValue | undefined>();
   const own = new Map<string, MapOperation[]>();
   for (const { commit, mapBefore } of source.retained(source.baseSeq).commits) {
     if (commit.serverSeq <= source.baseSeq) continue;
-    if (mapBefore === undefined) return null;
-    for (const entry of mapBefore) {
+    for (const entry of mapBefore ?? []) {
       if (entry.path !== path) continue;
       if (!seen.has(entry.key)) seen.set(entry.key, entry.value);
       if (commit.source.clientId !== source.clientId) continue;
@@ -1817,10 +1801,6 @@ function writerMapValues(source: ConcurrentSource<SchemaShape>, path: string): M
   return seen;
 }
 
-function isMapOperation(operation: { readonly type: string }): operation is MapOperation {
-  return operation.type === "map/set" || operation.type === "map/update" || operation.type === "map/delete";
-}
-
 /** The value `operation` leaves; an update that does not apply leaves the value as it was. */
 function applyMapOperation(value: JsonValue | undefined, operation: MapOperation): JsonValue | undefined {
   if (operation.type === "map/set") return operation.value;
@@ -1834,7 +1814,6 @@ function mergeMapSets(
   const state = source.states.get(path);
   if (!(state instanceof MapState)) throw new TypeError(`Not a Map: ${JSON.stringify(path)}`);
   const views = writerMapValues(source, path);
-  if (views === null) return operations;
   // What the writer and the server have for each key, as the batch's operations apply.
   const seen = new Map<string, JsonValue | undefined>(), server = new Map<string, JsonValue | undefined>();
   const merged: DocumentOperation<SchemaShape>[] = [];

@@ -121,6 +121,7 @@ export async function fragmentedPasteBench(smoke: boolean) {
     const value = paragraph.repeat(Math.ceil(size / paragraph.length)).slice(0, size);
     // Both checkpoints represent one paste followed by deletion of half its IDs.
     const checkpoint = api.decodeServerCheckpoint(Note, {
+      format: api.SAVED_DATA_FORMAT,
       snapshot: {
         serverSeq: 2,
         data: {

@@ -57,7 +57,7 @@ describe("server history", () => {
     assert.deepEqual(sequences(server.commitsSince(3)), [4]);
     assert.deepEqual(server.commitsSince(4), []);
     assert.ok(Object.isFrozen(server.commitsSince(1)));
-    assert.strictEqual(server.commitsSince(3)![0], server.checkpoint().history[2]);
+    assert.strictEqual(server.commitsSince(3)![0], server.checkpoint().history[2]!.commit);
     const before = server.checkpoint();
     for (const invalid of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, 5]) {
       assert.throws(() => server.commitsSince(invalid), /watermark/);
@@ -104,7 +104,7 @@ describe("server history", () => {
         calls++;
         assert.deepEqual(server.snapshot(), snapshot);
         const checkpoint = server.checkpoint();
-        assert.deepEqual(server.commitsSince(Math.max(0, snapshot.serverSeq - 2)), checkpoint.history);
+        assert.deepEqual(server.commitsSince(Math.max(0, snapshot.serverSeq - 2)), checkpoint.history.map(({ commit }) => commit));
         observed.push(checkpoint);
         if (mode === "throw") throw new Error("policy failed");
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Deliberately invalid typed input tests runtime validation; do not decode away the failure under test.
@@ -198,7 +198,7 @@ describe("server history", () => {
     server.receive(makeBatch("client-1", 2));
     server.receive(makeBatch("client-1", 3));
     assert.deepEqual(history, [first]);
-    assert.deepEqual(checkpoint.history, [first]);
+    assert.deepEqual(checkpoint.history, [{ commit: first, baseSeq: 0 }]);
     assert.equal(checkpoint.snapshot.serverSeq, 1);
     assert.equal(server.commitsSince(0), null);
   });
@@ -208,17 +208,17 @@ describe("server history", () => {
     assert.equal(server.openClient(), "client-1");
     for (let seq = 1; seq <= 5; seq++) server.receive(makeBatch("client-1", seq));
     const checkpoint = decodeServerCheckpoint(Board, JSON.parse(JSON.stringify(server.checkpoint())));
-    assert.deepEqual(sequences(checkpoint.history), [3, 4, 5]);
+    assert.deepEqual(sequences(checkpoint.history.map(({ commit }) => commit)), [3, 4, 5]);
     for (const maxHistory of [undefined, 0, 1, 10]) {
       const restored = createServer(Board, {
         checkpoint,
         ...(maxHistory === undefined ? {} : { maxHistory }),
       });
       const expected = maxHistory === 0 ? [] : maxHistory === 1 ? [5] : [3, 4, 5];
-      assert.deepEqual(sequences(restored.checkpoint().history), expected);
+      assert.deepEqual(sequences(restored.checkpoint().history.map(({ commit }) => commit)), expected);
       assert.deepEqual(restored.snapshot(), checkpoint.snapshot);
       assert.equal(restored.receive(makeBatch("client-1", 5)).replayed, true);
-      assert.deepEqual(sequences(restored.checkpoint().history), expected);
+      assert.deepEqual(sequences(restored.checkpoint().history.map(({ commit }) => commit)), expected);
       assert.equal(restored.commitsSince(1), null);
       assert.equal(restored.receive(makeBatch("client-1", 6)).commit.serverSeq, 6);
     }
@@ -244,29 +244,32 @@ describe("history checkpoint decoding", () => {
     const b2 = server.receive(makeBatch("client-2", 2)).commit;
     const checkpoint = server.checkpoint();
     const withHistory = (history: unknown) => ({ ...checkpoint, history });
+    const entries = (...commits: readonly object[]) => withHistory(commits.map((commit) => ({ commit, baseSeq: 0 })));
     const cases: Array<[unknown, string]> = [
-      [{ snapshot: checkpoint.snapshot, lastClientNumber: checkpoint.lastClientNumber, clients: checkpoint.clients }, "/history"],
+      [{ format: checkpoint.format, snapshot: checkpoint.snapshot, lastClientNumber: checkpoint.lastClientNumber, clients: checkpoint.clients }, "/history"],
       [{ ...checkpoint, extra: true }, "/extra"],
       [withHistory(null), "/history"],
       [withHistory({}), "/history"],
       [withHistory(new Array(4)), "/history"],
-      [withHistory([{ ...a1, extra: true }, b1, a2, b2]), "/history/0/extra"],
-      [withHistory([{ ...a1, operations: [{ type: "bogus", path: "count" }] }, b1, a2, b2]), "/history/0/operations/0/type"],
-      [withHistory([a1, b1, { ...a2, serverSeq: 4 }, b2]), "/history/2/serverSeq"],
-      [withHistory([a1, a2, b1, b2]), "/history/1/serverSeq"],
-      [withHistory([a1, b1, a2]), "/history/0/serverSeq"],
-      [withHistory([{ ...a1, source: { clientId: "missing", seq: 1 } }, b1, a2, b2]), "/history/0/source/clientId"],
-      [withHistory([a1, b1, { ...a2, source: { clientId: "client-1", seq: 3 } }, b2]), "/history/2/source/seq"],
-      [withHistory([a1, b1, { ...a2, operations: [] }, b2]), "/history/2"],
-      [withHistory([{ ...b2, source: { clientId: "client-2", seq: 3 } }]), "/history/0"],
-      [withHistory([{ ...a2, serverSeq: 4 }]), "/history/0"],
-      [withHistory([{ ...b1, serverSeq: 3 }, b2]), "/history/0"],
+      [withHistory([a1, b1, a2, b2]), "/history/0/commit"],
+      [withHistory([{ commit: a1, baseSeq: 0, extra: true }]), "/history/0/extra"],
+      [entries({ ...a1, extra: true }, b1, a2, b2), "/history/0/commit/extra"],
+      [entries({ ...a1, operations: [{ type: "bogus", path: "count" }] }, b1, a2, b2), "/history/0/commit/operations/0/type"],
+      [entries(a1, b1, { ...a2, serverSeq: 4 }, b2), "/history/2/commit/serverSeq"],
+      [entries(a1, a2, b1, b2), "/history/1/commit/serverSeq"],
+      [entries(a1, b1, a2), "/history/0/commit/serverSeq"],
+      [entries({ ...a1, source: { clientId: "missing", seq: 1 } }, b1, a2, b2), "/history/0/commit/source/clientId"],
+      [entries(a1, b1, { ...a2, source: { clientId: "client-1", seq: 3 } }, b2), "/history/2/commit/source/seq"],
+      [entries(a1, b1, { ...a2, operations: [] }, b2), "/history/2/commit"],
+      [entries({ ...b2, source: { clientId: "client-2", seq: 3 } }), "/history/0/commit"],
+      [entries({ ...a2, serverSeq: 4 }), "/history/0/commit"],
+      [entries({ ...b1, serverSeq: 3 }, b2), "/history/0"],
     ];
     for (const [input, path] of cases) assertCheckpointError(input, path);
-    assert.deepEqual(decodeServerCheckpoint(Board, withHistory([a2, b2])).history, [a2, b2]);
-    assert.deepEqual(decodeServerCheckpoint(Board, withHistory([])).history, []);
+    assert.deepEqual(decodeServerCheckpoint(Board, entries(a2, b2)).history.map(({ commit }) => commit), [a2, b2]);
+    assert.deepEqual(decodeServerCheckpoint(Board, entries()).history, []);
     assert.deepEqual(sequences(createServer(Board, {
-      checkpoint: decodeServerCheckpoint(Board, withHistory([a2, b2])),
+      checkpoint: decodeServerCheckpoint(Board, entries(a2, b2)),
     }).commitsSince(2)), [3, 4]);
   });
 
@@ -297,13 +300,13 @@ describe("history checkpoint decoding", () => {
     server.receive(batches[1]!);
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Known JSON fixture is made mutable to verify ownership or inject corruption; production decoders are tested separately.
     const input = JSON.parse(JSON.stringify(server.checkpoint())) as {
-      history: Array<{ operations: Array<{
+      history: Array<{ commit: { operations: Array<{
         value?: { a?: number[]; b?: { enabled: boolean }; label?: string };
         id?: { counter: number };
         ranges?: Array<{ start: { counter: number }; count: number }>;
-      }> }>;
+      }> } }>;
     };
-    input.history[1]!.operations[0]!.value = { b: { enabled: false }, a: [2] };
+    input.history[1]!.commit.operations[0]!.value = { b: { enabled: false }, a: [2] };
     const checkpoint = decodeServerCheckpoint(Data, input);
     const assertFrozen = (value: unknown): void => {
       if (value === null || typeof value !== "object") return;
@@ -312,18 +315,18 @@ describe("history checkpoint decoding", () => {
     };
     assertFrozen(checkpoint);
     const expected = JSON.stringify(checkpoint);
-    input.history[0]!.operations[0]!.value!.a![0] = 99;
-    input.history[0]!.operations[1]!.value!.label = "changed";
-    input.history[0]!.operations[1]!.id!.counter = 99;
-    input.history[1]!.operations[2]!.ranges![0]!.start.counter = 99;
-    input.history[1]!.operations[2]!.ranges![0]!.count = 99;
+    input.history[0]!.commit.operations[0]!.value!.a![0] = 99;
+    input.history[0]!.commit.operations[1]!.value!.label = "changed";
+    input.history[0]!.commit.operations[1]!.id!.counter = 99;
+    input.history[1]!.commit.operations[2]!.ranges![0]!.start.counter = 99;
+    input.history[1]!.commit.operations[2]!.ranges![0]!.count = 99;
     assert.equal(JSON.stringify(checkpoint), expected);
     const restored = createServer(Data, { checkpoint });
     assert.equal(restored.snapshot().data.body.value, "😀");
     assert.deepEqual(restored.snapshot().data.items.values, []);
     assert.ok(restored.snapshot().data.body.idList.some((range) => range.isDeleted));
     assert.ok(restored.snapshot().data.items.idList.some((range) => range.isDeleted));
-    assert.deepEqual(restored.commitsSince(0), checkpoint.history);
+    assert.deepEqual(restored.commitsSince(0), checkpoint.history.map(({ commit }) => commit));
     const late = createClient(Data, {
       clientId: restored.openClient(), snapshot: restored.snapshot(), onBatch: () => {},
     });

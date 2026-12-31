@@ -13,7 +13,7 @@ import { brotliCompressSync, brotliDecompressSync, constants, gunzipSync, gzipSy
 import { fragmentedEdits, inGroups } from "./fragmented-text.ts";
 
 import type {
-  ClientBatch, ClientDocument, DocumentOperation, DocumentSnapshot, ServerCommit,
+  ClientBatch, ClientDocument, DocumentOperation, DocumentSnapshot, ServerCommit, ServerHistoryEntry,
   ListChangeEvent, ListSchema, TextSchema, ValueSchema,
 } from "@articollab/core";
 
@@ -130,7 +130,7 @@ function timeTrial(api: Api, kind: Kind, size: number, scenario: typeof scenario
   const schema = board(api);
   const snapshot = fixture(kind, size);
   const server = api.createServer(schema, {
-    maxHistory: 0, checkpoint: { snapshot, lastClientNumber: 0, clients: [], history: [] },
+    maxHistory: 0, checkpoint: { format: api.SAVED_DATA_FORMAT, snapshot, lastClientNumber: 0, clients: [], history: [] },
     ...(scenario === "unused-policy-snapshot" ? { resolve: ({ batch }: { batch: Batch }) => batch.operations } : {}),
   });
   const batches: Batch[] = [];
@@ -236,7 +236,7 @@ function heapTrial(api: Api, kind: Kind, size: number): number {
 
 function serializedSizes(api: Api, kind: Kind, size: number) {
   const server = api.createServer(board(api), { maxHistory: 0,
-    checkpoint: { snapshot: fixture(kind, size), lastClientNumber: 0, clients: [], history: [] } });
+    checkpoint: { format: api.SAVED_DATA_FORMAT, snapshot: fixture(kind, size), lastClientNumber: 0, clients: [], history: [] } });
   return { snapshotBytes: Buffer.byteLength(JSON.stringify(server.snapshot()), "utf8"),
     checkpointBytes: Buffer.byteLength(JSON.stringify(server.checkpoint()), "utf8") };
 }
@@ -252,7 +252,7 @@ function objectTrial(api: Api, size: number, scenario: typeof objectScenarios[nu
   const schema = api.defineDocument({ items: api.list<{ label: string }>() });
   const snapshot = objectFixture(size);
   const server = api.createServer(schema, { maxHistory: 0,
-    checkpoint: { snapshot, lastClientNumber: 0, clients: [], history: [] } });
+    checkpoint: { format: api.SAVED_DATA_FORMAT, snapshot, lastClientNumber: 0, clients: [], history: [] } });
   const batches: ClientBatch<DocumentOperation<typeof schema.definition>>[] = [];
   const writer = api.createClient(schema, { clientId: server.openClient(), snapshot,
     onBatch: (batch) => batches.push(batch) });
@@ -345,7 +345,7 @@ function reconciliationTrial(api: Api, kind: Kind, size: number,
     meta: api.value<{ edited: number } | null>(null) });
   const snapshot = reconciliationFixture(kind, size, scenario);
   const server = api.createServer(schema, { maxHistory: 0,
-    checkpoint: { snapshot, lastClientNumber: 0, clients: [], history: [] } });
+    checkpoint: { format: api.SAVED_DATA_FORMAT, snapshot, lastClientNumber: 0, clients: [], history: [] } });
   const batches: ClientBatch<DocumentOperation<typeof schema.definition>>[] = [];
   const writer = api.createClient(schema, { clientId: server.openClient(), snapshot,
     onBatch: (batch) => batches.push(batch) });
@@ -411,7 +411,7 @@ function reconciliationTrial(api: Api, kind: Kind, size: number,
 function listMoveTrial(api: Api, snapshot: DocumentSnapshot<Shape>, scenario: ListMoveScenario, iterations: number): number {
   const schema = board(api);
   const server = api.createServer(schema, { maxHistory: 0,
-    checkpoint: { snapshot, lastClientNumber: 0, clients: [], history: [] } });
+    checkpoint: { format: api.SAVED_DATA_FORMAT, snapshot, lastClientNumber: 0, clients: [], history: [] } });
   const batches: Batch[] = [];
   const writer = api.createClient(schema, { clientId: server.openClient(), snapshot,
     onBatch: (batch) => batches.push(batch) });
@@ -588,7 +588,7 @@ function checkpointStorageTrial(api: Api, document: ReturnType<typeof fragmented
   assert.deepEqual(restored.receive(replay.batch), { replayed: true, commit: replay.commit });
   const watermark = checkpoint.snapshot.serverSeq;
   const retainedFrom = watermark - checkpoint.history.length;
-  assert.deepEqual(restored.commitsSince(retainedFrom), checkpoint.history);
+  assert.deepEqual(restored.commitsSince(retainedFrom), checkpoint.history.map(({ commit }) => commit));
   if (retainedFrom > 0) assert.equal(restored.commitsSince(retainedFrom - 1), null);
   const next = restored.receive({
     clientId: replay.batch.clientId,
@@ -753,9 +753,9 @@ function prepareFragmentedEdit(api: Api, fragment: ReturnType<typeof fragmentedF
 
 function historyFixture(api: Api, limit: number) {
   const schema = board(api), server = api.createServer(schema, { maxHistory: 0 });
-  const clientId = server.openClient(), history: ServerCommit<DocumentOperation<Shape>>[] = [];
-  for (let seq = 1; seq <= limit; seq++) history.push(server.receive({ clientId, seq, baseSeq: 0,
-    operations: [{ type: "value/set", path: "count", value: seq }] }).commit);
+  const clientId = server.openClient(), history: ServerHistoryEntry<DocumentOperation<Shape>>[] = [];
+  for (let seq = 1; seq <= limit; seq++) history.push({ baseSeq: 0, commit: server.receive({ clientId, seq, baseSeq: 0,
+    operations: [{ type: "value/set", path: "count", value: seq }] }).commit });
   // Build a legal, full suffix without repeatedly copying history during prefill.
   return JSON.stringify({ ...server.checkpoint(), history });
 }
@@ -978,7 +978,7 @@ async function worker(kind: Kind, size: number, scenario: Scenario, smoke: boole
     : reconciliationFixture(kind, size, reconciliationScenario));
   const bytes = workloadSnapshot === undefined ? serializedSizes(api, kind, size) : {
     snapshotBytes: Buffer.byteLength(JSON.stringify(workloadSnapshot), "utf8"),
-    checkpointBytes: Buffer.byteLength(JSON.stringify({ snapshot: workloadSnapshot,
+    checkpointBytes: Buffer.byteLength(JSON.stringify({ format: api.SAVED_DATA_FORMAT, snapshot: workloadSnapshot,
       lastClientNumber: 0, clients: [], history: [] }), "utf8"),
   };
   const trial = () => {

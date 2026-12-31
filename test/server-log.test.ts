@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  SAVED_DATA_FORMAT,
   CollectionConflictError,
   counterMap,
   createClient,
@@ -39,6 +40,8 @@ function resolve({ batch }: { batch: Batch }) {
     operation.type === "value/set" && operation.value > 10 ? { ...operation, value: 10 } : operation);
 }
 
+const format = SAVED_DATA_FORMAT;
+
 describe("Server log entries", () => {
   it("records opened and closed sessions and new batches, but not retries, failures or repeated closes", () => {
     const server = createServer(Board);
@@ -56,11 +59,11 @@ describe("Server log entries", () => {
     server.openClient();
 
     assert.deepEqual(entries.map((entry) => entry.type), ["open", "batch", "batch", "close"]);
-    assert.deepEqual(entries[0], { type: "open", clientId: a });
-    assert.deepEqual(entries[1], { type: "batch", batch, commit });
+    assert.deepEqual(entries[0], { format, type: "open", clientId: a });
+    assert.deepEqual(entries[1], { format, type: "batch", batch, commit });
     assert.equal(entries[1]?.type === "batch" && entries[1].commit, commit, "the commit the receipt returned");
     assert.deepEqual(entries[2]?.type === "batch" && entries[2].commit, rejected.commit);
-    assert.deepEqual(entries[3], { type: "close", clientId: a });
+    assert.deepEqual(entries[3], { format, type: "close", clientId: a });
     assert.ok(entries.every((entry) => Object.isFrozen(entry)));
   });
 
@@ -71,23 +74,24 @@ describe("Server log entries", () => {
   it("decodes entries strictly", () => {
     const fails = (input: unknown, path: string) => assert.throws(() => decodeServerLogEntry(Board, input), (error: unknown) =>
       error instanceof WireDecodeError && error.path === path);
-    fails({ type: "open", clientId: "alice" }, "/clientId");
-    fails({ type: "open", clientId: "client-1", extra: 1 }, "/extra");
-    fails({ type: "move", clientId: "client-1" }, "/type");
+    fails({ format, type: "open", clientId: "alice" }, "/clientId");
+    fails({ format, type: "open", clientId: "client-1", extra: 1 }, "/extra");
+    fails({ format, type: "move", clientId: "client-1" }, "/type");
     const batch = { clientId: "client-1", seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 1 }] };
-    fails({ type: "batch", batch, commit: { serverSeq: 1, source: { clientId: "client-1", seq: 2 }, operations: [] } }, "/commit/source");
-    fails({ type: "batch", batch, commit: { serverSeq: 1, source: { clientId: "client-1", seq: 1 }, operations: [{ type: "value/set", path: "nope", value: 1 }] } },
+    fails({ format, type: "batch", batch, commit: { serverSeq: 1, source: { clientId: "client-1", seq: 2 }, operations: [] } }, "/commit/source");
+    fails({ format, type: "batch", batch, commit: { serverSeq: 1, source: { clientId: "client-1", seq: 1 }, operations: [{ type: "value/set", path: "nope", value: 1 }] } },
       "/commit/operations/0/path");
     const commit = { serverSeq: 1, source: { clientId: "client-1", seq: 1 }, operations: batch.operations };
-    fails({ type: "write", clientId: "client-1" }, "/commit");
-    fails({ type: "write", clientId: "client-2", commit }, "/commit/source");
-    fails({ type: "write", clientId: "client-1", commit: { ...commit, source: { clientId: "client-1", seq: 2 } } }, "/commit/source");
-    assert.deepEqual(decodeServerLogEntry(Board, { type: "close", clientId: "client-2" }), { type: "close", clientId: "client-2" });
+    fails({ format, type: "write", clientId: "client-1" }, "/commit");
+    fails({ format, type: "write", clientId: "client-2", commit }, "/commit/source");
+    fails({ format, type: "write", clientId: "client-1", commit: { ...commit, source: { clientId: "client-1", seq: 2 } } }, "/commit/source");
+    assert.deepEqual(decodeServerLogEntry(Board, { format, type: "close", clientId: "client-2" }), { format, type: "close", clientId: "client-2" });
   });
 
   it("refuses a log that does not follow from the state before it", () => {
-    const open = (clientId: string) => ({ type: "open" as const, clientId });
+    const open = (clientId: string) => ({ format, type: "open" as const, clientId });
     const batch = (seq: number, serverSeq: number, count = seq) => ({
+      format,
       type: "batch" as const,
       batch: { clientId: "client-1", seq, baseSeq: 0, operations: [{ type: "value/set" as const, path: "count" as const, value: count }] },
       commit: { serverSeq, source: { clientId: "client-1", seq }, operations: [{ type: "value/set" as const, path: "count" as const, value: count }] },
@@ -95,13 +99,14 @@ describe("Server log entries", () => {
     const refuses = (log: readonly Entry[], message: RegExp | (new (...args: never[]) => Error)) =>
       assert.throws(() => createServer(Board, { log }), message);
     refuses([open("client-2")], /out of order/);
-    refuses([open("client-1"), { type: "close", clientId: "client-2" }], /not open/);
+    refuses([open("client-1"), { format, type: "close", clientId: "client-2" }], /not open/);
     refuses([batch(1, 1)], /not open/);
     refuses([open("client-1"), batch(2, 1)], /skips a batch/);
     refuses([open("client-1"), batch(1, 2)], /server sequence 2, not 1/);
-    refuses([{ type: "write", clientId: "client-2", commit: null }], /out of order/);
+    refuses([{ format, type: "write", clientId: "client-2", commit: null }], /out of order/);
     assert.throws(() => createServer(Board, { maxClients: 1, log: [open("client-1"), open("client-2")] }), /exceeds maxClients/);
     const unknownTarget: Entry = {
+      format,
       type: "batch",
       batch: { clientId: "client-1", seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 1 }] },
       commit: { serverSeq: 1, source: { clientId: "client-1", seq: 1 },
@@ -115,11 +120,11 @@ describe("Server log entries", () => {
     assert.equal(server.snapshot().data.count, 5);
     assert.deepEqual(server.listClients(), [{ clientId: "client-1", lastSeq: 1, lastServerSeq: 1 }]);
 
-    const legacy = createServer(Board, { maxClients: 0, log: [
-      open("client-1"), batch(1, 1, 5), { type: "close", clientId: "client-1" },
+    const closed = createServer(Board, { maxClients: 0, log: [
+      open("client-1"), batch(1, 1, 5), { format, type: "close", clientId: "client-1" },
     ] });
-    assert.equal(legacy.snapshot().data.count, 5);
-    assert.deepEqual(legacy.listClients(), []);
+    assert.equal(closed.snapshot().data.count, 5);
+    assert.deepEqual(closed.listClients(), []);
   });
 });
 

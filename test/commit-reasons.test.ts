@@ -127,18 +127,14 @@ describe("commit reasons", () => {
 describe("saved reasons", () => {
   const json = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
 
-  it("saves format 2 only for data that holds a reason, and restores it", async () => {
+  it("is saved in checkpoints and the log, and restored from both", async () => {
     const server = createServer(Files, { checks });
     const entries: ServerLogEntry<Shape>[] = [];
     server.on("entry", (entry) => { entries.push(entry); });
     const base = server.checkpoint();
-    const { doc, set } = writer(server);
+    const { set } = writer(server);
     await set("a", "fine");
-    assert.equal(Object.hasOwn(server.checkpoint(), "format"), false);
     await set("a", "forbidden");
-    assert.equal(server.checkpoint().format, 2);
-    assert.deepEqual(entries.map((entry) => "format" in entry ? entry.format : 1), [1, 1, 2]);
-    assert.equal(Object.hasOwn(doc.checkpoint(), "format") || Object.hasOwn(server.snapshot(), "format"), false);
 
     const checkpoint = decodeServerCheckpoint(Files, json(server.checkpoint()));
     assert.deepEqual(checkpoint, server.checkpoint());
@@ -150,12 +146,8 @@ describe("saved reasons", () => {
     }
     // An open writer can still retry a refusal after it leaves history.
     const replayOnly = createServer(Files, { checkpoint, maxHistory: 0 }).checkpoint();
-    assert.equal(replayOnly.format, 2);
+    assert.deepEqual(replayOnly.clients.map(({ replay }) => replay?.commit.reason), [refused]);
     assert.deepEqual(decodeServerCheckpoint(Files, json(replayOnly)), replayOnly);
-    // A later edit replaces that retry record.
-    const short = createServer(Files, { checkpoint, maxHistory: 1 });
-    short.receive({ clientId: doc.clientId, seq: 3, baseSeq: 0, operations: [{ type: "map/set", path: "names", key: "a", value: "fine again" }] });
-    assert.equal(Object.hasOwn(short.checkpoint(), "format"), false);
   });
 
   it("decodes a commit's reason and refuses an invalid one", () => {

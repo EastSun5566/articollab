@@ -61,8 +61,8 @@ Import from `"@articollab/core"`, [`defineTables()`](#tables) from `"@articollab
 | `decodeCursor(unknown)` | Validates a parsed cursor, such as one from an application presence channel, and returns an owned frozen copy. |
 | `decodeCursorRange(unknown)` | Validates a parsed `{ from, to }` range, such as one stored with a comment, and returns an owned frozen copy. |
 | `assertClientBatchNamespace(batch, expectedClientId)` | Explicit authenticated writer binding and canonical insertion namespace check; returns `void` or throws `TypeError`. |
-| `WireDecodeError` | Decoder error with `name`, JSON Pointer `path` (root `/`) and a readable message. Saved data in a newer format also has `code: "newer_format"` and the `format` it names. |
-| `SAVED_DATA_FORMAT` | The newest saved-data format this release reads. See [saved-data formats](#saved-data-formats). |
+| `WireDecodeError` | Decoder error with `name`, JSON Pointer `path` (root `/`) and a readable message. [Saved data of another release](#saved-data-formats) also has a `code`, `"newer_format"` or `"older_format"`, and the `format` it names, if any. |
+| `SAVED_DATA_FORMAT` | The only saved-data format this release reads. See [saved-data formats](#saved-data-formats). |
 | `CollectionConflictError` | Thrown by `server.receive()` for an operation that cannot apply to the current state, such as an unknown List anchor; the server is unchanged. |
 
 The entrypoint also exports these types, grouped by role rather than implementation file:
@@ -96,7 +96,7 @@ The entrypoint also exports these types, grouped by role rather than implementat
 | `CounterMapChange`, `CounterMapChangeEvent` | Visible `counterMap()` changes, with 0 for an absent key, from an opt-in subscription. |
 | `Cursor` | A stable Text or List gap position: `{ anchor, bind }`. |
 | `DocumentSnapshotData`, `DocumentSnapshot`, `ListSnapshotData`, `ListMoveEntry`, `TextSnapshotData`, `MapSnapshotData`, `CounterMapSnapshotData`, `SavedIdRange` | Typed snapshot payloads, including List/Text tombstones. |
-| `ClientCheckpoint`, `ServerCheckpoint` | Complete client/server restore data. |
+| `ClientCheckpoint`, `ServerCheckpoint`, `ServerHistoryEntry` | Complete client/server restore data, and one commit of the server's history in it. |
 
 ## Core contracts
 
@@ -212,7 +212,7 @@ The entrypoint also exports these types, grouped by role rather than implementat
 - `moveBlocks(index, count, to)` takes paragraph numbers as `blocks()` gives them: `count` paragraphs from `index`, moved to right before paragraph `to`, or to the end with `to` equal to the number of paragraphs. Each is a safe integer in bounds, or it throws `RangeError`; a move next to the paragraphs themselves, or of none, records nothing. The rest form one batch: a `text/delete` of the paragraphs, with the `"\n"` that starts each, and a `text/insert` of a copy, plus the `text/embed`, `text/mark` and `text/block` operations that give the copy their embeds, marks and attributes.
 - The first paragraph has no `"\n"`: moved away, the `"\n"` before the next paragraph goes with it, and a new one ends the copy; moved down, a new `"\n"` starts the copy. Each paragraph keeps its attributes.
 - Each `text/insert` and `text/embed` of a copy carries `copyOf: [{ offset, start, count }]`: the elements `offset` to `offset + count - 1` of the insertion copy the `count` elements of `start`'s bunch from `start` on. `start` is `null` for a new `"\n"`, with `count` 1. Ranges are in increasing `offset`, do not overlap and stay within the insertion. `decodeClientBatch` checks each, with its path.
-- The server takes `copyOf` out of the operations it commits, and keeps it with the commit as `copies: [{ path, id, copyOf }]`, `id` being the insertion's first element, in history, [log entries](#server-log) and [checkpoints](#server-checkpoints), for [`concurrent.followMoves()`](#concurrent-changes). Commits, snapshots and client checkpoints never hold it. A server before 0.17 rejects a batch that carries it.
+- The server takes `copyOf` out of the operations it commits, and keeps it with the commit as `copies: [{ path, id, copyOf }]`, `id` being the insertion's first element, in history, [log entries](#server-log) and [checkpoints](#server-checkpoints), for [`concurrent.followMoves()`](#concurrent-changes). Commits, snapshots and client checkpoints never hold it.
 
 #### Text embeds
 
@@ -534,7 +534,7 @@ See [Stable positions with cursors](collections.md#stable-positions-with-cursors
 - A batch with an unknown name, or arguments the schema refuses, is a plain edit: its own operations go through `resolve` and the checks. `resolve` finds the name in `batch.action`. If the operations do not apply, the batch is rejected, where a plain edit's `receive()` would throw.
 - Everything else holds as for plain edits: sessions, sequences, the [namespace check](#incoming-insertion-namespaces) of the sent operations, and [retries](#retries), which are compared by operations and get the first result without running the action again.
 - Commits, server checkpoints and the log do not hold the action.
-- Actions and plain edits use the same [sync protocol](#requests). A client checkpoint with a pending action uses [format 3](#saved-data-formats).
+- Actions and plain edits use the same [sync protocol](#requests).
 
 ### Undo and redo
 
@@ -740,7 +740,7 @@ An operation that is well formed but cannot apply to the current state is a coll
 - `textInsideDeletions(path, operations)`, for a Text path, returns the element IDs that, once `operations` apply to the document before the batch, sit between two elements that a deletion they were concurrent with removed, both next to each other for the writer who deleted them: text the batch typed into what those commits deleted, and text those commits typed into what `operations` delete. Text typed right before or after deleted text is not inside it. Each deletion is judged as its writer saw the text: by the `baseSeq` of that commit's batch, which the server keeps with its history. For a retained commit without a `historyBaseSeqs` entry in a checkpoint, the server assumes its writer saw everything before it. Pass the writer's operations, before adding deletions of your own: those count as the batch's. It throws `TypeError` for a path that is not Text.
 - `lostReplacements(path, operations)`, for a Text path, returns the text the batch typed in place of text a concurrent commit had already deleted, as runs `{ at, text, ranges }`: a run's first or last character sits, as the batch's writer saw the text, right after or before an element both the batch and a concurrent commit deleted. `at` is a Cursor right after the element the run was typed after, and `ranges` are its elements, ready for a `text/delete`. Typing elsewhere in the batch is not in it. It throws `TypeError` for a path that is not Text.
 - `followMoves(path, operations)`, for a Text path, returns `operations` with concurrent paragraph moves from `moveBlocks()` followed, in either order. Edits of text a concurrent commit moved apply to its last copy: insertions go after the copy of what they were typed after, and deletions, marks, paragraph attributes and embed values follow. A mark follows when both its ends are in moved text, counting the writer's own earlier typing that the server placed in a copy and the text start or end next to moved text; otherwise it keeps to the old place. Typing at the text start that the server typed again after paragraphs moved to the top, to keep it with the first paragraph, counts as where its writer typed it. A mark end at the text start or end where concurrent moves put paragraphs stays next to the text its writer saw there, after or before those paragraphs. A mark whose ends would still come out of order is dropped. When `operations` move paragraphs, it appends the operations that type again in the copy what concurrent commits typed in them, after the copy of what its writer saw before it, with new IDs that no writer can make and their own `copyOf`, and that carry over their deletions, marks, paragraph attributes and embed values. A copy that starts with a `"\n"` goes at the end of the paragraph it follows. The move is taken back as a whole, its copy deleted and what it moved kept, when a concurrent commit moved or joined away one of its paragraphs first, when both move paragraphs to or from the top, when it moves paragraphs from the top and another paragraph now follows them where its writer saw the next one, or when the paragraphs it takes hold text its writer saw that it does not move. What the batch typed in the copy goes to the same place in what it moved. A batch that moves the same paragraphs more than once, or paragraphs to the top and others to or from it, has all its moves taken back when a concurrent commit changed the Text. Text the batch deletes along with a copy it deletes too, as undo does with the text a step typed, goes with the move. The batch may edit in the same transaction as `moveBlocks()`, before or after it: text it deletes in the paragraphs it moves, and line breaks it deletes to join them, its writer saw gone, so text typed concurrently after them goes into the copy. Pass the writer's operations; chain `textInsideDeletions` and `lostReplacements` after it. It throws `TypeError` for a path that is not Text.
-- `mergeMapSets(path, operations)`, for a Map path, returns `operations` with each `map/set` at `path` compared with the value its writer saw: the value at `baseSeq`, then the writer's own later commits applied as its batches sent them. Operations apply in order, so a batch's earlier operations on a key count. Where the value its writer saw, the value it sets and the server's value, after the batch's earlier operations, are all JSON objects, the set becomes a `map/set` of the server's value with the top-level fields that differ from what the writer saw set to the batch's values, and the fields the writer saw that the set leaves out removed; the server's other fields keep their order and new fields follow. A set equal, by JSON equality, to the value its writer saw is left out, unless the server has that value too. Other sets are returned as they are: where the server has the value its writer saw, where any of the three is absent or not an object, and where the payload schema rejects the merged value. All sets are returned as they are when a commit after `baseSeq` has unknown values before it, as history from before 0.17. `map/update`, `map/delete` and operations at other paths are returned as they are. It throws `TypeError` for a path that is not a Map.
+- `mergeMapSets(path, operations)`, for a Map path, returns `operations` with each `map/set` at `path` compared with the value its writer saw: the value at `baseSeq`, then the writer's own later commits applied as its batches sent them. Operations apply in order, so a batch's earlier operations on a key count. Where the value its writer saw, the value it sets and the server's value, after the batch's earlier operations, are all JSON objects, the set becomes a `map/set` of the server's value with the top-level fields that differ from what the writer saw set to the batch's values, and the fields the writer saw that the set leaves out removed; the server's other fields keep their order and new fields follow. A set equal, by JSON equality, to the value its writer saw is left out, unless the server has that value too. Other sets are returned as they are: where the server has the value its writer saw, where any of the three is absent or not an object, and where the payload schema rejects the merged value. `map/update`, `map/delete` and operations at other paths are returned as they are. It throws `TypeError` for a path that is not a Map.
 - `textInsideDeletions` and `lostReplacements` tell moves by `copyOf` and the commits' copies: what a move deleted and copied is not deleted text for them, and a copy is not typed text.
 - `baseSeq` is the writer's own claim. Use `concurrent` to merge edits, not to grant permissions.
 
@@ -865,21 +865,22 @@ An operation that is well formed but cannot apply to the current state is a coll
 
 #### Client checkpoints
 
-- `doc.checkpoint()` is `{ clientId, snapshot, lastLocalSeq, pendingBatches, lastBunchSeqs }`: authoritative state, the original pending work and allocation progress. It is not a separate optimistic snapshot.
+- `doc.checkpoint()` is `{ format, clientId, snapshot, lastLocalSeq, pendingBatches, lastBunchSeqs }`: authoritative state, the original pending work and allocation progress. It is not a separate optimistic snapshot.
 - `createClient(schema, { clientId, checkpoint, onBatch })` validates the restore data, unless `decodeClientCheckpoint` returned it for this schema, and checks the matching identity. It rebuilds optimistic state and any conflict, and emits no changes or outgoing batches.
 - `snapshot` and `checkpoint` options cannot be combined.
 
 #### Server checkpoints
 
-- `server.checkpoint()` is `{ snapshot, lastClientNumber, clients, history }`, plus `historyBaseSeqs` when known, `historyCopies` when a history commit has copies and `historyMapBefore` when a history commit set, updated or deleted Map keys.
-- `historyMapBefore` lists `[serverSeq, values]` for those commits, in ascending `serverSeq`, for [`concurrent.mergeMapSets()`](#concurrent-changes). Each `values` is a non-empty `[{ path, key, value?, sent? }]`, each Map key once: the key's value before the commit, without `value` when it was absent, and as `sent` the batch's own operations on the key, in order, where they differ from the commit's. A key must be named by a `map/set`, `map/update` or `map/delete` of the commit, or have `sent`; `sent` holds only such operations on its key. The values are JSON; restore does not check them against the payload schema. Restore ignores pairs for commits not in `history`. A history commit that changes a Map key without a pair, as in a checkpoint from before 0.17, has unknown values, and so do the commits before it. Log entries do not hold them: restoring from a log finds them again.
-- `historyCopies` lists `[serverSeq, copies]` for the history commits made by `moveBlocks()` or `followMoves()`, in ascending `serverSeq`: each `copies` is the commit's non-empty `[{ path, id, copyOf }]`, naming its own `text/insert` and `text/embed` operations at Text paths, each once. Restore ignores pairs for commits not in `history`.
-- `historyBaseSeqs` lists `[serverSeq, baseSeq]` for the history commits whose batch's `baseSeq` is known, in ascending `serverSeq`, each `baseSeq` below its `serverSeq`. It is absent when none is known. Restore ignores pairs for commits not in `history`, so a checkpoint with its history replaced still restores. For a commit without a pair, `concurrent` takes it to have seen everything before it.
+- `server.checkpoint()` is `{ format, snapshot, lastClientNumber, clients, history }`.
+- Each `history` entry is `{ commit, baseSeq, copies?, mapBefore? }`: a commit, and what [`concurrent`](#concurrent-changes) needs to know about it. Other writers receive only the commit.
+- `baseSeq` is the batch's, below the commit's `serverSeq`.
+- `mapBefore` is there when the commit or its batch set, updated or deleted Map keys, for `mergeMapSets()`. It is a non-empty `[{ path, key, value?, sent? }]` that names every Map key the commit changes, each once: the key's value before the commit, without `value` when it was absent, and as `sent` the batch's own operations on the key, in order, where they differ from the commit's. The values are JSON; restore does not check them against the payload schema. Log entries do not hold them: restoring from a log finds them again.
+- `copies` is there when `moveBlocks()` or `followMoves()` made the commit: a non-empty `[{ path, id, copyOf }]`, naming its own `text/insert` and `text/embed` operations at Text paths, each at most once.
 - Each open client entry is `{ clientId, replay }`. `replay` is `null` until the first successful batch, then `{ batch, commit }`.
 - `lastClientNumber` is a non-negative safe integer. Entries must be unique canonical issued IDs no greater than it. Closed sessions are absent.
 - Restore keeps authoritative state, allocation progress, open sessions, retries and history. Callbacks, history capacity and `maxClients` are not saved.
-- A `maxClients` below the restored number of open sessions fails, without dropping any. Checkpoints from 0.1 fail validation.
-- History must be a consecutive suffix ending at the snapshot watermark. Its sources may be closed but must be issued IDs, and each source's sequences are consecutive.
+- A `maxClients` below the restored number of open sessions fails, without dropping any.
+- History commits must be a consecutive suffix ending at the snapshot watermark. Its sources may be closed but must be issued IDs, and each source's sequences are consecutive.
 - For an open source, its latest retained commit must match its replay, and a `null` replay cannot have history.
 - Retained metadata gives lower bounds on batch counts, not exact totals: closed writers may have no metadata.
 - Restore does not reapply history operations.
@@ -895,7 +896,7 @@ An operation that is well formed but cannot apply to the current state is a coll
 | `{ type: "batch", batch, commit }` | `receive()` or `reject()` processes a new batch, accepted, transformed or rejected |
 | `{ type: "write", clientId, commit }` | `write()` allocates a writer ID. `commit` is `null` when no batch was committed |
 
-A `batch` or `write` entry whose commit has copies also has `copies`, as in [`historyCopies`](#server-checkpoints).
+A `batch` or `write` entry whose commit has copies also has `copies`, as in a [history entry](#server-checkpoints). Each entry also has the [`format`](#saved-data-formats) that saved it.
 
 - Retrying or failing to process a client batch and closing a closed session record nothing.
 - A listener throw propagates from that call after the change is made, skips later listeners and undoes nothing.
@@ -904,7 +905,7 @@ A `batch` or `write` entry whose commit has copies also has `copies`, as in [`hi
   - `close` must name an open session;
   - `batch` must name an open session, with the next batch sequence and the next server sequence. Its commit's operations are applied without the resolver, namespace or payload checks, like a checkpoint's state, and update the retry entry and history.
   - `write` must name the next client ID. If it has a commit, the commit must name that client ID, batch sequence 1 and the next server sequence. Its operations are applied and its commit is added to history, just as for `batch`, without opening a session.
-- Once every entry is applied, the sessions still open must fit `maxClients`, as for a checkpoint. Older logs that recorded server writes as `open`, `batch` and `close` can still be replayed.
+- Once every entry is applied, the sessions still open must fit `maxClients`, as for a checkpoint.
 - Every entry is decoded with `decodeServerLogEntry` first. An entry that does not follow from the state before it throws, as does a collection conflict; no server is created.
 - The result equals the server that recorded the entries: its checkpoint, catch-up and retries.
 
@@ -926,11 +927,11 @@ A `batch` or `write` entry whose commit has copies also has `copies`, as in [`hi
 
 #### Saved-data formats
 
-- Snapshots, client and server checkpoints and server log entries may name their format in a top-level `format` field, a positive integer. This build reads data without that field as format 1.
-- This build writes `format: 2` for a server checkpoint or log entry that holds a commit with a [reason](#reasons), and `format: 3` for a client checkpoint with a pending batch that names an `action`. The server saves no action, so its data never needs format 3. All other data it saves is format 1, without the field, as 0.18 and earlier saved it.
-- `decodeSnapshot`, `decodeClientCheckpoint`, `decodeServerCheckpoint` and `decodeServerLogEntry` check `format` before anything else. One newer than `SAVED_DATA_FORMAT` throws `WireDecodeError` with `code: "newer_format"`, `path: "/format"` and that `format`. So do `createClient`, `createServer` and `connectSync`, which decode what they restore.
-- A `format` that is not a positive integer throws `WireDecodeError` without a `code`. A snapshot inside a checkpoint has no `format` of its own.
-- Releases 0.18 and earlier do not know `format`: given newer data, they throw `WireDecodeError` with the message `field is not allowed` at `/format`.
+- Client checkpoints, server checkpoints and server log entries name their format in a top-level `format` field. This build writes and reads only `SAVED_DATA_FORMAT`, 4. Before 1.0, a release that changes what they hold raises it and [does not read the data saved before](upgrading.md#compatibility-before-10).
+- Their decoders check `format` before anything else. Another format throws `WireDecodeError` with `path: "/format"`, that `format`, and `code: "newer_format"` or `code: "older_format"`. `createClient`, `createServer` and `connectSync` decode what they restore, so they throw the same. Data without the field, as releases before format 4 could save, is `"older_format"`.
+- Neither code means corrupt data. Keep it: the release that saved it can still open it.
+- A `format` that is not a positive integer throws `WireDecodeError` without a `code`.
+- A snapshot is `{ serverSeq, data }`, without a `format`, also inside a checkpoint.
 
 ### Wire validation and error boundaries
 
@@ -944,8 +945,6 @@ A `batch` or `write` entry whose commit has copies also has `copies`, as in [`hi
 - A thrown callback does not prove that a mutation or receive failed atomically. Your transport must handle parsing, quotas, delivery order, ambiguous outcomes and recovery without assuming a throw means nothing happened.
 
 ## Sync adapter
-
-Articollab 0.13 added `toNodeListener`, `toFetchRequest`, and the `registered` hook. If you use 0.12, see the [0.12.0 reference](https://github.com/EastSun5566/articollab/blob/v0.12.0/docs/reference.md#sync-adapter).
 
 Import from `"@articollab/sync"`. It uses Core's document and adapter interfaces and relies on `fetch`, `Request` and `Response`; the WebSocket transport also uses `WebSocket`, and the IndexedDB store `indexedDB` and `navigator.locks`. The file stores and the `node:http` adapter are in `"@articollab/sync/node"`, which uses Node.js modules, and the Postgres server store is in `"@articollab/sync/postgres"`, which accepts a caller-provided connection. See the [guide](sync.md).
 

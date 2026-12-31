@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  SAVED_DATA_FORMAT,
   createClient,
   createServer,
   decodeClientBatch,
@@ -305,6 +306,7 @@ describe("server retry", () => {
     let calls = 0;
     const server = createServer(Board, {
       checkpoint: {
+        format: SAVED_DATA_FORMAT,
         snapshot: { ...createServer(Board).snapshot(), serverSeq: max - 1 },
         history: [],
         lastClientNumber: 4, clients: [{

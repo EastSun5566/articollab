@@ -1,80 +1,108 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, it } from "node:test";
 
-import * as api from "@articollab/core";
-import { SAVED_DATA_FORMAT, WireDecodeError } from "@articollab/core";
+import {
+  createClient, createServer, decodeClientCheckpoint, decodeServerCheckpoint, decodeServerLogEntry, decodeSnapshot, defineActions, defineDocument,
+  list, map, SAVED_DATA_FORMAT, text, value, WireDecodeError, type ClientBatch, type DocumentOperation, type PayloadSchema, type ServerLogEntry,
+} from "@articollab/core";
 import { connectSync, type SyncTransport } from "@articollab/sync";
-import { savedSchema } from "../scripts/saved-data.ts";
 
-// Saved data names its format only once it needs a newer reader. A release refuses a newer format
-// with a code an app can act on, before it looks at anything the newer release may have added.
+// A release reads only its own format. It refuses another with a code an app can act on, before it
+// looks at anything else in the data.
 
-const Saved = savedSchema(api);
+const Saved = defineDocument({ title: value("Untitled"), cards: map<{ readonly name: string }>(), items: list<string>(), body: text() });
+type Shape = typeof Saved.definition;
 type Json = Record<string, unknown>;
-// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Written by scripts/saved-data.ts; each part is decoded by the code under test.
-const saved = JSON.parse(readFileSync(join(import.meta.dirname, "saved", "0.17.1.json"), "utf8")) as {
-  readonly snapshot: Json;
-  readonly clientCheckpoint: Json;
-  readonly serverCheckpoint: Json;
-  readonly serverLog: { readonly base: Json; readonly entries: readonly Json[] };
-};
+const noArgs: PayloadSchema<null> = { "~standard": { version: 1, vendor: "test", validate: () => ({ value: null }) } };
+const { rename } = defineActions(Saved, { rename: { args: noArgs, run({ title }) { title.value = "Renamed"; } } });
+const json = <T>(input: T) => JSON.parse(JSON.stringify(input)) as T; // oxlint-disable-line typescript/no-unsafe-type-assertion -- Plain JSON in and out.
 
-const entryOf = (type: string): Json => {
-  const entry = saved.serverLog.entries.find((candidate) => candidate.type === type);
-  assert.ok(entry !== undefined, `the saved log has a ${type} entry`);
+/** One of everything that is saved: a reason, a moved paragraph, a Map value and a pending action. */
+function save() {
+  const server = createServer(Saved, { checks: { short: { paths: ["title"], test({ after, reject }) { if (after.title.value.length > 8) reject("Too long"); } } }, actions: { rename } });
+  const entries: ServerLogEntry<Shape>[] = [];
+  server.on("entry", (entry) => { entries.push(entry); });
+  const sent: ClientBatch<DocumentOperation<Shape>>[] = [];
+  const doc = createClient(Saved, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { sent.push(batch); } });
+  doc.state.body.insert(0, "a\nb");
+  doc.state.body.moveBlocks(1, 1, 0);
+  doc.state.cards.set("c", { name: "Ann" });
+  doc.state.title.value = "Much too long";
+  for (const batch of sent.splice(0)) doc.receive(server.receive(batch).commit);
+  server.write(({ items }) => { items.push("x"); });
+  server.closeClient(server.openClient());
+  doc.act(rename, null);
+  return json({ client: doc.checkpoint(), server: server.checkpoint(), entries });
+}
+
+const saved = save();
+const entryOf = (type: string) => {
+  const entry = saved.entries.find((candidate) => candidate.type === type);
+  assert.ok(entry !== undefined, `the log has a ${type} entry`);
   return entry;
 };
 
 /** Each kind of saved data, with its decoder. */
 const kinds: readonly [string, Json, (input: unknown) => unknown][] = [
-  ["snapshot", saved.snapshot, (input) => api.decodeSnapshot(Saved, input)],
-  ["client checkpoint", saved.clientCheckpoint, (input) => api.decodeClientCheckpoint(Saved, input)],
-  ["server checkpoint", saved.serverCheckpoint, (input) => api.decodeServerCheckpoint(Saved, input)],
+  ["client checkpoint", { ...saved.client }, (input) => decodeClientCheckpoint(Saved, input)],
+  ["server checkpoint", { ...saved.server }, (input) => decodeServerCheckpoint(Saved, input)],
   ...["open", "close", "write", "batch"].map((type): [string, Json, (input: unknown) => unknown] =>
-    [`${type} log entry`, entryOf(type), (input) => api.decodeServerLogEntry(Saved, input)]),
+    [`${type} log entry`, { ...entryOf(type) }, (input) => decodeServerLogEntry(Saved, input)]),
 ];
 
 /** Hands data to a restore as is: createClient and createServer must decode it themselves. */
 // oxlint-disable-next-line typescript/no-unsafe-type-assertion, typescript/no-unnecessary-type-parameters -- Deliberately unchecked, typed by where it goes, to test the restore's own decoding.
-const unchecked = <T>(value: unknown): T => value as T;
+const unchecked = <T>(input: unknown): T => input as T;
 
-function newerFormat(format: number) {
-  return (error: unknown) => {
-    assert.ok(error instanceof WireDecodeError);
-    assert.equal(error.code, "newer_format");
-    assert.equal(error.format, format);
-    assert.equal(error.path, "/format");
-    assert.match(error.message, new RegExp(`format ${format} was saved by a newer release`));
-    return true;
-  };
-}
+const otherFormat = (code: "newer_format" | "older_format", format?: number) => (error: unknown) => {
+  assert.ok(error instanceof WireDecodeError);
+  assert.deepEqual([error.code, error.format, error.path], [code, format, "/format"]);
+  assert.match(error.message, code === "newer_format" ? /was saved by a newer release/ : /was saved by an older release/);
+  return true;
+};
+const newer = SAVED_DATA_FORMAT + 1;
 
 describe("saved data format", () => {
-  it("reads format 3, which adds the actions of pending batches, format 2, which adds the reasons of commits, and format 1, which 0.18 and earlier wrote without naming it", () => {
-    assert.equal(SAVED_DATA_FORMAT, 3);
+  // If this fails, the saved shape changed: raise SAVED_DATA_FORMAT, tell of it in docs/upgrading.md, and update this.
+  it("4 holds these fields", () => {
+    assert.equal(SAVED_DATA_FORMAT, 4);
+    const { client, server } = saved;
+    const fields = (input: object) => Object.keys(input).join(" ");
+    assert.equal(fields(client), "format clientId snapshot lastLocalSeq pendingBatches lastBunchSeqs");
+    assert.equal(fields(client.pendingBatches[0]!), "clientId seq baseSeq operations action");
+    assert.equal(fields(server), "format snapshot lastClientNumber clients history");
+    assert.equal(fields(server.clients[0]!), "clientId replay");
+    assert.equal(fields(server.clients[0]!.replay!), "batch commit");
+    assert.deepEqual(server.history.map(fields), ["commit baseSeq", "commit baseSeq copies", "commit baseSeq mapBefore", "commit baseSeq", "commit baseSeq"]);
+    assert.equal(fields(server.history[1]!.copies![0]!), "path id copyOf");
+    assert.deepEqual(server.history[2]!.mapBefore, [{ path: "cards", key: "c" }]);
+    assert.deepEqual(server.history[3]!.commit.reason, { code: "short", detail: "Too long" });
+    assert.deepEqual(saved.entries.map(fields), [
+      "format type clientId", "format type batch commit", "format type batch commit copies", "format type batch commit", "format type batch commit",
+      "format type clientId commit", "format type clientId", "format type clientId",
+    ]);
+    // A snapshot names none: it holds only the document.
+    assert.equal(fields(server.snapshot), "serverSeq data");
+    assert.throws(() => decodeSnapshot(Saved, { format: 4, ...server.snapshot }), { name: "WireDecodeError", path: "/format" });
   });
 
   for (const [name, data, decode] of kinds) {
     describe(name, () => {
-      it("refuses a newer format by code, before fields this release does not know", () => {
-        // A newer release may add fields and change values; the format is still reported first.
-        assert.throws(() => decode({ ...data, format: 4, addedLater: true }), newerFormat(4));
-        assert.throws(() => decode({ format: 7 }), newerFormat(7));
-      });
+      it("is read as it was saved", () => { assert.deepEqual(json(decode(data)), data); });
 
-      it("reads a format it knows as if none were named", () => {
-        for (const format of [1, 2, 3]) assert.deepEqual(decode({ ...data, format }), decode(data));
+      it("refuses another format by code, before any other field", () => {
+        const { format: _format, ...unnamed } = data;
+        assert.throws(() => decode({ ...data, format: newer, addedLater: true }), otherFormat("newer_format", newer));
+        assert.throws(() => decode({ format: 7 }), otherFormat("newer_format", 7));
+        assert.throws(() => decode({ ...data, format: 3 }), otherFormat("older_format", 3));
+        assert.throws(() => decode({ ...unnamed, historyBaseSeqs: [] }), otherFormat("older_format"));
       });
 
       it("refuses a format that is not a positive integer, without the code", () => {
-        for (const format of [0, -1, 1.5, "2", null]) {
+        for (const format of [0, -1, 1.5, "4", null]) {
           assert.throws(() => decode({ ...data, format }), (error) => {
             assert.ok(error instanceof WireDecodeError);
-            assert.equal(error.path, "/format");
-            assert.equal(error.code, undefined);
-            assert.equal(error.format, undefined);
+            assert.deepEqual([error.path, error.code, error.format], ["/format", undefined, undefined]);
             return true;
           });
         }
@@ -82,53 +110,40 @@ describe("saved data format", () => {
     });
   }
 
-  it("names no format inside saved data, only at its top", () => {
-    const nested = { ...saved.clientCheckpoint, snapshot: { ...saved.snapshot, format: 1 } };
-    assert.throws(() => api.decodeClientCheckpoint(Saved, nested), { name: "WireDecodeError", path: "/snapshot/format" });
-    const server = { ...saved.serverCheckpoint, snapshot: { ...saved.snapshot, format: 1 } };
-    assert.throws(() => api.decodeServerCheckpoint(Saved, server), { name: "WireDecodeError", path: "/snapshot/format" });
+  it("is checked where a client or server restores the data", () => {
+    const { clientId } = saved.client;
+    assert.throws(() => createClient(Saved, { clientId, checkpoint: unchecked({ ...saved.client, format: newer }), onBatch() {} }), otherFormat("newer_format", newer));
+    assert.throws(() => createServer(Saved, { checkpoint: unchecked({ ...saved.server, format: 2 }) }), otherFormat("older_format", 2));
+    assert.throws(() => createServer(Saved, { log: unchecked([...saved.entries.slice(0, 2), { ...saved.entries[2], format: newer }]) }), otherFormat("newer_format", newer));
   });
 
-  it("refuses newer data where a client or server restores it", () => {
-    const client = { ...saved.clientCheckpoint, format: 4 };
-    assert.throws(
-      () => api.createClient(Saved, { clientId: String(saved.clientCheckpoint.clientId), checkpoint: unchecked(client), onBatch() {} }),
-      newerFormat(4),
-    );
-    assert.throws(() => api.createServer(Saved, { checkpoint: unchecked({ ...saved.serverCheckpoint, format: 4 }) }), newerFormat(4));
-    assert.throws(() => api.createServer(Saved, {
-      checkpoint: unchecked(saved.serverLog.base),
-      log: unchecked([...saved.serverLog.entries.slice(0, 2), { ...saved.serverLog.entries[2], format: 4 }]),
-    }), newerFormat(4));
-  });
-
-  it("refuses a newer checkpoint in connectSync before contacting the server", async () => {
+  it("is checked in connectSync before it contacts the server, and the draft is kept", async () => {
     const calls: string[] = [];
     // Every call is recorded; any but closing the transport would contact the server.
     const transport = new Proxy({}, { get: (_target, name) => () => {
       calls.push(String(name));
       if (name !== "close") throw new Error("the server is not contacted");
     } }) as SyncTransport; // oxlint-disable-line typescript/no-unsafe-type-assertion -- Every method is recorded.
-    const newer = { ...saved.clientCheckpoint, format: 4 };
-    let cleared = false;
-    const store = { load: () => Promise.resolve(newer), save: () => Promise.resolve(), clear: () => { cleared = true; return Promise.resolve(); }, close() {} };
-    await assert.rejects(connectSync(Saved, { transport, store }), newerFormat(4));
-    await assert.rejects(connectSync(Saved, { transport, checkpoint: unchecked(newer) }), newerFormat(4));
+    const { format: _format, ...older } = saved.client;
+    for (const [draft, expected] of [[{ ...older, format: newer }, otherFormat("newer_format", newer)], [older, otherFormat("older_format")]] as const) {
+      const store = {
+        load: () => Promise.resolve(draft), save: () => { calls.push("save"); return Promise.resolve(); },
+        clear: () => { calls.push("clear"); return Promise.resolve(); }, close() {},
+      };
+      await assert.rejects(connectSync(Saved, { transport, store }), expected);
+      await assert.rejects(connectSync(Saved, { transport, checkpoint: unchecked(draft) }), expected);
+    }
     assert.deepEqual(calls.filter((name) => name !== "close"), []);
-    assert.equal(cleared, false);
   });
 
-  it("writes no format while the data needs no newer reader", () => {
-    const server = api.createServer(Saved, { checkpoint: api.decodeServerCheckpoint(Saved, saved.serverCheckpoint) });
-    const entries: unknown[] = [];
-    server.on("entry", (entry) => { entries.push(entry); });
-    const clientId = server.openClient();
-    const client = api.createClient(Saved, { clientId, snapshot: server.snapshot(), onBatch: (batch) => server.receive(batch) });
-    client.state.title.set("Written after the restore");
-    server.closeClient(clientId);
-    for (const value of [server.snapshot(), server.checkpoint(), client.checkpoint(), ...entries]) {
-      assert.ok(typeof value === "object" && value !== null && !Object.hasOwn(value, "format"));
-    }
-    assert.ok(entries.length > 0);
+  it("lets an older document start again without its sessions and history, as docs/upgrading.md tells", () => {
+    const { snapshot, lastClientNumber } = saved.server;
+    const server = createServer(Saved, { checkpoint: unchecked({ format: SAVED_DATA_FORMAT, snapshot, lastClientNumber, clients: [], history: [] }) });
+    const doc = createClient(Saved, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch(batch) { server.receive(batch); } });
+    assert.equal(doc.state.body.toString(), "b\na");
+    // New writers do not take the element IDs of earlier ones.
+    doc.state.body.insert(0, "c");
+    doc.state.items.push("y");
+    assert.deepEqual([server.snapshot().data.body.value, server.snapshot().data.items.values], ["cb\na", ["x", "y"]]);
   });
 });

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  type ServerDocument,
+  type SchemaShape,
   counterMap, createClient, createServer, decodeServerCheckpoint, decodeServerLogEntry, defineDocument, map, text,
   WireDecodeError,
   type ClientBatch, type DocumentOperation, type PayloadSchema, type ServerLogEntry, type ServerResolver,
@@ -31,11 +33,15 @@ function edited() {
   return { server, log };
 }
 
+/** What a server keeps of the Map values before its retained commits. */
+const mapBefore = <S extends SchemaShape>(server: ServerDocument<S>) =>
+  server.checkpoint().history.flatMap(({ commit, mapBefore: values }) => values === undefined ? [] : [[commit.serverSeq, values] as const]);
+
 describe("the value of each Map key before a commit", () => {
   it("is kept for each retained commit, in checkpoints and from logs", () => {
     const { server, log } = edited();
     const saved = server.checkpoint();
-    assert.deepEqual(saved.historyMapBefore, [
+    assert.deepEqual(mapBefore(server), [
       [1, [{ path: "cards", key: "c" }]],
       [2, [{ path: "cards", key: "c", value: { title: "Draft", owner: "Ann" } }]],
       // Each key once, with its value before the commit.
@@ -61,8 +67,8 @@ describe("the value of each Map key before a commit", () => {
       writer.state.cards.set("d", { title: "Other", owner: "Bo" });
     });
     const saved = server.checkpoint();
-    const pairs = saved.historyMapBefore ?? [];
-    assert.deepEqual(saved.historyMapBefore, [[1, [
+    const { history } = saved, first = history[0]!, values = first.mapBefore!;
+    assert.deepEqual(mapBefore(server), [[1, [
       { path: "cards", key: "x", sent: [] },
       { path: "cards", key: "d" },
       { path: "cards", key: "c", sent: [{ type: "map/set", path: "cards", key: "c", value: { title: "Draft", owner: "Ann" } }] },
@@ -73,17 +79,16 @@ describe("the value of each Map key before a commit", () => {
     assert.deepEqual(createServer(Doc, { log: entries }).checkpoint(), saved);
     // Trusted writes are committed as made.
     server.write((state) => { state.cards.set("e", { title: "New", owner: "Cy" }); });
-    assert.deepEqual(server.checkpoint().historyMapBefore?.at(-1), [2, [{ path: "cards", key: "e" }]]);
+    assert.deepEqual(mapBefore(server).at(-1), [2, [{ path: "cards", key: "e" }]]);
     // Sent operations must be Map operations on their key.
-    const [serverSeq, values] = pairs[0]!;
     const own = values[2]!;
     const other = { type: "map/set", path: "cards", key: "d", value: { title: "T", owner: "O" } };
     for (const [path, sent] of [
-      ["/historyMapBefore/0/1/2/sent/0", [other]],
-      ["/historyMapBefore/0/1/2/sent/0", [{ type: "text/insert", path: "notes", after: null, text: "x" }]],
-      ["/historyMapBefore/0/1/2/sent", "nope"],
+      ["/history/0/mapBefore/2/sent/0", [other]],
+      ["/history/0/mapBefore/2/sent/0", [{ type: "text/insert", path: "notes", after: null, text: "x" }]],
+      ["/history/0/mapBefore/2/sent", "nope"],
     ] as const) {
-      assert.throws(() => decodeServerCheckpoint(Doc, { ...saved, historyMapBefore: [[serverSeq, [values[0], values[1], { ...own, sent }]]] }),
+      assert.throws(() => decodeServerCheckpoint(Doc, { ...saved, history: [{ ...first, mapBefore: [values[0], values[1], { ...own, sent }] }, ...history.slice(1)] }),
         (error: unknown) => error instanceof WireDecodeError && error.path.startsWith(path), path);
     }
   });
@@ -91,43 +96,35 @@ describe("the value of each Map key before a commit", () => {
   it("is kept only for retained history", () => {
     const { server } = edited();
     const saved = server.checkpoint();
-    assert.deepEqual(createServer(Doc, { checkpoint: { ...saved, history: saved.history.slice(-3) } }).checkpoint().historyMapBefore?.map(([serverSeq]) => serverSeq), [3]);
-    assert.equal("historyMapBefore" in createServer(Doc, { checkpoint: { ...saved, history: [] } }).checkpoint(), false);
-    assert.equal("historyMapBefore" in createServer(Doc, { checkpoint: saved, maxHistory: 0 }).checkpoint(), false);
+    assert.deepEqual(mapBefore(createServer(Doc, { checkpoint: { ...saved, history: saved.history.slice(-3) } })).map(([serverSeq]) => serverSeq), [3]);
+    assert.deepEqual(mapBefore(createServer(Doc, { checkpoint: saved, maxHistory: 0 })), []);
     const short = createServer(Doc, { maxHistory: 1, checkpoint: saved });
     short.write((state) => { state.notes.insert(0, "t"); });
-    assert.equal("historyMapBefore" in short.checkpoint(), false);
-    // A checkpoint from before 0.17 has none; the server records them from then on.
-    const { historyMapBefore: _values, ...older } = saved;
-    const upgraded = createServer(Doc, { checkpoint: older });
-    upgraded.write((state) => { state.cards.set("e", { title: "New", owner: "Di" }); });
-    assert.deepEqual(upgraded.checkpoint().historyMapBefore, [[6, [{ path: "cards", key: "e" }]]]);
-    assert.deepEqual(createServer(Doc, { checkpoint: upgraded.checkpoint() }).checkpoint(), upgraded.checkpoint());
+    assert.deepEqual(mapBefore(short), []);
   });
 
-  it("is refused when invalid in a checkpoint", () => {
+  it("is refused when invalid or missing in a checkpoint", () => {
     const { server } = edited();
-    const saved = server.checkpoint();
-    const [serverSeq, values] = saved.historyMapBefore![1]!;
-    const value = values[0]!;
-    const invalid = [
-      ["/historyMapBefore", [[serverSeq, values], [serverSeq, values]]],
-      ["/historyMapBefore/0", [[serverSeq]]],
-      ["/historyMapBefore/0/0", [[0, values]]],
-      ["/historyMapBefore/0/1", [[serverSeq, []]]],
-      ["/historyMapBefore/0/1/0/path", [[serverSeq, [{ ...value, path: "notes" }]]]],
-      ["/historyMapBefore/0/1/0/path", [[serverSeq, [{ ...value, path: "votes" }]]]],
-      ["/historyMapBefore/0/1/0/key", [[serverSeq, [{ ...value, key: "elsewhere" }]]]],
-      ["/historyMapBefore/0/1/1/key", [[serverSeq, [value, value]]]],
-      ["/historyMapBefore/0/1/0/value", [[serverSeq, [{ ...value, value: Number.NaN }]]]],
-      ["/historyMapBefore/0/1/0/extra", [[serverSeq, [{ ...value, extra: 1 }]]]],
-    ] as const;
-    for (const [path, historyMapBefore] of invalid) {
-      assert.throws(() => decodeServerCheckpoint(Doc, { ...saved, historyMapBefore }),
-        (error: unknown) => error instanceof WireDecodeError && error.path.startsWith(path), path);
+    const saved = server.checkpoint(), [first, entry, ...later] = saved.history;
+    const { mapBefore: values, ...bare } = entry!;
+    const value = values![0]!, at = "/history/1/mapBefore";
+    const invalid: readonly (readonly [path: string, entry: unknown])[] = [
+      [at, bare],
+      ...([
+        [at, []],
+        [at, [{ path: "cards", key: "elsewhere", sent: [] }]],
+        [`${at}/0/path`, [{ ...value, path: "notes" }]],
+        [`${at}/0/path`, [{ ...value, path: "votes" }]],
+        [`${at}/0/key`, [{ ...value, key: "elsewhere" }]],
+        [`${at}/1/key`, [value, value]],
+        [`${at}/0/value`, [{ ...value, value: Number.NaN }]],
+        [`${at}/0/extra`, [{ ...value, extra: 1 }]],
+      ] as const).map(([path, changed]) => [path, { ...bare, mapBefore: changed }] as const),
+    ];
+    for (const [path, changed] of invalid) {
+      assert.throws(() => decodeServerCheckpoint(Doc, { ...saved, history: [first, changed, ...later] }),
+        (error: unknown) => error instanceof WireDecodeError && error.path === path, path);
     }
-    // A pair for a commit no longer in history is checked for form only, then ignored.
-    assert.doesNotThrow(() => decodeServerCheckpoint(Doc, { ...saved, history: [], historyMapBefore: [[serverSeq, [{ ...value, key: "gone" }]]] }));
   });
 });
 
@@ -166,19 +163,6 @@ describe("concurrent.mergeMapSets", () => {
       restored.receive(ann[0]!);
       assert.deepEqual(restored.snapshot().data.cards, { c: { title: "Final", owner: "Bo" } });
     }
-  });
-
-  it("leaves sets as they are where history is from before 0.17", () => {
-    const { server, ann, bo } = offline();
-    server.receive(bo[0]!);
-    const { historyMapBefore: _values, ...older } = server.checkpoint();
-    const restored = createServer(Cards, { resolve: merge, checkpoint: older });
-    restored.receive(ann[0]!);
-    assert.deepEqual(restored.snapshot().data.cards, { c: { title: "Final", owner: "Ann" } });
-    // Only the commits before the restart are unknown.
-    const later = createServer(Cards, { resolve: merge, checkpoint: older });
-    later.write((state) => { state.cards.set("c", { title: "Draft", owner: "Cy" }); });
-    assert.deepEqual(later.checkpoint().historyMapBefore?.map(([serverSeq]) => serverSeq), [3]);
   });
 
   it("merges several operations of one batch on one key in order", () => {

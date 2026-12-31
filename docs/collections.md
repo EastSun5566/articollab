@@ -371,7 +371,7 @@ Text has no move of its own: `moveBlocks()` deletes the paragraphs and inserts a
 
 ### Embed objects in text
 
-Before writing embeds to an existing document, [upgrade every reader that uses an older format](upgrading.md#upgrading-from-011-to-012).
+Before writing embeds to an existing document, [update every reader of it](upgrading.md#enabling-new-operations).
 
 List the kinds of object a Text can hold, then insert them. Each one is a single element, like a character:
 

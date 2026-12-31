@@ -76,6 +76,10 @@ export type MapOperation<
   T extends JsonValue = JsonValue,
 > = MapSetOperation<Path, T> | MapDeleteOperation<Path> | MapUpdateOperation<Path>;
 
+export function isMapOperation(operation: { readonly type: string }): operation is MapOperation {
+  return operation.type === "map/set" || operation.type === "map/update" || operation.type === "map/delete";
+}
+
 /** A Map snapshot: an own-property JSON object from key to value. */
 export type MapSnapshotData<T extends JsonValue = JsonValue> = Readonly<Record<string, T>>;
 

@@ -9,7 +9,7 @@ import { describe, it, type TestContext } from "node:test";
 import { connectHttpExampleClient, startHttpExampleServer } from "./fixtures/http-sync.ts";
 import { createCheckpointStore } from "./fixtures/persistent-resume.ts";
 import { Board } from "./fixtures/resume.ts";
-import { createServer, type ClientDocument, type CreateServerOptions } from "@articollab/core";
+import { SAVED_DATA_FORMAT, createServer, type ClientDocument, type CreateServerOptions } from "@articollab/core";
 
 type Shape = typeof Board.definition;
 type Store = ReturnType<typeof createCheckpointStore>;
@@ -286,7 +286,7 @@ describe("file-backed HTTP recovery example", { timeout: 15_000 }, () => {
       const responses: Response[] = [];
       const a = await connectHttpExampleClient(host.url, {
         // Restore a saved client at watermark zero so the paused response has work to apply.
-        checkpoint: { clientId: "client-1", snapshot: createServer(Board).snapshot(), lastLocalSeq: 0,
+        checkpoint: { format: SAVED_DATA_FORMAT, clientId: "client-1", snapshot: createServer(Board).snapshot(), lastLocalSeq: 0,
           pendingBatches: [], lastBunchSeqs: { items: 0, body: 0 } },
         saveClientCheckpoint: (checkpoint) => {
           if (checkpoint.lastLocalSeq === 2) throw failure;

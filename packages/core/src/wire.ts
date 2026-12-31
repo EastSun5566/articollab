@@ -18,7 +18,7 @@ import type {
   JsonValue,
   SchemaShape,
 } from "./schema.ts";
-import { MapState, mapUpdateFieldConflict, updateChecksOrChanges, type MapOperation, type MapSnapshotData } from "./map.ts";
+import { isMapOperation, MapState, mapUpdateFieldConflict, updateChecksOrChanges, type MapSnapshotData } from "./map.ts";
 import { CounterMapState, type CounterMapSnapshotData } from "./counter.ts";
 import {
   TextState,
@@ -39,51 +39,38 @@ import type {
   DocumentSnapshotData,
   ServerCheckpoint,
   ServerCommit,
+  ServerHistoryEntry,
   ServerLogEntry,
 } from "./runtime.ts";
 import type { BatchAction } from "./actions.ts";
+import type { MapValueBefore } from "./concurrent.ts";
 
 type PathSegment = JsonPathSegment;
 type CollectionKind = CollectionSchema["kind"];
 type WireRecord = Readonly<Record<string, unknown>>;
 
 /**
- * The newest saved-data format this release reads. Snapshots, checkpoints and server log entries
- * name their format in a top-level `format` field only once they need a newer reader than 0.18;
- * data without one is format 1. Format 2 adds the reasons of commits, and
- * format 3 the actions of a client's pending batches.
+ * The format of the checkpoints and server log entries this release saves, in their `format` field.
+ * It reads no other. Raise it with every change to what they hold.
  */
-export const SAVED_DATA_FORMAT = 3;
-
-/** A reason can survive in an open writer's replay even after its commit leaves history. */
-export function formatField(commits: readonly ServerCommit[], clients?: ServerCheckpoint["clients"]): { readonly format?: number } {
-  return commits.some((commit) => commit.reason !== undefined) || clients?.some(({ replay }) => replay?.commit.reason !== undefined)
-    ? { format: 2 } : {};
-}
-
-/** The format as a field, for a client checkpoint with these pending batches: only those with an action need one. */
-export function pendingFormatField(batches: readonly ClientBatch[]): { readonly format?: number } {
-  return batches.some((batch) => batch.action !== undefined) ? { format: 3 } : {};
-}
+export const SAVED_DATA_FORMAT = 4;
 
 /**
- * An invalid value encountered while decoding parsed wire JSON. Saved data whose `format` is newer
- * than `SAVED_DATA_FORMAT` has `code: "newer_format"` and that `format`: a newer release saved it,
- * and an app can ask the user to update rather than report it as corrupt.
+ * An invalid value encountered while decoding parsed wire JSON. Saved data of another release has a
+ * `code`, and its `format` where it names one: it is not corrupt. For `"newer_format"` an app can ask
+ * the user to update, and for `"older_format"` keep the data for the release that saved it.
  */
 export class WireDecodeError extends Error {
   readonly path: string;
-  readonly code?: "newer_format";
+  readonly code?: "newer_format" | "older_format";
   readonly format?: number;
 
-  constructor(path: string, message: string, newerFormat?: number) {
+  constructor(path: string, message: string, other?: { readonly code: "newer_format" | "older_format"; readonly format?: number }) {
     super(`Invalid wire value at ${path}: ${message}`);
     this.name = "WireDecodeError";
     this.path = path;
-    if (newerFormat !== undefined) {
-      this.code = "newer_format";
-      this.format = newerFormat;
-    }
+    if (other !== undefined) this.code = other.code;
+    if (other?.format !== undefined) this.format = other.format;
   }
 }
 
@@ -138,15 +125,16 @@ function requireFields(
 }
 
 /**
- * Refuses saved data in a newer format, before any other check: newer data may hold fields and
- * values this release does not know, and those would otherwise be reported as invalid.
+ * Refuses saved data in another format, before any other check: its other fields and values would
+ * otherwise be reported as invalid. Releases before format 4 could leave the field out.
  */
 function checkFormat(record: WireRecord): void {
-  if (!Object.hasOwn(record, "format")) return;
-  const format = decodeSafeInteger(record.format, ["format"], "Saved data format", 1);
-  if (format > SAVED_DATA_FORMAT) {
-    throw new WireDecodeError("/format", `format ${format} was saved by a newer release; this release reads format ${SAVED_DATA_FORMAT} and older`, format);
-  }
+  const format = Object.hasOwn(record, "format") ? decodeSafeInteger(record.format, ["format"], "Saved data format", 1) : undefined;
+  if (format === SAVED_DATA_FORMAT) return;
+  const [code, release] = format !== undefined && format > SAVED_DATA_FORMAT ? ["newer_format", "a newer"] as const : ["older_format", "an older"] as const;
+  throw new WireDecodeError("/format",
+    `${format === undefined ? "data without a format" : `format ${format}`} was saved by ${release} release; this release reads only format ${SAVED_DATA_FORMAT}`,
+    { code, ...(format === undefined ? {} : { format }) });
 }
 
 /** An own-property object of JSON values, keyed by field name. */
@@ -998,9 +986,7 @@ function decodeSnapshotAt<S extends SchemaShape>(
   path: readonly PathSegment[]
 ): DocumentSnapshot<S> {
   const record = decodeRecord(input, path, "Document snapshot");
-  // Only saved data names a format, at its top level: a snapshot inside a checkpoint has none.
-  if (path.length === 0) checkFormat(record);
-  requireFields(record, path, ["serverSeq", "data"], path.length === 0 ? ["format"] : []);
+  requireExactFields(record, path, ["serverSeq", "data"]);
   const serverSeq = decodeSafeInteger(
     record.serverSeq,
     [...path, "serverSeq"],
@@ -1056,13 +1042,7 @@ export function decodeClientCheckpoint<S extends SchemaShape>(
   if (typeof input === "object" && input !== null && decodedClientCheckpoints.get(input) === schema) return input as ClientCheckpoint<S>;
   const record = decodeRecord(input, [], "Client checkpoint");
   checkFormat(record);
-  requireFields(record, [], [
-    "clientId",
-    "snapshot",
-    "lastLocalSeq",
-    "pendingBatches",
-    "lastBunchSeqs",
-  ], ["format"]);
+  requireExactFields(record, [], ["format", "clientId", "snapshot", "lastLocalSeq", "pendingBatches", "lastBunchSeqs"]);
   const clientId = decodeString(record.clientId, ["clientId"], "Client id", true);
   const snapshot = decodeSnapshotAt(schema, record.snapshot, ["snapshot"]);
   const lastLocalSeq = decodeSafeInteger(
@@ -1189,27 +1169,24 @@ export function decodeClientCheckpoint<S extends SchemaShape>(
   }
 
   const decoded: ClientCheckpoint<S> = Object.freeze({
+    format: SAVED_DATA_FORMAT,
     clientId,
     snapshot,
     lastLocalSeq,
     pendingBatches,
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The validated allocation paths and safe counters match the schema’s List/Text keys.
     lastBunchSeqs: allocations as ClientCheckpoint<S>["lastBunchSeqs"],
-    ...pendingFormatField(pendingBatches),
   });
   decodedClientCheckpoints.set(decoded, schema);
   return decoded;
 }
 
-/**
- * What a commit's insertions copy: each names one insertion, at most once. With the commit, each
- * must name one of its Text insertions and fit its length.
- */
+/** What a commit's insertions copy: each names one of its Text insertions, at most once, and fits its length. */
 function decodeTextCopies<S extends SchemaShape>(
   schema: DocumentSchema<S>,
   input: unknown,
   path: readonly PathSegment[],
-  commit: ServerCommit<DocumentOperation<S>> | null | undefined
+  commit: ServerCommit<DocumentOperation<S>> | null
 ): readonly TextCopy[] {
   const inputs = decodeDenseArray(input, path, "Text copies");
   if (inputs.length === 0) fail(path, "Text copies must not be empty");
@@ -1225,15 +1202,12 @@ function decodeTextCopies<S extends SchemaShape>(
     const key = JSON.stringify([descriptor.path, id.bunchId, id.counter]);
     if (named.has(key)) fail([...copyPath, "id"], "Text copies must name each insertion once");
     named.add(key);
-    let length = Number.MAX_SAFE_INTEGER;
-    if (commit !== undefined) {
-      const insertion = commit.operations.find((operation) =>
-        (operation.type === "text/insert" || operation.type === "text/embed") && operation.path === descriptor.path &&
-        operation.id.bunchId === id.bunchId && operation.id.counter === id.counter);
-      if (insertion === undefined) fail([...copyPath, "id"], "must name an insertion of its commit");
-      // oxlint-disable-next-line typescript/no-misused-spread -- Text deliberately uses Unicode code points, not grapheme clusters.
-      length = insertion.type === "text/insert" ? [...insertion.value].length : 1;
-    }
+    const insertion = commit.operations.find((operation) =>
+      (operation.type === "text/insert" || operation.type === "text/embed") && operation.path === descriptor.path &&
+      operation.id.bunchId === id.bunchId && operation.id.counter === id.counter);
+    if (insertion === undefined) fail([...copyPath, "id"], "must name an insertion of its commit");
+    // oxlint-disable-next-line typescript/no-misused-spread -- Text deliberately uses Unicode code points, not grapheme clusters.
+    const length = insertion.type === "text/insert" ? [...insertion.value].length : 1;
     const copyOf = decodeTextCopyOf(record.copyOf, [...copyPath, "copyOf"], length);
     return Object.freeze({ path: descriptor.path, id, copyOf });
   }));
@@ -1243,9 +1217,10 @@ function decodeTextCopies<S extends SchemaShape>(
 function decodeOptionalTextCopies<S extends SchemaShape>(
   schema: DocumentSchema<S>,
   record: WireRecord,
+  path: readonly PathSegment[],
   commit: ServerCommit<DocumentOperation<S>> | null
 ): { readonly copies?: readonly TextCopy[] } {
-  return record.copies === undefined ? {} : { copies: decodeTextCopies(schema, record.copies, ["copies"], commit) };
+  return record.copies === undefined ? {} : { copies: decodeTextCopies(schema, record.copies, [...path, "copies"], commit) };
 }
 
 /** Decodes one parsed server log entry, as a server store saved it. */
@@ -1257,8 +1232,8 @@ export function decodeServerLogEntry<S extends SchemaShape>(
   checkFormat(record);
   const { type } = record;
   if (type === "open" || type === "close" || type === "write") {
-    if (type === "write") requireFields(record, [], ["type", "clientId", "commit"], ["copies", "format"]);
-    else requireFields(record, [], ["type", "clientId"], ["format"]);
+    if (type === "write") requireFields(record, [], ["format", "type", "clientId", "commit"], ["copies"]);
+    else requireExactFields(record, [], ["format", "type", "clientId"]);
     const clientId = decodeString(record.clientId, ["clientId"], "Client ID", true);
     if (clientNumber(clientId) === undefined) fail(["clientId"], "client ID must be an issued ID");
     if (type === "write") {
@@ -1266,18 +1241,18 @@ export function decodeServerLogEntry<S extends SchemaShape>(
       if (commit !== null && (commit.source.clientId !== clientId || commit.source.seq !== 1)) {
         fail(["commit", "source"], "source must match the writer ID and have sequence 1");
       }
-      return Object.freeze({ type, clientId, commit, ...decodeOptionalTextCopies(schema, record, commit) });
+      return Object.freeze({ format: SAVED_DATA_FORMAT, type, clientId, commit, ...decodeOptionalTextCopies(schema, record, [], commit) });
     }
-    return Object.freeze({ type, clientId });
+    return Object.freeze({ format: SAVED_DATA_FORMAT, type, clientId });
   }
   if (type !== "batch") fail(["type"], 'type must be "open", "close", "batch" or "write"');
-  requireFields(record, [], ["type", "batch", "commit"], ["copies", "format"]);
+  requireFields(record, [], ["format", "type", "batch", "commit"], ["copies"]);
   const batch = decodeClientBatchAt(schema, record.batch, ["batch"]);
   const commit = decodeServerCommitAt(schema, record.commit, ["commit"]);
   if (commit.source.clientId !== batch.clientId || commit.source.seq !== batch.seq) {
     fail(["commit", "source"], "source must match the batch");
   }
-  return Object.freeze({ type, batch, commit, ...decodeOptionalTextCopies(schema, record, commit), ...formatField([commit]) });
+  return Object.freeze({ format: SAVED_DATA_FORMAT, type, batch, commit, ...decodeOptionalTextCopies(schema, record, [], commit) });
 }
 
 /** Decodes parsed state used to restore an authoritative server. */
@@ -1289,7 +1264,7 @@ export function decodeServerCheckpoint<S extends SchemaShape>(
   if (typeof input === "object" && input !== null && decodedServerCheckpoints.get(input) === schema) return input as ServerCheckpoint<S>;
   const record = decodeRecord(input, [], "Server checkpoint");
   checkFormat(record);
-  requireFields(record, [], ["snapshot", "lastClientNumber", "clients", "history"], ["format", "historyBaseSeqs", "historyCopies", "historyMapBefore"]);
+  requireExactFields(record, [], ["format", "snapshot", "lastClientNumber", "clients", "history"]);
   const snapshot = decodeSnapshotAt(schema, record.snapshot, ["snapshot"]);
   const lastClientNumber = decodeSafeInteger(
     record.lastClientNumber, ["lastClientNumber"], "Client allocation counter", 0
@@ -1343,16 +1318,16 @@ export function decodeServerCheckpoint<S extends SchemaShape>(
   }
 
   const history = Object.freeze(decodeDenseArray(record.history, ["history"], "Commit history")
-    .map((inputCommit, index) => decodeServerCommitAt(schema, inputCommit, ["history", index])));
+    .map((inputEntry, index) => decodeHistoryEntry(schema, inputEntry, ["history", index])));
   if (history.length > 0) {
-    const firstSeq = history[0]!.serverSeq;
+    const firstSeq = history[0]!.commit.serverSeq;
     if (history.length > snapshot.serverSeq || firstSeq !== snapshot.serverSeq - history.length + 1) {
-      fail(["history", 0, "serverSeq"], "history must be a suffix ending at snapshot serverSeq");
+      fail(["history", 0, "commit", "serverSeq"], "history must be a suffix ending at snapshot serverSeq");
     }
     const lastByClient = new Map<string, { commit: ServerCommit<DocumentOperation<S>>; index: number }>();
     const firstByClient = new Map<string, number>();
-    for (const [index, commit] of history.entries()) {
-      const path = ["history", index] as const;
+    for (const [index, { commit }] of history.entries()) {
+      const path = ["history", index, "commit"] as const;
       if (commit.serverSeq !== firstSeq + index) fail([...path, "serverSeq"], "history must be consecutive and ascending");
       issuedId(commit.source.clientId, [...path, "source", "clientId"]);
       if (commit.source.seq > commit.serverSeq) fail([...path, "source", "seq"], "client sequence cannot exceed server sequence");
@@ -1366,7 +1341,7 @@ export function decodeServerCheckpoint<S extends SchemaShape>(
     for (const entry of clients) {
       const last = lastByClient.get(entry.clientId);
       if (last !== undefined && (entry.replay === null || !jsonEquals(last.commit, entry.replay.commit))) {
-        fail(["history", last.index], "last open-client history commit must match replay commit");
+        fail(["history", last.index, "commit"], "last open-client history commit must match replay commit");
       }
       if (last === undefined && entry.replay !== null && entry.replay.commit.serverSeq >= firstSeq) {
         fail(["history", entry.replay.commit.serverSeq - firstSeq], "history must include retained replay commit");
@@ -1385,104 +1360,68 @@ export function decodeServerCheckpoint<S extends SchemaShape>(
       }
     }
   }
-  const decoded: ServerCheckpoint<S> = Object.freeze({
-    ...formatField(history, clients),
-    snapshot, lastClientNumber, clients, history,
-    ...decodeHistoryBaseSeqs(record),
-    ...decodeHistoryCopies(schema, record, history),
-    ...decodeHistoryMapBefore(schema, record, history),
-  });
+  const decoded: ServerCheckpoint<S> = Object.freeze({ format: SAVED_DATA_FORMAT, snapshot, lastClientNumber, clients, history });
   decodedServerCheckpoints.set(decoded, schema);
   return decoded;
 }
 
-/** `[serverSeq, values]` in increasing order; the keys of a commit in `history` must be its Map keys. */
-function decodeHistoryMapBefore<S extends SchemaShape>(
+/** A commit with what the server keeps beside it. */
+function decodeHistoryEntry<S extends SchemaShape>(
   schema: DocumentSchema<S>,
-  record: WireRecord,
-  history: readonly ServerCommit<DocumentOperation<S>>[]
-): Pick<ServerCheckpoint<S>, "historyMapBefore"> {
-  if (record.historyMapBefore === undefined) return {};
-  const firstSeq = history[0]?.serverSeq ?? 0;
-  let previous = 0;
-  const historyMapBefore = Object.freeze(decodeDenseArray(record.historyMapBefore, ["historyMapBefore"], "History Map values").map((entry, index) => {
-    const path = ["historyMapBefore", index];
-    const pair = decodeDenseArray(entry, path, "History Map values");
-    if (pair.length !== 2) fail(path, "must be [serverSeq, values]");
-    const serverSeq = decodeSafeInteger(pair[0], [...path, 0], "Server sequence", 1);
-    if (serverSeq <= previous) fail([...path, 0], "must follow the previous pair's");
-    previous = serverSeq;
-    const commit = history[serverSeq - firstSeq];
-    const inputs = decodeDenseArray(pair[1], [...path, 1], "Map values before");
-    if (inputs.length === 0) fail([...path, 1], "Map values before must not be empty");
-    const named = new Set<string>();
-    const values = Object.freeze(inputs.map((input, valueIndex) => {
-      const valuePath = [...path, 1, valueIndex];
-      const value = decodeRecord(input, valuePath, "Map value before");
-      requireFields(value, valuePath, ["path", "key"], ["value", "sent"]);
-      const descriptor = descriptorForPath(schema, value.path, [...valuePath, "path"]);
-      requireKind(descriptor.kind, "map", [...valuePath, "path"]);
-      const key = decodeString(value.key, [...valuePath, "key"], "Map key");
-      const id = JSON.stringify([descriptor.path, key]);
-      if (named.has(id)) fail([...valuePath, "key"], "must name each Map key once");
-      named.add(id);
-      const onKey = (operation: DocumentOperation<S>): operation is DocumentOperation<S> & MapOperation =>
-        (operation.type === "map/set" || operation.type === "map/update" || operation.type === "map/delete") &&
-        operation.path === descriptor.path && operation.key === key;
-      const sent = value.sent === undefined ? undefined
-        : Object.freeze(decodeOperations(schema, value.sent, [...valuePath, "sent"], true).map((operation, operationIndex) => {
-          if (!onKey(operation)) fail([...valuePath, "sent", operationIndex], "must be a Map operation on its key");
-          return operation;
-        }));
-      if (sent === undefined && commit !== undefined && !commit.operations.some(onKey)) {
-        fail([...valuePath, "key"], "must name a Map key its commit changes");
-      }
-      return Object.freeze({
-        path: descriptor.path, key,
-        ...(value.value === undefined ? {} : { value: decodeJsonValue(value.value, [...valuePath, "value"]) }),
-        ...(sent === undefined ? {} : { sent }),
-      });
-    }));
-    return Object.freeze([serverSeq, values] as const);
-  }));
-  return { historyMapBefore };
+  input: unknown,
+  path: readonly PathSegment[]
+): ServerHistoryEntry<DocumentOperation<S>> {
+  const record = decodeRecord(input, path, "History entry");
+  requireFields(record, path, ["commit", "baseSeq"], ["copies", "mapBefore"]);
+  const commit = decodeServerCommitAt(schema, record.commit, [...path, "commit"]);
+  const baseSeq = decodeSafeInteger(record.baseSeq, [...path, "baseSeq"], "Base server sequence", 0);
+  if (baseSeq >= commit.serverSeq) fail([...path, "baseSeq"], "must be before its commit");
+  return Object.freeze({
+    commit, baseSeq, ...decodeOptionalTextCopies(schema, record, path, commit), ...decodeMapBefore(schema, record, path, commit),
+  });
 }
 
-function decodeHistoryBaseSeqs(record: WireRecord): Pick<ServerCheckpoint, "historyBaseSeqs"> {
-  if (record.historyBaseSeqs === undefined) return {};
-  let previous = 0;
-  const historyBaseSeqs = Object.freeze(decodeDenseArray(record.historyBaseSeqs, ["historyBaseSeqs"], "History base sequences").map((entry, index) => {
-    const path = ["historyBaseSeqs", index];
-    const pair = decodeDenseArray(entry, path, "History base sequence");
-    if (pair.length !== 2) fail(path, "must be [serverSeq, baseSeq]");
-    const serverSeq = decodeSafeInteger(pair[0], [...path, 0], "Server sequence", 1);
-    const baseSeq = decodeSafeInteger(pair[1], [...path, 1], "Base server sequence", 0);
-    if (serverSeq <= previous) fail([...path, 0], "must follow the previous pair's");
-    if (baseSeq >= serverSeq) fail([...path, 1], "must be before its commit");
-    previous = serverSeq;
-    return Object.freeze([serverSeq, baseSeq] as const);
-  }));
-  return { historyBaseSeqs };
-}
-
-/** `[serverSeq, copies]` in increasing order; copies of a commit in `history` must fit it. */
-function decodeHistoryCopies<S extends SchemaShape>(
+/** `mapBefore` as a field to spread: it names every Map key the commit changes, each once. */
+function decodeMapBefore<S extends SchemaShape>(
   schema: DocumentSchema<S>,
   record: WireRecord,
-  history: readonly ServerCommit<DocumentOperation<S>>[]
-): Pick<ServerCheckpoint<S>, "historyCopies"> {
-  if (record.historyCopies === undefined) return {};
-  const firstSeq = history[0]?.serverSeq ?? 0;
-  let previous = 0;
-  const historyCopies = Object.freeze(decodeDenseArray(record.historyCopies, ["historyCopies"], "History copies").map((entry, index) => {
-    const path = ["historyCopies", index];
-    const pair = decodeDenseArray(entry, path, "History copy");
-    if (pair.length !== 2) fail(path, "must be [serverSeq, copies]");
-    const serverSeq = decodeSafeInteger(pair[0], [...path, 0], "Server sequence", 1);
-    if (serverSeq <= previous) fail([...path, 0], "must follow the previous pair's");
-    previous = serverSeq;
-    const copies = decodeTextCopies(schema, pair[1], [...path, 1], history[serverSeq - firstSeq]);
-    return Object.freeze([serverSeq, copies] as const);
+  entryPath: readonly PathSegment[],
+  commit: ServerCommit<DocumentOperation<S>>
+): { readonly mapBefore?: readonly MapValueBefore[] } {
+  const path = [...entryPath, "mapBefore"];
+  const keyOf = (at: string, key: string) => JSON.stringify([at, key]);
+  const changed = new Set(commit.operations.flatMap((operation) => isMapOperation(operation) ? [keyOf(operation.path, operation.key)] : []));
+  if (record.mapBefore === undefined) {
+    if (changed.size > 0) fail(path, "field is required for a commit that changes a Map");
+    return {};
+  }
+  const inputs = decodeDenseArray(record.mapBefore, path, "Map values before");
+  if (inputs.length === 0) fail(path, "Map values before must not be empty");
+  const named = new Set<string>();
+  const mapBefore = Object.freeze(inputs.map((input, index) => {
+    const valuePath = [...path, index];
+    const value = decodeRecord(input, valuePath, "Map value before");
+    requireFields(value, valuePath, ["path", "key"], ["value", "sent"]);
+    const descriptor = descriptorForPath(schema, value.path, [...valuePath, "path"]);
+    requireKind(descriptor.kind, "map", [...valuePath, "path"]);
+    const key = decodeString(value.key, [...valuePath, "key"], "Map key");
+    const id = keyOf(descriptor.path, key);
+    if (named.has(id)) fail([...valuePath, "key"], "must name each Map key once");
+    named.add(id);
+    const sent = value.sent === undefined ? undefined
+      : Object.freeze(decodeOperations(schema, value.sent, [...valuePath, "sent"], true).map((operation, operationIndex) => {
+        if (!isMapOperation(operation) || operation.path !== descriptor.path || operation.key !== key) {
+          fail([...valuePath, "sent", operationIndex], "must be a Map operation on its key");
+        }
+        return operation;
+      }));
+    if (sent === undefined && !changed.has(id)) fail([...valuePath, "key"], "must name a Map key its commit changes");
+    return Object.freeze({
+      path: descriptor.path, key,
+      ...(value.value === undefined ? {} : { value: decodeJsonValue(value.value, [...valuePath, "value"]) }),
+      ...(sent === undefined ? {} : { sent }),
+    });
   }));
-  return { historyCopies };
+  if (![...changed].every((id) => named.has(id))) fail(path, "must name every Map key its commit changes");
+  return { mapBefore };
 }
