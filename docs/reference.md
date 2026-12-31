@@ -337,7 +337,7 @@ const Note = defineDocument({ body: text({ embeds: { table: {} } }), ...tables.c
 | `moveRow(id, before)`, `moveColumn(id, before)` | Moves one before another; `null` makes it the last. Throws if `id` is not there. |
 | `deleteRow(id)`, `deleteColumn(id)` | Deletes one, if it is there. |
 | `setRowHeader(id, header)`, `setColumnHeader(id, header)` | Makes one a header, or an ordinary one again. Throws if `id` is not there. |
-| `setText(row, column, value)` | Replaces the text of a cell. What stays the same at its start and end keeps its marks and embeds. Throws if the row or column is not there. |
+| `setText(row, column, value)` | Replaces the text of a cell. What stays the same at its start and end keeps its marks and embeds. When joining paragraphs, each line break that remains keeps the formatting of the paragraph it starts. Throws if the row or column is not there. |
 
 - IDs of tables, rows and columns are nonempty strings without `"/"`, and the caller makes them. In an action, pass them as arguments: `run` executes twice.
 - A cell is a row and a column, so nothing creates it: a row and a column added at the same time have their cell.

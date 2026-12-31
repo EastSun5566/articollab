@@ -316,15 +316,28 @@ function changedRuns(shown: readonly ShownLine[], value: string) {
 /** A join across runs cannot remove the second run's opening break. Copy its surviving tail as rich text. */
 function copyTail(cells: RuntimeText, at: number, source: TextState, from: number, count: number): void {
   for (const { insert, attributes = {} } of source.toDeltaRange(from, count)) {
-    const length = typeof insert === "string" ? elements(insert).length : 1;
-    if (typeof insert === "string") cells.insert(at, insert);
-    else {
+    let length = 1;
+    if (typeof insert === "string") {
+      cells.insert(at, insert);
+      const chars = elements(insert);
+      length = chars.length;
+      // The delta carries marks. Each surviving break also starts a paragraph
+      // with its own attributes. writeCell assigns the cell to the whole edit.
+      for (const [offset, char] of chars.entries()) {
+        if (char !== "\n") continue;
+        const block = source.blockAttributesOf(source.idAt(from + offset));
+        for (const [key, value] of Object.entries(block)) {
+          if (key !== CELL) cells.formatBlocks(at + offset + 1, 0, key, value);
+        }
+      }
+    } else {
       const [key, value] = Object.entries(insert)[0]!;
       cells.insertEmbed(at, key, value);
     }
     for (const key of new Set([...Object.keys(cells.attributesAt(at)), ...Object.keys(attributes)])) {
       cells.format(at, length, key, attributeValue(attributes, key) ?? null);
     }
+    from += length;
     at += length;
   }
 }

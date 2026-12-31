@@ -96,6 +96,30 @@ describe("tables in the editor", () => {
     shows("top [two+one next]", a, b);
   });
 
+  it("keeps a later heading when setText joins paragraphs started by two writers", () => {
+    const [a, b] = two([[""]]);
+    a.at(0, 0).run(toggleMark(tableSchema.marks.strong!));
+    a.type("B😀");
+    a.run(splitBlock);
+    a.run(setBlockType(tableSchema.nodes.heading!, { level: 2 }));
+    a.type("C");
+    b.at(0, 0).type("A");
+    shows("top [A¶B😀¶C]", a, b);
+    const last = (writer: Writer) => tableOf(writer).firstChild!.firstChild!.lastChild!;
+    const heading = last(b);
+    assert.equal(heading.type.name, "heading");
+    const table = tables.open(b.doc.state, idOf(tableOf(b)));
+    table.setText(table.rows[0]!, table.columns[0]!, "AB😀\nC");
+    shows("top [AB😀¶C]", a, b);
+    assert.ok(last(net.writer()).eq(heading));
+    assert.equal(b.history.undo(), true);
+    shows("top [A¶B😀¶C]", a, b);
+    assert.ok(last(a).eq(heading));
+    assert.equal(b.history.redo(), true);
+    shows("top [AB😀¶C]", a, b);
+    assert.ok(last(net.writer()).eq(heading));
+  });
+
   it("preserves the other writer's bold suffix when setText changes only the first paragraph", () => {
     const [a, b] = two([[""]]);
     a.at(0, 0).run(toggleMark(tableSchema.marks.strong!));
