@@ -88,13 +88,15 @@ When you add an operation, add it to the model and an edit that makes it to the 
 
 ### Test sync in every order
 
-[`sync-exhaustive.test.ts`](test/sync-exhaustive.test.ts) runs two real `connectSync()` clients and a real host over HTTP, HTTP with an event stream, and WebSocket. The network, the stores and the timers are the test's own, so it decides when each request, answer, push, save and timer happens. It makes every run that departs from the usual order once: one thing happens early or late, a request or an answer is lost, a request arrives twice or long after its writer gave up, a save fails, a page closes, or a tab or the host ends at once.
+[`sync-exhaustive.test.ts`](test/sync-exhaustive.test.ts) runs two real `connectSync()` clients and a real host over HTTP, HTTP with an event stream, and WebSocket. The network, the stores and the timers are the test's own, so it decides when each request, answer, push, save and timer happens. It makes every run that departs from the usual order once: one thing happens early or late, a request or an answer is lost, a request arrives twice or long after its writer gave up, a save fails, a writer's access changes early, a page closes, or a tab or the host ends at once.
 
 After every step it checks what the documentation promises. For example:
 
 - The host accepts a batch, and shows a commit to anyone, only once it is saved.
 - An edit stays in its writer's view, and `flushLocal()` and `close()` save it.
 - A client is `idle` only when the host has saved its edits.
+- A writer that may only read submits nothing. Once it may edit again, it sends what waited.
+- When two writers claim the same item with an [action](docs/actions.md), one gets it, and each hears what the host decided, or `unknown` if the host no longer keeps that commit.
 - Within 400 steps every edit is there once, and everyone has them all.
 
 The nightly workflow makes the runs that depart twice. To do the same, for one connection at a time:
