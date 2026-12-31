@@ -43,13 +43,19 @@ pnpm --dir examples/rich-editor install:browser
 pnpm --dir examples/rich-editor test:browser
 ```
 
-The test uses Chromium's DevTools Protocol to check that candidates stay local, confirmation submits one batch, and cancellation submits none. Use the [Rich Text example](examples/README.md#rich-text-editor) to verify the native input method and candidate window on your platform.
+The test uses Chromium's DevTools Protocol to check that candidates stay local, confirmation submits one batch, and cancellation submits none. It also edits [tables](docs/prosemirror.md#tables) with an input method, the mouse and the clipboard. Use the [Rich Text example](examples/README.md#rich-text-editor) to verify the native input method and candidate window on your platform.
 
-### Review compatibility
+### Review breaking changes
 
-Before 1.0, prefer one clear API and a short [migration note](docs/upgrading.md#compatibility-before-10) over keeping two ways to do the same thing. For a breaking change, mark the commit with `!` or `BREAKING CHANGE:` and show how to update a caller. A required method can break a hand-written mock even when existing calls still work.
+[Before 1.0](docs/upgrading.md#compatibility-before-10), keep one clear API. Remove obsolete paths when changing it. Skip aliases, compatibility layers and migrations by default. Mark breaking changes with `!` or `BREAKING CHANGE:` and describe who is affected. For example, a new required method can break a hand-written mock even when existing calls still work.
 
-Use `test/saved-data.test.ts` to check old checkpoints and pending edits. For a protocol change, document the rollout order and test what happens to pending work on an unsupported peer.
+The CI summary lists added, removed and changed public declarations on pull requests. For example, adding `flushLocal()` to `SyncClient` shows up under `@articollab/sync` even though its index only re-exports the interface. To compare locally, install and build both checkouts, then run `pnpm api:diff ../base` with the path to the base checkout.
+
+The report is advisory. It compares declarations directly, so a change inside a referenced helper type can go unnoticed. Review the effect on callers even when the report is empty.
+
+For a protocol or storage change, test how the current build handles pending edits and rejects unsupported input. If a change intentionally breaks an old case, update the test to cover the new behavior. Check that a failed restore leaves the original draft available for recovery.
+
+After building, run `node --test test/sync-releases.test.ts test/sync-actions.test.ts`. The published 0.25 pair checks that mismatched clients and servers refuse registration in both directions over HTTP and WebSocket. The action tests check that pending work survives a refusal and is sent once after reconnecting to a matching server. Keep these cases focused on specific regressions.
 
 ### Find the relevant tests
 
@@ -99,15 +105,18 @@ EXHAUSTIVE=all node --test --test-name-pattern="WebSocket:" test/sync-exhaustive
 
 A failure lists the steps that lead to it. Those marked with `*` depart from the usual order.
 
-### Check the lease model
+### Check the TLA+ models
 
-[`Lease.tla`](test/tla/Lease.tla) is a TLA+ model of how Postgres stores on a pool take over a document from each other. TLC tries every order of the steps of three stores that write four entries, among them writes that land after their server stopped waiting. It needs Java 11 or later, downloads TLC the first time, and takes about 20 seconds:
+CI runs the bounded TLA+ models on every change. To run them locally, use Java 11 or later. The script downloads TLC on the first run.
 
 ```sh
 pnpm models:check
 ```
 
-It also checks that the model breaks without `FOR UPDATE`. CI runs it on every change. The model checks the design, not the code: when you change a lease statement or what a server does after a failed write, change the model too. That Postgres does what the model assumes of one statement is tested in `sync-server-store.test.ts`, against a real server.
+- [Lease](test/tla/Lease.tla) explores three Postgres pool stores writing up to four entries to one document. Only the current holder can write, including after a timeout, release or takeover. Compaction preserves the history even before a reply arrives. The script checks that removing `FOR UPDATE` or checking only the epoch allows a stale write. [Postgres tests](test/sync-server-store.test.ts) check the ordering assumptions against a real database.
+- [GroupCommit](test/tla/GroupCommit.tla) explores three writers with one batch each, retries in groups of up to three requests, failed saves and restarts. A successful reply requires a saved commit. A failed save also fails retries in that group, while a retry of an earlier saved commit still succeeds. Comparing with the sequence before each request instead of the group start must break this guarantee. [Handler tests](test/sync-group-commit.test.ts) exercise HTTP and socket requests.
+
+These models check safety within their bounds. They assume atomic database writes and serialized groups. They do not establish eventual progress or verify the TypeScript implementation. Keep the models and the corresponding tests in sync with changes to the protocol.
 
 ## Write documentation
 
@@ -127,7 +136,7 @@ GitHub Pages serves the static files in `docs/` after CI checks them. When writi
 - Put a limit next to the action it limits.
 - Leave out progress reports, test counts and release status.
 
-Install instructions list the scoped packages the example imports, without a tag for a stable release. While the next release is a beta, add the `beta` tag to the packages that need it.
+List the scoped packages an example imports. Pin matching versions when an example depends on a particular release. For features only on `main`, link to [the workspace instructions](docs/quick-start.md#run-the-development-build).
 
 ## Benchmarks
 
@@ -136,6 +145,8 @@ The benchmark builds the packages. Collection workloads run in separate worker p
 | Command | Measures |
 | --- | --- |
 | `pnpm bench` | Local edits, sync, receive, snapshots and heap for List and Text at 1,000 to 50,000 elements |
+| `pnpm bench --catch-up` | HTTP requests and elapsed time to acknowledge 100 offline edits and receive 100 remote commits at simulated round trips of 0 and 100 ms |
+| `pnpm bench --busy-document` | Write queue, saves, checkpoint size, recovery time and retained heap for 512 writes to one document with 1, 8 and 32 writers |
 | `pnpm bench --prosemirror` | A keystroke in a ProseMirror editor at 5,000 and 50,000 characters, written locally and received by another writer |
 | `pnpm bench --prosemirror --fragmented-paste` | A keystroke into a long paste with deletions at the end or scattered throughout |
 | `pnpm bench --list-move` | Moving an element locally and receiving the move, each with and without an observer |
@@ -151,6 +162,12 @@ Add `--smoke` for a quick run with tiny fixtures. For a JSON report, build first
 pnpm build
 node --expose-gc scripts/bench.ts --prosemirror --fragmented-paste --json > /tmp/fragmented-paste.json
 ```
+
+The catch-up benchmark starts at `connectSync` with an in-memory checkpoint and ends when `sync()` finishes. Each side increments a different Counter. The in-process HTTP transport delays each request and response by half the round-trip time. Push, polling and disk saves are off. After one warm-up without delay, the report shows the median of three fresh runs per setting. Every run checks both counters and the empty pending queue. Use the request counts to distinguish network waits from local work.
+
+The busy-document benchmark prepares one Counter increment per batch. Each writer submits one batch at a time over in-process HTTP without requesting commits back. Half the writers start one event loop turn later so requests can arrive during a save. Each save serializes the entire checkpoint to JSON and waits 5 ms. Write time runs through the last response. The waiting count and p95 wait cover submission authorization through entry into the resolver, including earlier writes in the same group.
+
+Recovery parses the last saved JSON, decodes it and creates a server. Retained bytes estimate the change in heap after garbage collection with that server alive. This signed estimate can be noisy and does not measure peak memory. After one warm-up with the most writers, each column shows the median of three runs. Use `--json` to see individual samples.
 
 The fragmented-paste benchmark keeps the visible text and deleted ID counts the same in both fixtures. Each sample starts from a fresh editor pair on happy-dom. It times the local dispatch and the peer receiving the commit separately. Setup, server submission, and the original writer's acknowledgement happen outside the timed intervals.
 
@@ -198,7 +215,7 @@ Use the same repository and filename for Sync, React, ProseMirror, Tiptap and Co
 
 ### Publish with a tag
 
-1. **Prepare.** Start from a clean `main` that matches `origin/main`, with tags fetched. Run all checks above and check [Upgrading](docs/upgrading.md) covers every change to saved formats or APIs.
+1. **Prepare.** Start from a clean `main` that matches `origin/main`, with tags fetched. Run all checks above and identify breaking changes for the changelog. For a release candidate, use the [deployment and recovery checklist](docs/upgrading.md#rehearse-a-release-candidate).
 2. **Preview.** `pnpm release --release-as <version> --dry-run` shows the version, CHANGELOG and tag. It changes nothing.
 3. **Write the version and CHANGELOG without committing.**
 
@@ -253,15 +270,13 @@ To open the pull request again, delete its `chore/templates-articollab-<version>
 gh workflow run templates.yml --ref main -f version=<version>
 ```
 
-### Keep each release's saved data
+### Test saved data
 
-`test/saved/` holds the snapshots, checkpoints, server logs and replayed commits that earlier releases saved. `saved-data.test.ts` checks that the current code restores each file, saves it unchanged and replays its pending edits as that release did. A failure means users' stored data would no longer restore. Fix the code or document the break in [Upgrading](docs/upgrading.md). Never edit or regenerate an old file: the script refuses to replace one.
+`test/saved-data.test.ts` checks snapshots, checkpoints, server logs and pending edits using examples from published releases. Keep one example per distinct case. For example, 0.19 adds refusal reasons and 0.21 adds pending actions. A version bump alone needs no new file.
 
-After a stable minor release, and after any release that changes a saved format, add that release's file. Generate it with the published package, not this checkout:
+To reproduce a new case, generate a fixture with the published package and add its version to the test. Keep existing fixtures and their schemas unchanged.
 
 ```sh
 npm install --prefix /tmp/articollab-saved @articollab/core@<version>
 node scripts/saved-data.ts /tmp/articollab-saved/node_modules/@articollab/core
 ```
-
-Every file was written with the schema and edits in `scripts/saved-data.ts`, and the test restores all of them with that schema. Do not change them. To cover a newer feature, add a schema and edits of its own, with a file for each release that has the feature.

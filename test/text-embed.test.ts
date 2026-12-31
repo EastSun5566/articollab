@@ -169,7 +169,7 @@ describe("Text embeds", () => {
     const other = server.openClient();
     // Refused batches leave the server expecting the same sequence number.
     let accepted = 0;
-    const batch = (operation: Record<string, unknown>) => ({ clientId: other, seq: accepted + 1, operations: [{ path: "body", ...operation }] });
+    const batch = (operation: Record<string, unknown>) => ({ clientId: other, seq: accepted + 1, baseSeq: 0, operations: [{ path: "body", ...operation }] });
     const embed = (fields: Record<string, unknown>) =>
       batch({ type: "text/embed", before: null, id: { bunchId: JSON.stringify([other, "body", 1]), counter: 0 }, key: "mention", value: {}, ...fields });
     const set = (fields: Record<string, unknown>) => batch({ type: "text/set", id: element(1), key: "image", value: cat, ...fields });

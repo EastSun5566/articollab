@@ -61,7 +61,7 @@ function assertWireError(callback: () => unknown, path: string): void {
 function valueBatch(value: unknown): Record<string, unknown> {
   return {
     clientId: "client-1",
-    seq: 1,
+    seq: 1, baseSeq: 0,
     operations: [{ type: "value/set", path: "meta", value }],
   };
 }
@@ -146,7 +146,7 @@ describe("wire decoding", () => {
   });
 
   it("decodes List sets with exact fields, owned payloads and precise error paths", () => {
-    const input = { clientId: "client-1", seq: 1, operations: [{ type: "list/set", path: "items",
+    const input = { clientId: "client-1", seq: 1, baseSeq: 0, operations: [{ type: "list/set", path: "items",
       id: { bunchId: "another-writer", counter: 0 }, value: { label: "new" } }] };
     const batch = decodeClientBatch(Board, input);
     const operation = batch.operations[0]!;
@@ -162,7 +162,7 @@ describe("wire decoding", () => {
       assert.equal(operation.id.counter, 0);
     }
     const valid = { type: "list/set", path: "items", id: { bunchId: "id", counter: 0 }, value: { label: "new" } };
-    const decode = (candidate: unknown) => decodeClientBatch(Board, { clientId: "client-1", seq: 1, operations: [candidate] });
+    const decode = (candidate: unknown) => decodeClientBatch(Board, { clientId: "client-1", seq: 1, baseSeq: 0, operations: [candidate] });
     for (const field of ["id", "value"]) {
       const missing: Record<string, unknown> = { ...valid };
       delete missing[field];
@@ -466,14 +466,14 @@ describe("wire decoding", () => {
 
   it("rejects missing, extra, sparse, unknown, and wrong-kind fields", () => {
     assertWireError(
-      () => decodeClientBatch(Board, { seq: 1, operations: [] }),
+      () => decodeClientBatch(Board, { seq: 1, baseSeq: 0, operations: [] }),
       "/clientId"
     );
     assertWireError(
       () =>
         decodeClientBatch(Board, {
           clientId: "client-1",
-          seq: 1,
+          seq: 1, baseSeq: 0,
           operations: [],
           extra: true,
         }),
@@ -483,7 +483,7 @@ describe("wire decoding", () => {
       () =>
         decodeClientBatch(Board, {
           clientId: "client-1",
-          seq: 1,
+          seq: 1, baseSeq: 0,
           operations: {},
         }),
       "/operations"
@@ -494,7 +494,7 @@ describe("wire decoding", () => {
       () =>
         decodeClientBatch(Board, {
           clientId: "client-1",
-          seq: 1,
+          seq: 1, baseSeq: 0,
           operations: sparseOperations,
         }),
       "/operations"
@@ -503,7 +503,7 @@ describe("wire decoding", () => {
       () =>
         decodeClientBatch(Board, {
           clientId: "client-1",
-          seq: 1,
+          seq: 1, baseSeq: 0,
           operations: [{ type: "bogus", path: "meta" }],
         }),
       "/operations/0/type"
@@ -512,7 +512,7 @@ describe("wire decoding", () => {
       () =>
         decodeClientBatch(Board, {
           clientId: "client-1",
-          seq: 1,
+          seq: 1, baseSeq: 0,
           operations: [
             {
               type: "text/insert",
@@ -529,7 +529,7 @@ describe("wire decoding", () => {
       () =>
         decodeClientBatch(Board, {
           clientId: "client-1",
-          seq: 1,
+          seq: 1, baseSeq: 0,
           operations: [
             {
               type: "list/delete",
@@ -545,14 +545,14 @@ describe("wire decoding", () => {
 
   it("validates sequences, ElementIds, Text ranges, and saved ranges", () => {
     assertWireError(
-      () => decodeClientBatch(Board, { clientId: "", seq: 1, operations: [] }),
+      () => decodeClientBatch(Board, { clientId: "", seq: 1, baseSeq: 0, operations: [] }),
       "/clientId"
     );
     assertWireError(
       () =>
         decodeClientBatch(Board, {
           clientId: "client-1",
-          seq: 0,
+          seq: 0, baseSeq: 0,
           operations: [],
         }),
       "/seq"
@@ -561,7 +561,7 @@ describe("wire decoding", () => {
       () =>
         decodeClientBatch(Board, {
           clientId: "client-1",
-          seq: 1,
+          seq: 1, baseSeq: 0,
           operations: [
             {
               type: "text/insert",
@@ -578,7 +578,7 @@ describe("wire decoding", () => {
       () =>
         decodeClientBatch(Board, {
           clientId: "client-1",
-          seq: 1,
+          seq: 1, baseSeq: 0,
           operations: [
             {
               type: "text/delete",
@@ -593,7 +593,7 @@ describe("wire decoding", () => {
       () =>
         decodeClientBatch(Board, {
           clientId: "client-1",
-          seq: 1,
+          seq: 1, baseSeq: 0,
           operations: [
             {
               type: "text/delete",
@@ -610,7 +610,7 @@ describe("wire decoding", () => {
       () =>
         decodeClientBatch(Board, {
           clientId: "client-1",
-          seq: 1,
+          seq: 1, baseSeq: 0,
           operations: [
             {
               type: "text/delete",
@@ -810,7 +810,7 @@ describe("wire decoding", () => {
       () =>
         decodeClientBatch(Board, {
           clientId: "client-1",
-          seq: 1,
+          seq: 1, baseSeq: 0,
           operations: [],
         }),
       "/operations"
@@ -828,7 +828,7 @@ describe("wire decoding", () => {
     assert.equal(server.openClient(), "client-1");
     const structurallyValid = decodeClientBatch(Board, {
       clientId: "client-1",
-      seq: 1,
+      seq: 1, baseSeq: 0,
       operations: [
         {
           type: "text/insert",
@@ -854,7 +854,7 @@ describe("wire decoding", () => {
 
     const valid = decodeClientBatch(Board, {
       clientId: "client-1",
-      seq: 1,
+      seq: 1, baseSeq: 0,
       operations: [
         {
           type: "text/insert",
@@ -919,7 +919,7 @@ describe("wire decoding", () => {
     const id = { bunchId: JSON.stringify(["client-1", "body", 1]), counter: 0 };
     const first = decodeClientBatch(Board, {
       clientId: "client-1",
-      seq: 1,
+      seq: 1, baseSeq: 0,
       operations: [
         {
           type: "text/insert",
@@ -934,7 +934,7 @@ describe("wire decoding", () => {
 
     const hugeDelete = decodeClientBatch(Board, {
       clientId: "client-1",
-      seq: 2,
+      seq: 2, baseSeq: 0,
       operations: [
         {
           type: "text/delete",
@@ -955,7 +955,7 @@ describe("wire decoding", () => {
 
     const validDelete = decodeClientBatch(Board, {
       clientId: "client-1",
-      seq: 2,
+      seq: 2, baseSeq: 0,
       operations: [
         {
           type: "text/delete",
@@ -1059,7 +1059,7 @@ describe("wire decoding", () => {
 
   it("rejects invalid server checkpoint structure and metadata", () => {
     const replay = (clientId: string, seq: number, serverSeq: number) => ({
-      batch: { clientId, seq, operations: [{ type: "text/insert", path: "body",
+      batch: { clientId, seq, baseSeq: 0, operations: [{ type: "text/insert", path: "body",
         before: null, id: { bunchId: clientId, counter: 0 }, value: "A" }] },
       commit: { serverSeq, source: { clientId, seq }, operations: [] },
     });
@@ -1216,7 +1216,7 @@ describe("wire decoding", () => {
       } },
       history: [],
       lastClientNumber: 4, clients: [{
-        batch: { clientId: "client-1", seq: 1, operations: [
+        batch: { clientId: "client-1", seq: 1, baseSeq: 0, operations: [
           { type: "list/insert", path: "items", before: null, id, value: { label: "original" } },
           { type: "text/delete", path: "body", ranges: [{ start: id, count: 1 }] },
         ] },
@@ -1253,7 +1253,7 @@ describe("wire decoding", () => {
     const replayEntry = (clientId: string, seq: number, serverSeq: number) => ({
       batch: {
         clientId,
-        seq,
+        seq, baseSeq: 0,
         operations: [{
           type: "value/set" as const,
           path: "meta" as const,

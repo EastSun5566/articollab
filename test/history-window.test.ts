@@ -20,7 +20,7 @@ describe("Server commit history window", () => {
     // 5000 commits with one restore at 2500: retention compacts after 1024 evictions, so every limit
     // compacts before and after the restore.
     for (let seq = 1; seq <= 5000; seq++) {
-      const batch = { clientId, seq, operations: [{ type: "value/set" as const, path: "count" as const, value: seq }] };
+      const batch = { clientId, seq, baseSeq: 0, operations: [{ type: "value/set" as const, path: "count" as const, value: seq }] };
       all.push((seq % 7 === 0 ? server.reject(batch) : server.receive(batch)).commit);
       if (seq === 2500) {
         server = createServer(Counter, { maxHistory: limit,
@@ -50,11 +50,11 @@ describe("Server commit history window", () => {
   it("keeps a restored, frozen history array untouched while appending", () => {
     const source = createServer(Counter, { maxHistory: 2 });
     const clientId = source.openClient();
-    for (let seq = 1; seq <= 2; seq++) source.receive({ clientId, seq, operations: [{ type: "value/set", path: "count", value: seq }] });
+    for (let seq = 1; seq <= 2; seq++) source.receive({ clientId, seq, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: seq }] });
     const checkpoint = source.checkpoint();
     assert.ok(Object.isFrozen(checkpoint.history));
     const restored = createServer(Counter, { maxHistory: 2, checkpoint });
-    restored.receive({ clientId, seq: 3, operations: [{ type: "value/set", path: "count", value: 3 }] });
+    restored.receive({ clientId, seq: 3, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 3 }] });
     assert.deepEqual(sequences(checkpoint.history), [1, 2]);
     assert.deepEqual(sequences(restored.checkpoint().history), [2, 3]);
     assert.equal(restored.commitsSince(0), null);

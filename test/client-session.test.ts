@@ -7,7 +7,7 @@ import {
 
 const Counter = defineDocument({ count: value(0) });
 function batch(clientId: string, seq = 1): ClientBatch {
-  return { clientId, seq, operations: [{ type: "value/set", path: "count", value: seq }] };
+  return { clientId, seq, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: seq }] };
 }
 
 it("opens sessions explicitly and closes without changing document or history", () => {

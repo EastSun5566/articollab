@@ -1,7 +1,7 @@
 import type { ServerCommit, JsonValue } from "@articollab/core";
 import { isJsonObject } from "@articollab/core/adapter";
 import type { SyncAction } from "./http-handler.ts";
-import { requestProtocol, wantsAccess } from "./protocol.ts";
+import { protocolRefusal } from "./protocol.ts";
 
 export const DEFAULT_MAX_SOCKETS = 1000;
 
@@ -33,10 +33,6 @@ export type PushEvent =
 export interface Subscriber {
   /** The last server sequence pushed. */
   sent: number;
-  /** The sync protocol version it speaks. */
-  readonly protocol: number;
-  /** Whether it takes `access` events. */
-  readonly hearsAccess: boolean;
   readonly closed: boolean;
   /** Returns false when it cannot take more; the caller then closes it. */
   push(event: PushEvent): boolean;
@@ -76,9 +72,9 @@ export interface SyncCore {
   report(cause: unknown): void;
   /** Opens a writer session for `request`, then records it with `registered`. */
   register(allow: Allow, request: Request): Promise<Reply>;
-  write(kind: "submit" | "reject", input: unknown, allow: Allow): Promise<Reply>;
-  /** The commits after `watermark`; with `access`, and whether the writer may only read them. */
-  catchUp(watermark: number, protocol: number, allow: Allow, access: boolean): Promise<Reply>;
+  write(kind: "submit" | "reject", input: unknown, allow: Allow, watermark?: number): Promise<Reply>;
+  /** The commits after `watermark` and whether the writer may only read them. */
+  catchUp(watermark: number, allow: Allow): Promise<Reply>;
   /** The current snapshot and how far the server got with `clientId`'s batches, after a history gap. */
   resume(clientId: string, allow: Allow): Promise<Reply>;
   publish(clientId: string, state: unknown, allow: Allow, owner?: PresenceOwner): Promise<Reply>;
@@ -100,11 +96,7 @@ const isNonNegativeInteger = (value: unknown): value is number =>
 /** Serves one socket with the same operations as the HTTP routes. */
 export function acceptSocket(core: SyncCore, socket: SyncSocket, request: Request): SyncConnection {
   const allowed = core.allow(request);
-  /** Every request gets this answer when the socket speaks a protocol the handler does not serve. */
-  const spoken = requestProtocol(request);
-  const refused = "refused" in spoken ? spoken.refused : undefined;
-  const protocol = "refused" in spoken ? 0 : spoken.protocol; // Unused when refused.
-  const hearsAccess = wantsAccess(request);
+  const refused = protocolRefusal(request.headers, new URL(request.url).searchParams);
   /** Identifies this socket as the sender of presence states. */
   let open = true;
   const owner: PresenceOwner = { get active() { return open; } };
@@ -141,8 +133,6 @@ export function acceptSocket(core: SyncCore, socket: SyncSocket, request: Reques
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     const created: Subscriber = {
       sent: watermark,
-      protocol,
-      hearsAccess,
       get closed() { return !active; },
       push(event) {
         if (!active) return false;
@@ -169,12 +159,11 @@ export function acceptSocket(core: SyncCore, socket: SyncSocket, request: Reques
       case "register":
         return size === 2 ? core.register(allowed, request) : failure(400, "Expected { id, type }");
       case "submit":
-      case "act": // A batch with an action, from protocol 3 on: older servers do not know the message.
       case "reject":
         if (input.type === "reject" && !core.rejections) return failure(404, "Unknown message type");
         return size === 3 && "batch" in input ? core.write(input.type === "reject" ? "reject" : "submit", input.batch, allowed) : failure(400, "Expected { id, type, batch }");
       case "commits":
-        return size === 3 && isNonNegativeInteger(input.since) ? core.catchUp(input.since, protocol, allowed, hearsAccess) : failure(400, "Expected { id, type, since }");
+        return size === 3 && isNonNegativeInteger(input.since) ? core.catchUp(input.since, allowed) : failure(400, "Expected { id, type, since }");
       case "resume":
         return size === 3 && typeof input.clientId === "string" ? core.resume(input.clientId, allowed) : failure(400, "Expected { id, type, clientId }");
       case "subscribe": {

@@ -5,7 +5,7 @@ Connect [CodeMirror 6](https://codemirror.net) to a shared [Text](collections.md
 ## Install
 
 ```sh
-pnpm add @articollab/core @articollab/sync @articollab/codemirror @codemirror/state @codemirror/view
+pnpm add --save-exact @articollab/core@0.26.1 @articollab/sync@0.26.1 @articollab/codemirror@0.26.1 @codemirror/state @codemirror/view
 ```
 
 The extension works with or without Text marks.

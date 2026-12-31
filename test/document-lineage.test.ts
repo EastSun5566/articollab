@@ -56,7 +56,7 @@ describe("browser recovery document lineage", { timeout: 30_000 }, () => {
 
   it("rejects missing and wrong request identities before runtime, while preserving cross-entry retry", async (t) => {
     const h = await host(t);
-    const batch = { clientId: h.server.openClient(), seq: 1, operations: [{ type: "value/set", path: "count", value: 5 }] };
+    const batch = { clientId: h.server.openClient(), seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 5 }] };
     const before = h.server.checkpoint();
     for (const id of [undefined, "invalid", crypto.randomUUID()]) {
       for (const path of ["/commits?since=0", "/batches", "/rejections"]) {
@@ -158,7 +158,7 @@ describe("browser recovery document lineage", { timeout: 30_000 }, () => {
           mixed(a.doc); mixed(a.doc);
           const saved = a.doc.checkpoint();
           const message = storage.getItem(key);
-          if (stage === "catch-up") h.server.receive({ clientId: h.server.openClient(), seq: 1, operations: [{ type: "value/set", path: "count", value: 99 }] });
+          if (stage === "catch-up") h.server.receive({ clientId: h.server.openClient(), seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 99 }] });
           await assert.rejects(a.sync(), /lineage mismatch/);
           await assert.rejects(a.rejectPending(), /lineage mismatch/);
           assert.deepEqual(a.doc.checkpoint(), saved);

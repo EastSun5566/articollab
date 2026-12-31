@@ -12,9 +12,9 @@ export const PT = await import("prosemirror-tables");
 
 const marks = { bold: { expand: "after" }, italic: { expand: "after" }, code: { expand: "after" }, link: { expand: "none" } } as const;
 /** Cells take headings and lists, but no quotes and code blocks. */
-export const tables = defineTables({ marks, blocks: { heading: {}, list: {}, indent: {} } });
+export const tables = defineTables({ marks, embeds: { image: {} }, blocks: { heading: {}, list: {}, indent: {} } });
 export const Tabled = defineDocument({
-  body: text({ marks, blocks: { heading: {}, list: {}, indent: {}, quote: {}, code: {} }, embeds: { table: {} } }), ...tables.collections,
+  body: text({ marks, blocks: { heading: {}, list: {}, indent: {}, quote: {}, code: {} }, embeds: { table: {}, image: {} } }), ...tables.collections,
 });
 type Batch = ClientBatch<DocumentOperation<typeof Tabled.definition>>;
 

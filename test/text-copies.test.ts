@@ -17,7 +17,7 @@ function insert(copyOf?: unknown, value = "abc") {
 }
 
 function batch(...operations: unknown[]) {
-  return { clientId: "client-1", seq: 1, operations };
+  return { clientId: "client-1", seq: 1, baseSeq: 0, operations };
 }
 
 function rejects(input: unknown, path: string, message: string) {

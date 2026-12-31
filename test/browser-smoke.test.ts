@@ -89,7 +89,7 @@ describe("browser core smoke example", { timeout: 30_000 }, () => {
   });
 
   it("imports without sockets, smoke execution, DOM access or demo output", async () => {
-    const builtUrl = import.meta.resolve("@articollab/core");
+    const builtUrl = new URL("../packages/core/dist/runtime.js", import.meta.url).href;
     const code = `
       const { ClientDocument } = await import(${JSON.stringify(builtUrl)});
       ClientDocument.prototype.transact = () => { throw new Error("Unexpected smoke execution"); };

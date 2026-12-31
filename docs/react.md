@@ -7,7 +7,7 @@ Use the hooks to read shared data, connection status and presence in React, and 
 Use React 18 or later.
 
 ```sh
-pnpm add @articollab/core @articollab/sync @articollab/react react
+pnpm add --save-exact @articollab/core@0.26.1 @articollab/sync@0.26.1 @articollab/react@0.26.1 react
 ```
 
 ## Create the writer outside React
@@ -76,7 +76,7 @@ function Remaining() {
 }
 ```
 
-Results are compared shallowly by default: arrays and plain objects whose entries are the same are equal, and the component keeps the earlier one. Pass your own comparison as the third argument. The selector can be an inline function.
+By default, `useDocument` compares arrays and plain objects by their own keys and uses `Object.is` for each value. Other objects such as `Set`, `Map` and `Date` compare by reference. If your selector creates a new `Set` on each change and you want to compare its contents, pass a comparison function as the third argument. The selector can be an inline function.
 
 To render one column of a board, select its [group](collections.md#group-and-order-the-keys). A change in another column then does not re-render it. `byColumn` is defined outside the component:
 

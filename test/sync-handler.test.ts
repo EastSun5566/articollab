@@ -11,6 +11,7 @@ import {
 } from "@articollab/sync";
 import { runSyncAdapterDemo, serveFetch } from "../examples/sync-adapter.ts";
 import { readServerSentEvents, type ServerSentEvent } from "../packages/sync/dist/sse.js";
+import { syncRequest } from "./fixtures/sync-request.ts";
 import { handlerInternals } from "../packages/sync/dist/http-handler.js";
 
 const Board = defineDocument({ items: list<string>(), count: value(0) });
@@ -21,14 +22,14 @@ function setup(options: SyncHandlerOptions<Shape> = {}) {
   const server = createServer(Board);
   const handle = createSyncHandler(Board, server, options);
   const post = (route: string, body: unknown, headers: HeadersInit = { "Content-Type": "application/json" }) =>
-    handle(new Request(base + route, { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) }));
-  const get = (route: string) => handle(new Request(base + route));
+    handle(syncRequest(base + route, { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) }));
+  const get = (route: string) => handle(syncRequest(base + route));
   return { server, handle, post, get };
 }
 const batch = (clientId: string, seq: number, count = seq) =>
-  ({ clientId, seq, operations: [{ type: "value/set" as const, path: "count" as const, value: count }] });
+  ({ clientId, seq, baseSeq: 0, operations: [{ type: "value/set" as const, path: "count" as const, value: count }] });
 const insert = (clientId: string, item: string) => ({
-  clientId, seq: 1, operations: [{
+  clientId, seq: 1, baseSeq: 0, operations: [{
     type: "list/insert" as const, path: "items" as const, before: null,
     id: { bunchId: JSON.stringify([clientId, "items", 1]), counter: 0 }, value: item,
   }],
@@ -39,6 +40,13 @@ async function serve(t: TestContext, handle: (request: Request) => Promise<Respo
   const host = await serveFetch(handle);
   t.after(() => host.close());
   return host.url;
+}
+
+async function httpWriter(t: TestContext, handle: (request: Request) => Promise<Response>) {
+  const transport = createHttpTransport({ url: base, fetch: (input, init) => handle(new Request(input, init)) });
+  const writer = await connectSync(Board, { transport, pollInterval: 0, push: false, retry: { initialDelay: 60_000 } });
+  t.after(() => writer.close());
+  return writer;
 }
 
 describe("createSyncHandler", () => {
@@ -55,10 +63,132 @@ describe("createSyncHandler", () => {
     const accepted = await h.post("batches", batch(String(clientId), 1));
     assert.equal(accepted.status, 204);
     assert.equal((await h.post("batches", batch(String(clientId), 1))).status, 204, "an identical retry replays");
-    const commits: unknown = await (await h.get("commits?since=0")).json();
-    assert.ok(Array.isArray(commits));
-    assert.deepEqual(commits.map((commit) => decodeServerCommit(Board, commit).serverSeq), [1]);
-    assert.deepEqual(await (await h.get("commits?since=1")).json(), []);
+    assert.deepEqual(await (await h.get("commits?since=0")).json(), { commits: h.server.commitsSince(0), readOnly: false });
+    assert.deepEqual(await (await h.get("commits?since=1")).json(), { commits: [], readOnly: false });
+  });
+
+  it("gets concurrent commits and acknowledgements on the POSTs without another GET", async (t) => {
+    const h = setup();
+    const since: string[] = [];
+    const writer = await httpWriter(t, request => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/batches") && h.server.snapshot().serverSeq === 0) {
+        h.server.write(({ items }) => { items.push("concurrent"); });
+      }
+      if (url.searchParams.has("since")) since.push(url.pathname + ":" + url.searchParams.get("since"));
+      return h.handle(request);
+    });
+    writer.doc.state.count.value = 1;
+    writer.doc.state.count.value = 2;
+    assert.equal(await writer.sync(), true);
+    assert.deepEqual(since, ["/api/commits:0", "/api/batches:0", "/api/batches:2"]);
+    assert.deepEqual(writer.doc.state.items.toArray(), ["concurrent"]);
+    assert.equal(writer.doc.checkpoint().pendingBatches.length, 0);
+    assert.deepEqual(writer.doc.checkpoint().snapshot, h.server.snapshot());
+  });
+
+  it("rejects a missing baseSeq without consuming the writer's sequence", async () => {
+    const h = setup();
+    const edit = batch(h.server.openClient(), 1);
+    const { baseSeq: _, ...missing } = edit;
+    const before = h.server.checkpoint();
+    assert.equal((await h.post("batches", missing)).status, 400);
+    assert.deepEqual(h.server.checkpoint(), before);
+    assert.equal((await h.post("batches", edit)).status, 204);
+  });
+
+  it("validates the catch-up watermark before applying the batch", async () => {
+    const h = setup();
+    const edit = batch(h.server.openClient(), 1);
+    for (const since of ["", "01", "0&since=1", "-1", "9007199254740992"]) {
+      assert.equal((await h.post("batches?since=" + since, edit)).status, 400);
+    }
+    assert.equal((await h.post("batches?since=1", edit)).status, 409);
+    assert.equal(h.server.snapshot().serverSeq, 0);
+  });
+
+  it("checks read access separately after saving, including for a replay", async () => {
+    const events: string[] = [];
+    let readable = false;
+    const h = setup({
+      authorize(_request, { action }) {
+        events.push(action);
+        return action === "catchUp" ? readable && { readOnly: true } : true;
+      },
+      saveCheckpoint() { events.push("save"); },
+    });
+    const edit = batch(h.server.openClient(), 1);
+    const first = await h.post("batches?since=0", edit);
+    assert.equal(first.status, 204);
+    assert.equal(await first.text(), "");
+    assert.deepEqual(events, ["submit", "save", "catchUp"]);
+    readable = true;
+    const retry = await h.post("batches?since=0", edit);
+    assert.equal(retry.status, 200);
+    assert.deepEqual(await retry.json(), { commits: h.server.commitsSince(0), readOnly: true });
+    assert.deepEqual(events, ["submit", "save", "catchUp", "submit", "catchUp"]);
+    assert.equal(h.server.snapshot().serverSeq, 1);
+  });
+
+  it("uses a GET when the POST cannot return commits", async (t) => {
+    const h = setup({ authorize: (req, { action }) => action !== "catchUp" || req.method === "GET" });
+    const routes: string[] = [];
+    const writer = await httpWriter(t, request => {
+      routes.push(new URL(request.url).pathname);
+      return h.handle(request);
+    });
+    writer.doc.state.count.value = 1;
+    assert.equal(await writer.sync(), true);
+    assert.deepEqual(routes, ["/api/clients", "/api/commits", "/api/batches", "/api/commits"]);
+    assert.deepEqual(writer.doc.checkpoint().snapshot, h.server.snapshot());
+  });
+
+  it("recovers a lost POST response without submitting the saved edit twice", async (t) => {
+    const h = setup();
+    const replies: number[] = [];
+    const writer = await httpWriter(t, async request => {
+      const response = await h.handle(request);
+      if (new URL(request.url).pathname.endsWith("/batches")) {
+        replies.push(response.status);
+        throw new Error("connection lost");
+      }
+      return response;
+    });
+    writer.doc.state.count.value = 1;
+    assert.equal(await writer.sync(), false);
+    assert.equal(writer.doc.checkpoint().pendingBatches.length, 1);
+    assert.equal(await writer.sync(), true);
+    assert.deepEqual(replies, [200]);
+    assert.equal(h.server.snapshot().serverSeq, 1);
+    assert.equal(writer.doc.checkpoint().pendingBatches.length, 0);
+  });
+
+  it("resumes from a history gap reported by the POST", async (t) => {
+    const server = createServer(Board, { maxHistory: 0 });
+    const handle = createSyncHandler(Board, server);
+    const routes: string[] = [];
+    const writer = await httpWriter(t, request => {
+      routes.push(new URL(request.url).pathname);
+      return handle(request);
+    });
+    writer.doc.state.count.value = 1;
+    assert.equal(await writer.sync(), true);
+    assert.deepEqual(routes, ["/api/clients", "/api/commits", "/api/batches", "/api/resume"]);
+    assert.equal(writer.doc.checkpoint().pendingBatches.length, 0);
+    assert.deepEqual(writer.doc.checkpoint().snapshot, server.snapshot());
+  });
+
+  it("keeps pending edits on malformed, incomplete or out-of-order POST replies", async (t) => {
+    for (const invalid of [null, { commits: [] }, { commits: [], readOnly: false },
+      { commits: [{ serverSeq: 99, source: { clientId: "other", seq: 1 }, operations: [] }], readOnly: false }]) {
+      const h = setup();
+      const writer = await httpWriter(t, request => new URL(request.url).pathname.endsWith("/batches")
+        ? Promise.resolve(Response.json(invalid)) : h.handle(request));
+      writer.doc.state.count.value = 1;
+      await assert.rejects(writer.sync());
+      assert.equal(writer.status, "failed");
+      assert.equal(writer.doc.checkpoint().pendingBatches.length, 1);
+    }
   });
 
   it("checks numeric options: TypeError for a non-number, RangeError for a bad number", async () => {
@@ -92,9 +222,9 @@ describe("createSyncHandler", () => {
       [h.get("commits?since=9007199254740992"), 400],
       [h.post("batches", batch(clientId, 1), { "Content-Type": "text/plain" }), 415],
       [h.post("batches", "{<script>"), 400],
-      [h.post("batches", { clientId, seq: 1, operations: [{ type: "evil", path: "<script>" }] }), 400],
+      [h.post("batches", { clientId, seq: 1, baseSeq: 0, operations: [{ type: "evil", path: "<script>" }] }), 400],
       [h.post("clients", { extra: true }), 400],
-      [h.post("batches", { clientId, seq: 1, operations: [{ type: "value/set", path: "count", value: "x".repeat(300) }] }), 413],
+      [h.post("batches", { clientId, seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: "x".repeat(300) }] }), 413],
       [h.post("batches", batch(clientId, 3)), 409],
       [h.post("batches", batch("client-99", 1)), 409],
     ];
@@ -104,7 +234,7 @@ describe("createSyncHandler", () => {
       const body = await result.text();
       assert.ok(!body.includes("<script>") && !body.includes("evil"), body);
     }
-    const wrongMethod = await h.handle(new Request(base + "batches", { method: "PUT" }));
+    const wrongMethod = await h.handle(syncRequest(base + "batches", { method: "PUT" }));
     assert.equal(wrongMethod.headers.get("Allow"), "POST");
     assert.equal(h.server.snapshot().serverSeq, 0);
   });
@@ -112,9 +242,9 @@ describe("createSyncHandler", () => {
   it("reports an ahead watermark separately on catch-up and SSE, including Last-Event-ID", async (t) => {
     const h = setup({ maxEventStreams: 1 });
     for (const request of [
-      new Request(base + "commits?since=1"),
-      new Request(base + "events?since=1"),
-      new Request(base + "events?since=0", { headers: { "Last-Event-ID": "1" } }),
+      syncRequest(base + "commits?since=1"),
+      syncRequest(base + "events?since=1"),
+      syncRequest(base + "events?since=0", { headers: { "Last-Event-ID": "1" } }),
     ]) {
       const response = await h.handle(request);
       assert.equal(response.status, 409);
@@ -164,7 +294,7 @@ describe("createSyncHandler", () => {
     assert.equal(sync.status, "failed");
     await assert.rejects(sync.rejectPending(), (error) => error === sync.error);
     await assert.rejects(sync.restartFromSnapshot(), /requires a history gap/);
-    assert.deepEqual(requests, ["GET /api/commits?since=1&articollab-access=1&articollab-protocol=2"]);
+    assert.deepEqual(requests, ["GET /api/commits?since=1&articollab-protocol=4"]);
     assert.deepEqual(saves, [checkpoint]);
     assert.deepEqual(sync.doc.checkpoint(), checkpoint);
     assert.deepEqual(sync.doc.state.items.toArray(), ["unsent"]);
@@ -205,9 +335,9 @@ describe("createSyncHandler", () => {
     release!();
     assert.equal((await submitted).status, 204);
     const served1: unknown = await (await catchUp).json();
-    assert.ok(Array.isArray(served1) && served1.length === 1);
+    assert.deepEqual(served1, { commits: h.server.commitsSince(0), readOnly: false });
     failNext = true;
-    assert.equal((await h.post("batches", batch(clientId, 2))).status, 500);
+    assert.equal((await h.post("batches?since=1", batch(clientId, 2))).status, 500);
     assert.equal((await h.get("commits?since=0")).status, 503);
     assert.equal((await h.post("clients", {})).status, 503);
     assert.deepEqual(saves, [1, 2]);
@@ -247,7 +377,7 @@ describe("createSyncHandler", () => {
   });
 
   it("carries each batch's baseSeq to the resolver, which sees the commits its writer had not", async () => {
-    const seen: { baseSeq: number | undefined; concurrent: number[] | undefined }[] = [];
+    const seen: { baseSeq: number; concurrent: number[] | undefined }[] = [];
     const server = createServer(Board, { resolve(context) {
       seen.push({ baseSeq: context.batch.baseSeq, concurrent: context.concurrent?.commits.map((commit) => commit.serverSeq) });
       return context.batch.operations;
@@ -277,7 +407,7 @@ describe("createSyncHandler", () => {
     h.server.receive(insert(writer, "kept"));
     // Kept as JSON, as an application stores versions.
     const version: unknown = JSON.parse(JSON.stringify(h.server.snapshot()));
-    h.server.receive({ clientId: writer, seq: 2, operations: [
+    h.server.receive({ clientId: writer, seq: 2, baseSeq: 0, operations: [
       { type: "list/insert", path: "items", before: null, id: { bunchId: JSON.stringify([writer, "items", 2]), counter: 0 }, value: "later" },
       { type: "value/set", path: "count", value: 5 },
     ] });
@@ -309,7 +439,7 @@ describe("createSyncHandler", () => {
     const handle = createSyncHandler(Board, server);
     const version = server.snapshot();
     const writer = server.openClient();
-    server.receive({ clientId: writer, seq: 1, operations: [
+    server.receive({ clientId: writer, seq: 1, baseSeq: 0, operations: [
       { type: "list/insert", path: "items", before: null, id: { bunchId: JSON.stringify([writer, "items", 1]), counter: 0 }, value: "stays" },
       { type: "value/set", path: "count", value: 5 },
     ] });
@@ -346,7 +476,7 @@ describe("createSyncHandler event streams", () => {
     assert.equal(slow.status, 200);
     t.after(async () => { if (!slow.body?.locked) await slow.body?.cancel(); });
     const abort = new AbortController();
-    const fast = listen(await h.handle(new Request(base + "events?since=0", { signal: abort.signal })));
+    const fast = listen(await h.handle(syncRequest(base + "events?since=0", { signal: abort.signal })));
     t.after(async () => { abort.abort(); await fast.done; });
 
     const writer = h.server.openClient();
@@ -354,7 +484,8 @@ describe("createSyncHandler event streams", () => {
       serverSeq: 1, source: { clientId: writer, seq: 1 }, operations: insert(writer, "").operations,
     }])}\n\n`;
     const bytes = 4 * 1024 * 1024;
-    const payloadBytes = bytes - Buffer.byteLength(emptyFrame);
+    const access = 'event: access\ndata: {"readOnly":false}\n\n';
+    const payloadBytes = bytes - Buffer.byteLength(access + emptyFrame);
     const payload = "😀".repeat(Math.floor(payloadBytes / 4)) + "x".repeat(payloadBytes % 4);
     assert.equal((await h.post("batches", insert(writer, payload))).status, 204);
     await settle();
@@ -372,7 +503,7 @@ describe("createSyncHandler event streams", () => {
     assert.equal(resumed.status, 200, "overflow releases the slot before the slow reader drains");
     const queued = await slow.text();
     assert.equal(Buffer.byteLength(queued), bytes);
-    assert.ok(queued.startsWith("event: commits\nid: 1\n"));
+    assert.ok(queued.startsWith(access + "event: commits\nid: 1\n"));
     assert.ok(queued.endsWith("\n\n"));
     assert.ok(!queued.includes(": ping\n"));
 
@@ -380,9 +511,7 @@ describe("createSyncHandler event streams", () => {
     await settle();
     assert.deepEqual(fast.sequences(), [1, 2, 3]);
     assert.deepEqual(saves, [1, 2, 3]);
-    const commits: unknown = await (await h.get("commits?since=1")).json();
-    assert.ok(Array.isArray(commits));
-    assert.deepEqual(commits.map((commit) => decodeServerCommit(Board, commit).serverSeq), [2, 3]);
+    assert.deepEqual(await (await h.get("commits?since=1")).json(), { commits: h.server.commitsSince(1), readOnly: false });
   });
 
   it("admits concurrent event streams one at a time within the capacity limit", async (t) => {
@@ -430,7 +559,7 @@ describe("createSyncHandler event streams", () => {
       await entered.promise;
     }
     if (stage === "before") abort.abort();
-    const pending = h.handle(new Request(base + "events?since=0", { signal: abort.signal }));
+    const pending = h.handle(syncRequest(base + "events?since=0", { signal: abort.signal }));
     if (stage === "authorization") await entered.promise;
     if (stage === "queued-save") {
       let answered = false;
@@ -457,7 +586,7 @@ describe("createSyncHandler event streams", () => {
     t.mock.timers.enable({ apis: ["setInterval"] });
     const h = setup({ maxEventStreams: 1, heartbeatInterval: 1000 });
     const abort = new AbortController();
-    const first = await h.handle(new Request(base + "events?since=0", { signal: abort.signal }));
+    const first = await h.handle(syncRequest(base + "events?since=0", { signal: abort.signal }));
     await first.body?.cancel();
     abort.abort();
     const replacement = await h.get("events?since=0");
@@ -469,6 +598,7 @@ describe("createSyncHandler event streams", () => {
     t.mock.timers.tick(1000);
     const reader = replacement.body!.getReader();
     try {
+      assert.match(new TextDecoder().decode((await reader.read()).value), /^event: access/);
       const chunk = await reader.read();
       assert.equal(new TextDecoder().decode(chunk.value), ": ping\n\n");
       await reader.cancel();
@@ -484,14 +614,15 @@ describe("createSyncHandler event streams", () => {
     const clientId = h.server.openClient();
     for (const seq of [1, 2]) assert.equal((await h.post("batches", batch(clientId, seq))).status, 204);
     const abort = new AbortController();
-    const response = await h.handle(new Request(base + "events?since=1", { signal: abort.signal }));
+    const response = await h.handle(syncRequest(base + "events?since=1", { signal: abort.signal }));
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("Content-Type"), "text/event-stream; charset=utf-8");
     assert.equal(response.headers.get("Cache-Control"), "no-store");
     const stream = listen(response);
     await settle();
     assert.deepEqual(stream.sequences(), [2]);
-    assert.equal(stream.events[0]?.id, "2");
+    assert.equal(stream.events[0]?.type, "access");
+    assert.equal(stream.events[1]?.id, "2");
     const third = h.post("batches", batch(clientId, 3));
     await settle();
     assert.deepEqual(stream.sequences(), [2], "nothing is pushed while its checkpoint is still saving");
@@ -510,7 +641,7 @@ describe("createSyncHandler event streams", () => {
     const clientId = h.server.openClient();
     for (const seq of [1, 2, 3]) await h.post("batches", batch(clientId, seq));
     const abort = new AbortController();
-    const resumed = listen(await h.handle(new Request(base + "events?since=0", { signal: abort.signal, headers: { "Last-Event-ID": "2" } })));
+    const resumed = listen(await h.handle(syncRequest(base + "events?since=0", { signal: abort.signal, headers: { "Last-Event-ID": "2" } })));
     await settle();
     assert.deepEqual(resumed.sequences(), [3]);
     assert.equal((await h.get("events?since=0")).status, 503, "one stream at a time here");
@@ -519,16 +650,16 @@ describe("createSyncHandler event streams", () => {
     await settle();
     const statuses = await Promise.all([
       h.get("events"), h.get("events?since=-1"), h.get("events?since=9"),
-      h.handle(new Request(base + "events?since=0", { headers: { "x-deny": "1" } })),
-      h.handle(new Request(base + "events?since=0", { method: "POST" })),
+      h.handle(syncRequest(base + "events?since=0", { headers: { "x-deny": "1" } })),
+      h.handle(syncRequest(base + "events?since=0", { method: "POST" })),
     ]);
     assert.deepEqual(statuses.map((response) => response.status), [400, 400, 409, 403, 405]);
 
     const other = server.openClient();
     for (const seq of [1, 2]) server.receive(batch(other, seq));
-    const gap = listen(await narrow(new Request(base + "events?since=0")));
+    const gap = listen(await narrow(syncRequest(base + "events?since=0")));
     await gap.done;
-    assert.deepEqual(gap.events.map((event) => event.type), ["gap"], "the stream ends after a gap");
+    assert.deepEqual(gap.events.map((event) => event.type), ["access", "gap"], "the stream ends after a gap");
   });
 
   it("sends heartbeats, pushes commits made outside the handler on notify() and closes streams when saving fails", async (t: TestContext) => {
@@ -549,7 +680,7 @@ describe("createSyncHandler event streams", () => {
     await settle();
     assert.deepEqual(stream.sequences(), [1]);
     failSave = true;
-    assert.equal((await h.post("batches", batch(clientId, 2))).status, 500);
+    assert.equal((await h.post("batches?since=1", batch(clientId, 2))).status, 500);
     await stream.done;
     assert.equal((await h.get("events?since=0")).status, 503);
   });
@@ -572,7 +703,7 @@ describe("createSyncHandler close() and activity", () => {
       const sent: string[] = [];
       const closed: (number | undefined)[] = [];
       const connection = h.handle.accept({ send(message) { sent.push(message); }, close(code) { closed.push(code); } },
-        new Request(base + "socket"));
+        syncRequest(base + "socket"));
       return { connection, sent, closed };
     }
 
@@ -588,7 +719,7 @@ describe("createSyncHandler close() and activity", () => {
     assert.equal(stream.status, 200);
     assert.equal((await h.get("events?since=0")).status, 503);
     await settle();
-    const reply = JSON.stringify({ id: 1, status: 200, body: [] });
+    const reply = JSON.stringify({ id: 1, status: 200, body: { commits: [], readOnly: false } });
     assert.deepEqual(first.sent, [reply]);
     assert.deepEqual(second.sent, [reply]);
     assert.deepEqual(refused.closed, [1013]);
@@ -609,7 +740,7 @@ describe("createSyncHandler close() and activity", () => {
     const h = setup({ maxSockets: 0 });
     const closed: (number | undefined)[] = [];
     const socket = { send() {}, close(code?: number) { closed.push(code); } };
-    const request = new Request(base + "socket");
+    const request = syncRequest(base + "socket");
     h.handle.accept(socket, request);
     assert.equal((await h.get("commits?since=0")).status, 200);
     await h.handle.close();
@@ -632,7 +763,7 @@ describe("createSyncHandler close() and activity", () => {
     const sent: string[] = [];
     let closed: { code: number | undefined; reason: string | undefined } | undefined;
     const connection = handle.accept({ send(message) { sent.push(message); }, close(code, reason) { closed = { code, reason }; } },
-      new Request(base + "socket"));
+      syncRequest(base + "socket"));
     const writing = post("batches", batch(clientId, 1));
     await new Promise((resolve) => setTimeout(resolve, 10));
     assert.deepEqual(saves, [1], "the write is saving");
@@ -684,10 +815,10 @@ describe("createSyncHandler close() and activity", () => {
     let failures = 0;
     internals.watch({ activity: (busy) => { seen.push(busy); }, failure: () => { failures++; } });
     const controller = new AbortController();
-    const stream = await handle(new Request(base + "events?since=0", { signal: controller.signal }));
+    const stream = await handle(syncRequest(base + "events?since=0", { signal: controller.signal }));
     assert.equal(stream.status, 200);
     assert.equal(internals.busy(), 1, "the open stream");
-    const connection = handle.accept({ send() {}, close() {} }, new Request(base + "socket"));
+    const connection = handle.accept({ send() {}, close() {} }, syncRequest(base + "socket"));
     assert.equal(internals.busy(), 2);
     connection.close();
     controller.abort();
@@ -697,7 +828,7 @@ describe("createSyncHandler close() and activity", () => {
     assert.equal((await get("commits?since=0")).status, 200);
     assert.equal(internals.busy(), 0);
     fail = true;
-    const register = await handle(new Request(base + "clients", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }));
+    const register = await handle(syncRequest(base + "clients", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }));
     assert.equal(register.status, 500);
     assert.equal(failures, 1);
     await assert.rejects(internals.apply(() => 7), /Checkpoint storage failed/, "a failed handler takes no more changes");

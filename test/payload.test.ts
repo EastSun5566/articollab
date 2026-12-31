@@ -99,6 +99,20 @@ describe("Payload schemas", () => {
     assert.equal(server.snapshot().serverSeq, 1);
   });
 
+  it("checks each plain write once on the server and skips retries", () => {
+    const checked: unknown[] = [];
+    const tags = map(schema<string>((input) => { checked.push(input); return undefined; }));
+    const server = createServer(defineDocument({ tags }));
+    const batch = {
+      clientId: server.openClient(), seq: 1, baseSeq: 0,
+      operations: ["a", "b"].map((key) => ({ type: "map/set" as const, path: "tags" as const, key, value: key })),
+    };
+    const { commit } = server.receive(batch);
+    assert.deepEqual(checked, ["a", "b"]);
+    assert.equal(server.receive(batch).commit, commit);
+    assert.deepEqual(checked, ["a", "b"]);
+  });
+
   it("checks incoming payloads before the resolver sees them", () => {
     let resolverCalls = 0;
     const server = createServer(Validated, {

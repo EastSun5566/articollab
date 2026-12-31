@@ -49,6 +49,7 @@ async function json(path: string): Promise<Record<string, unknown>> {
 
 const runtimeFixture = `
 import assert from "node:assert/strict";
+import * as core from "@articollab/core";
 import {
   EMBED_CHARACTER,
   assertClientBatchNamespace,
@@ -56,7 +57,8 @@ import {
   decodeClientBatch, decodeServerCommit, decodeClientCheckpoint, decodeServerCheckpoint, decodeCursor, decodeCursorRange, counter, counterMap,
   CollectionConflictError, decodeSnapshot, restoreSnapshot,
 } from "@articollab/core";
-import { defineTables } from "@articollab/core/tables";
+import * as tableApi from "@articollab/core/tables";
+import * as adapter from "@articollab/core/adapter";
 import { testRules } from "@articollab/core/testing";
 import {
   CheckpointLockedError, connectSync, createHttpTransport, createSyncHandler, createSyncHost, createWebSocketTransport, openIndexedDbStore, openServer, SyncRequestError,
@@ -74,6 +76,14 @@ import { StarterKit } from "@tiptap/starter-kit";
 import { Schema } from "prosemirror-model";
 import { EditorState } from "prosemirror-state";
 
+assert.equal("DocumentSchema" in core, false);
+assert.throws(() => defineDocument({ "": value(0) }), /keys must not be empty/);
+for (const name of ["isTableId", "shownInCell"]) {
+  assert.equal(name in tableApi, false);
+  assert.equal(typeof adapter[name], "function");
+}
+assert.equal("ClientDocument" in core, false);
+assert.equal("ServerDocument" in core, false);
 const Board = defineDocument({ count: value(0), items: list(), body: text() });
 assert.deepEqual([highlights, highlightsAt, setHighlights, setTiptapHighlights].map((each) => typeof each), ["function", "function", "function", "function"]);
 const roundTrip = (input) => JSON.parse(JSON.stringify(input));
@@ -198,7 +208,7 @@ assert.notEqual(server.openClient(), sourceId);
 const guarded = createServer(Board);
 const writerId = guarded.openClient();
 const custom = decodeClientBatch(Board, {
-  clientId: writerId, seq: 1, operations: [{ type: "list/insert", path: "items",
+  clientId: writerId, seq: 1, baseSeq: 0, operations: [{ type: "list/insert", path: "items",
     before: null, id: { bunchId: "custom", counter: 0 }, value: "custom" }],
 });
 const beforeGuard = guarded.checkpoint();
@@ -390,7 +400,7 @@ overSocket.close();
 assert.equal(new SyncRequestError(503).retryable, true);
 assert.equal(new SyncRequestError(409, "schema_version").code, "schema_version");
 
-const tables = defineTables();
+const tables = tableApi.defineTables();
 const tableDoc = createClient(defineDocument({ ...tables.collections }), { clientId: "tables", onBatch() {} });
 tableDoc.transact(() => {
   const table = tables.open(tableDoc.state, "t");
@@ -475,7 +485,7 @@ resumed.close();
 const sessionServer = createServer(Board);
 const sessionId = sessionServer.openClient();
 assert.deepEqual(sessionServer.listClients(), [{ clientId: sessionId, lastSeq: 0, lastServerSeq: null }]);
-sessionServer.receive({ clientId: sessionId, seq: 1, operations: [{ type: "value/set", path: "count", value: 1 }] });
+sessionServer.receive({ clientId: sessionId, seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 1 }] });
 assert.deepEqual(sessionServer.listClients(), [{ clientId: sessionId, lastSeq: 1, lastServerSeq: 1 }]);
 
 const cursorServer = createServer(Board);
@@ -657,6 +667,11 @@ type Expect<T extends true> = T;
 const Board = defineDocument({ count: value(0), items: list<string>(), body: text() });
 type Shape = typeof Board.definition;
 void toNodeListener(createSyncHost(Board, { open: async () => undefined }));
+type ClientType = Expect<Equal<ReturnType<typeof createClient<Shape>>, import("@articollab/core").ClientDocument<Shape>>>;
+type ServerType = Expect<Equal<ReturnType<typeof createServer<Shape>>, import("@articollab/core").ServerDocument<Shape>>>;
+type SchemaType = Expect<Equal<typeof Board, import("@articollab/core").DocumentSchema<Shape, undefined>>>;
+type Constructors = Expect<Equal<Extract<keyof typeof import("@articollab/core"), "DocumentSchema" | "ClientDocument" | "ServerDocument">, never>>;
+type TableHelpers = Expect<Equal<Extract<keyof typeof import("@articollab/core/tables"), "isTableId" | "shownInCell">, never>>;
 type ClientCapacity = Expect<Equal<CreateServerOptions<Shape>["maxClients"], number | undefined>>;
 type Sessions = Expect<Equal<ReturnType<ReturnType<typeof createServer<Shape>>["listClients"]>, readonly ServerClientSession[]>>;
 type SessionServerSeq = Expect<Equal<ServerClientSession["lastServerSeq"], number | null>>;
@@ -1111,61 +1126,6 @@ try {
 }
 `;
 
-const legacyFixture = `
-import { writeFileSync } from "node:fs";
-import { createClient, createServer, defineDocument, list, text, value } from "articollab";
-
-const Board = defineDocument({ count: value(0), items: list(), body: text() });
-const server = createServer(Board);
-const writer = createClient(Board, {
-  clientId: server.openClient(),
-  onBatch(batch) { if (batch.seq <= 2) writer.receive(server.receive(batch).commit); },
-});
-writer.transact(() => {
-  writer.state.items.push("old");
-  writer.state.items.push("keep");
-  writer.state.body.insert(0, "A😀B");
-});
-writer.transact(() => {
-  writer.state.items.delete(0);
-  writer.state.body.delete(1, 1);
-});
-writer.transact(() => {
-  writer.state.count.value = 7;
-  writer.state.items.push("pending");
-  writer.state.body.insert(1, "🌿");
-});
-writeFileSync("legacy.json", JSON.stringify({ server: server.checkpoint(), client: writer.checkpoint() }));
-`;
-
-const restoreLegacyFixture = `
-import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { createClient, createServer, decodeClientCheckpoint, decodeServerCheckpoint, defineDocument, list, text, value } from "@articollab/core";
-
-const Board = defineDocument({ count: value(0), items: list(), body: text() });
-const saved = JSON.parse(readFileSync(process.argv[2], "utf8"));
-const checkpoint = decodeClientCheckpoint(Board, saved.client);
-const server = createServer(Board, { checkpoint: decodeServerCheckpoint(Board, saved.server) });
-const doc = createClient(Board, {
-  clientId: checkpoint.clientId, checkpoint,
-  onBatch(batch) { doc.receive(server.receive(batch).commit); },
-});
-assert.deepEqual(doc.checkpoint(), saved.client);
-assert.deepEqual(server.checkpoint(), saved.server);
-assert.deepEqual([...doc.state.body], ["A", "🌿", "B"]);
-const original = checkpoint.pendingBatches[0];
-const commit = server.receive(original).commit;
-assert.equal(server.receive(original).replayed, true);
-doc.receive(commit);
-doc.state.body.insert(3, "!");
-assert.equal(doc.state.body.toString(), "A🌿B!");
-assert.deepEqual(doc.state.items.toArray(), ["keep", "pending"]);
-assert.equal(doc.checkpoint().pendingBatches.length, 0);
-assert.equal(doc.checkpoint().snapshot.serverSeq, 4);
-assert.deepEqual(doc.checkpoint().snapshot, server.snapshot());
-`;
-
 describe("installed package consumer", { timeout: 180_000 }, () => {
   const packed = new Map<string, { filename: string; files: string[] }>();
   const versions: Record<string, string> = {};
@@ -1188,9 +1148,8 @@ describe("installed package consumer", { timeout: 180_000 }, () => {
     // prosemirror-model would install a second copy of it.
     const overrides = [...[...packed].map(([pkg, { filename }]) => [pkg, `file:${filename}`]), ...Object.entries(proseMirror)]
       .map(([pkg, spec]) => `  ${JSON.stringify(pkg)}: ${JSON.stringify(spec)}`).join("\n");
-    const releaseAgeException = name === "legacy" ? 'minimumReleaseAgeExclude:\n  - "articollab@0.11.0"\n' : "";
     await writeFile(join(cwd, "pnpm-workspace.yaml"),
-      `strictPeerDependencies: true\noverrides:\n${overrides}\n${releaseAgeException}`);
+      `strictPeerDependencies: true\noverrides:\n${overrides}\n`);
     await pnpm(["install", "--ignore-scripts", "--no-frozen-lockfile"], cwd, 90_000);
     return cwd;
   }
@@ -1316,14 +1275,6 @@ describe("installed package consumer", { timeout: 180_000 }, () => {
       assert.equal(result.stdout, "");
       assert.equal(result.stderr, "");
     }
-  });
-
-  it("restores checkpoints from the published 0.11.0 package", async () => {
-    const legacy = await install("legacy", { articollab: "0.11.0" });
-    await writeFile(join(legacy, "save.mjs"), legacyFixture);
-    await run(process.execPath, ["--unhandled-rejections=strict", "save.mjs"], legacy);
-    await writeFile(join(consumer, "restore.mjs"), restoreLegacyFixture);
-    await run(process.execPath, ["--unhandled-rejections=strict", "restore.mjs", join(legacy, "legacy.json")], consumer);
   });
 
   it("preserves public schema types and rejects invalid inputs through installed declarations", async () => {

@@ -1,6 +1,6 @@
 import { ListState, type ListMoveOperation, type ListSetOperation, type ListSnapshotData } from "./list.ts";
 import { TextState, type TextSnapshotData } from "./text.ts";
-import { MapState, type MapSnapshotData } from "./map.ts";
+import { applyMapUpdate, MapState, type MapSnapshotData } from "./map.ts";
 import { addCount, CounterMapState, type CounterMapSnapshotData } from "./counter.ts";
 import type { DocumentSchema, JsonValue, SchemaShape } from "./schema.ts";
 import type {
@@ -128,13 +128,13 @@ export function applyOperations(
         if (!(current instanceof MapState)) {
           throw wrongCollectionKind(operation.path);
         }
-        states.set(operation.path, current.set(operation));
+        states.set(operation.path, current.set(operation.key, operation.value));
         break;
       case "map/delete":
         if (!(current instanceof MapState)) {
           throw wrongCollectionKind(operation.path);
         }
-        states.set(operation.path, current.delete(operation));
+        states.set(operation.path, current.delete(operation.key));
         break;
       case "map/update":
         if (!(current instanceof MapState)) {
@@ -142,9 +142,9 @@ export function applyOperations(
         }
       {
         // An update that no longer applies changes nothing here; the server rejects its batch.
-        const next = current.update(operation);
+        const next = applyMapUpdate(current.get(operation.key), operation);
         if (next === undefined) applied = false;
-        else states.set(operation.path, next);
+        else states.set(operation.path, current.set(operation.key, next));
         break;
       }
       case "counter/add":

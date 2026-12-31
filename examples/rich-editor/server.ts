@@ -15,9 +15,9 @@ import { createBrowserAssetHandler } from "../shared/assets.ts";
 import { selectionSchema } from "../shared/presence.js";
 
 /** The ProseMirror packages the page imports, and the three packages they import. */
-function prosemirrorModules(): Map<string, string> {
+export function prosemirrorModules(): Map<string, string> {
   const modules = new Map<string, string>();
-  for (const name of ["model", "state", "view", "commands", "keymap", "schema-basic", "schema-list"]) {
+  for (const name of ["model", "state", "view", "commands", "keymap", "schema-basic", "schema-list", "tables"]) {
     modules.set(name, fileURLToPath(import.meta.resolve("prosemirror-" + name)));
   }
   // Each package's ESM entry sits next to its CommonJS one, which require can resolve.
@@ -45,7 +45,7 @@ export async function startRichEditorServer(
     ["/shared/sync-ui.js", { file: join(directory, "../shared/sync-ui.js"), type: javascript }],
     ["/shared/presence.js", { file: join(directory, "../shared/presence.js"), type: javascript }],
   ]);
-  for (const name of ["page", "editor", "schema", "proposal-panel", "versions-panel"]) {
+  for (const name of ["page", "editor", "editor-schema", "schema", "proposal-panel", "versions-panel"]) {
     entries.set(`/rich-editor/${name}.js`, { file: join(directory, `${name}.js`), type: javascript });
   }
   for (const [name, file] of prosemirrorModules()) entries.set(`/prosemirror/${name}.js`, { file, type: javascript });

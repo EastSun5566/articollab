@@ -17,7 +17,7 @@ function setup(clientId: string) {
 }
 
 function insertion(clientId: string, bunchId: string, kind: "list" | "text" = "list"): Batch {
-  return { clientId, seq: 1, operations: [kind === "list"
+  return { clientId, seq: 1, baseSeq: 0, operations: [kind === "list"
     ? { type: "list/insert", path: "items", before: null, id: { bunchId, counter: 0 }, value: "item" }
     : { type: "text/insert", path: "body", before: null, id: { bunchId, counter: 0 }, value: "😀A" }] };
 }
@@ -73,7 +73,7 @@ describe("client batch namespace guard", () => {
       assertClientBatchNamespace(batch, clientId);
     } });
     doc.state[path].push("valid");
-    assertClientBatchNamespace({ clientId, seq: 1, operations: [{
+    assertClientBatchNamespace({ clientId, seq: 1, baseSeq: 0, operations: [{
       type: "list/insert", path, before: null,
       id: { bunchId: JSON.stringify([clientId, path, Number.MAX_SAFE_INTEGER]), counter: 10 }, value: "valid",
     }] }, clientId);
@@ -101,7 +101,7 @@ describe("client batch namespace guard", () => {
   });
 
   it("checks writer binding even for Value-only batches and leaves input ownership unchanged", () => {
-    const batch: ClientBatch = { clientId: "writer", seq: 1, operations: [
+    const batch: ClientBatch = { clientId: "writer", seq: 1, baseSeq: 0, operations: [
       { type: "value/set", path: "count", value: 1 },
       { type: "list/insert", path: "items", before: { bunchId: "peer", counter: 0 },
         id: { bunchId: JSON.stringify(["writer", "items", 1]), counter: 0 }, value: { label: "original" } },
@@ -118,7 +118,7 @@ describe("client batch namespace guard", () => {
       assert.equal(Object.isFrozen(reference), false);
     }
 
-    const valueOnly: Batch = { clientId: "writer", seq: 1,
+    const valueOnly: Batch = { clientId: "writer", seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 1 }] };
     assertClientBatchNamespace(valueOnly, "writer");
     assert.throws(() => assertClientBatchNamespace(valueOnly, "other"), TypeError);

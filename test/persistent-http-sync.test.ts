@@ -39,7 +39,7 @@ async function connect(url: string, clientId: string | undefined, store: Store) 
 }
 
 function makeBatch(clientId = "peer", seq = 1) {
-  return { clientId, seq, operations: [{ type: "value/set", path: "count", value: seq }] };
+  return { clientId, seq, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: seq }] };
 }
 
 async function post(url: string, input: unknown): Promise<Response> {

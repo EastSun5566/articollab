@@ -270,7 +270,7 @@ describe("browser checkpoint reload recovery", { timeout: 30_000 }, () => {
       const storage = memory();
       let a = await recovery.connectPersistentBrowserClient(url, { storage });
       mixed(a.doc);
-      server.receive({ clientId: server.openClient(), seq: 1, operations: [{ type: "value/set", path: "count", value: 10 }] });
+      server.receive({ clientId: server.openClient(), seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 10 }] });
       a = await recovery.connectPersistentBrowserClient(url, { storage });
       const saved = storage.getItem(key);
       assert.equal(await a.sync(), false);

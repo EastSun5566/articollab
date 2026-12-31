@@ -2,30 +2,64 @@
 
 ## Compatibility before 1.0
 
-Read the notes for each release you cross. For 1.x, our goal is to keep documented public calls and types working across minor and patch releases. Until then, check these three things separately.
+Before 1.0, any release can change the public API and types, the sync protocol or saved data formats. This includes patch releases and release candidates. We do not guarantee backward compatibility, interoperability between different client and server versions, or an upgrade or downgrade path. Breaking changes can ship without deprecation periods, migration tools or instructions.
 
-| Question | What to expect in 0.x |
-| --- | --- |
-| Will my code compile? | A minor release can change the public API. Follow the migration notes and typecheck your app, including exhaustive switches and test doubles. An old API may be removed without a deprecated alias. |
-| Can I restore my data? | Each release tests restoring snapshots, client and server checkpoints and server logs from 0.17.1 onward, and replaying pending edits as the original release did. Use the same schema and document lineage. Keep the original writer ID, operations and sequence numbers. |
-| Can clients and servers upgrade separately? | Use the rollout order in the release notes. A pair of versions can exchange plain edits yet disagree on a feature. For example, a 0.20 server [refuses actions](#upgrading-from-020-to-021) and the client keeps them pending. |
+Pin all Articollab packages to the same exact version across clients and servers. Check your app against that build. The release notes below and tests of specific versions describe individual cases only.
 
-Your app also decides which edits it still accepts. A server that supports actions can [treat a removed action as a plain edit](actions.md#offline-and-deploys). After a history gap, a processed edit can [settle as `unknown`](recovery.md#coming-back-after-a-long-time-offline). Check the current document before asking the user to repeat it.
+## Rehearse a release candidate
+
+Keep a backup of the previous deployment. Use an isolated copy of your app and its data. Record the exact app and Articollab builds, schema version, transport and store so another team can repeat the trial.
+
+- [ ] Build and typecheck the app. Restore a copy of the server checkpoint and log. Confirm that a fresh reader sees the expected document.
+- [ ] Take one writer offline, make an edit and reload after the draft is saved. Make an independent edit from another writer. Reconnect the first writer with its original ID and pending batches. Check that both edits appear exactly once after a server restart.
+- [ ] Trigger a server refusal. For example, let two writers compete for the last slot in a column. Check that the refused move disappears on both clients and that the next valid edit succeeds.
+- [ ] [Restore the previous deployment](#restore-the-previous-deployment) in isolation. Verify the original document with a fresh reader and make another edit.
+
+Record any lost, duplicated or unexpected edits. Stop the rollout if a check fails. A successful trial covers only the builds, data and workflows you tested.
 
 ## Enabling new operations
 
-A runtime that does not know an operation rejects it everywhere it appears, including pending work, retry records and history. Before writing a new operation type, upgrade in this order.
+Deploy the tested build before using a new operation. An older reader can reject it even in a pending batch, retry record or history.
 
-1. Stop the old writers and back up matching client and server checkpoints.
-2. Upgrade the server, every client and every other reader of snapshots or checkpoints, including offline clients that will restore later.
-3. Restore writers with their original session IDs and catch up.
-4. Only then start using the new feature.
+1. Pause writes. Let pending edits settle or preserve each offline draft for recovery. Back up the matching server checkpoint, log, client checkpoints and writer ownership records. Keep the previous app builds and schema with the backup.
+2. Deploy the tested build to every server, client and reader. Keep stale tabs and offline clients from writing until they can run that build and safely open their drafts.
+3. Restore each writer with its original session, operations and sequence numbers. Verify the shared document before enabling writes that use new operations.
 
-Keep the original checkpoints until you no longer need to roll back. Once saved data contains a new operation, rolling back means restoring those backups, not just installing the old package.
+If you see `newer_format`, `protocol_version` or a [schema mismatch](recovery.md#deploying-a-new-schema), stop and keep the original data. Recover or export drafts with a matching reader before replacing any checkpoint. A server can [treat a removed action as a plain edit](actions.md#offline-and-deploys). If an edit [settles as `unknown`](recovery.md#coming-back-after-a-long-time-offline), check whether it took effect before repeating it.
+
+## Restore the previous deployment
+
+Stop writes and isolate the candidate's data, including pending drafts. Restore the previous app, schema and matching backup together. Keep candidate clients away from the restored server. Verify the document with a fresh reader.
+
+The backup excludes later edits. Compare the two copies and reconcile those edits before reopening writes. If you cannot account for them, keep both copies and pause recovery.
+
+## Upgrading from 0.25 to 0.26
+
+### Client batches after 0.25
+
+`ClientBatch.baseSeq` is required. `createClient()` already supplies it. A custom writer must send the last server sequence it had applied when it made the edit (`0` if none) and keep it on retries. A missing value fails decoding, including in pending edits, server replay entries and logs. Keep the original data for recovery with the build that wrote it. Guessing a value can change which edits count as concurrent.
+
+### Sync protocol 4 after 0.25
+
+Deploy matching clients and servers together. HTTP requests and WebSocket upgrades must name protocol 4, including requests for plain edits. A 0.25 client and a current server refuse each other at registration, as do a current client and a 0.25 server. An existing writer that receives `409 protocol_version` stops with pending edits intact. Preserve the draft and reopen it with a matching build.
+
+The built-in transports set `articollab-protocol=4`. If you send [requests](reference.md#requests) yourself, preserve that parameter through proxies. For example, `GET commits?since=0&articollab-protocol=4` returns `{ commits, readOnly }`. Subscriptions always start with an `access` event. Send actions as `submit` on WebSocket. This change leaves checkpoint formats and schema versions alone.
+
+### HTTP catch-up after 0.25
+
+The HTTP transport sends `POST batches?since=n` to get saved commits in the same response. The handler returns 204 for a POST without `since` or when the writer needs a separate GET for read access.
+
+If your app inspects URLs, match the route by pathname and preserve the query when forwarding. A single POST can now ask `authorize` for both `submit` and `catchUp`. If your wrapper promises `Promise<void>`, await the result or widen the return type. Custom transports that return `Promise<void>` from `submit` still work. If you wrap the method, forward the optional watermark and return its result to save the extra request.
+
+### Creating documents after 0.25
+
+Create schemas with `defineDocument(definition, { version, user })`. Import `DocumentSchema` as a type. Direct construction and `instanceof DocumentSchema` are no longer available from the package.
+
+Use `createClient(schema, options)` and `createServer(schema, options)` in place of `new ClientDocument(...)` and `new ServerDocument(...)`. The two document names remain available through `import type`. Code that subclasses these classes or uses them with `instanceof` loses the runtime exports.
 
 ## Upgrading from 0.24 to 0.25
 
-The protocol, commits and saved data are unchanged. Upgrade clients and servers in either order, and roll back without a backup. Existing code needs no change.
+The protocol, commits and saved data are unchanged. Existing code needs no change.
 
 If your server's `resolve` uses [`concurrent.followMoves()`](concurrency.md#keep-typing-in-a-moved-paragraph), upgrade the server soon. Before, it lost text typed in a paragraph that the same transaction then moved. The fixes are all in the server, so open pages need no update for them:
 
@@ -36,7 +70,7 @@ To test your own rules for gaps, see [`testRules()`](server-wire.md#look-for-gap
 
 ## Upgrading from 0.23 to 0.24
 
-The protocol, commits and saved data are unchanged. Upgrade clients and servers in either order, and roll back without a backup.
+The protocol, commits and saved data are unchanged.
 
 **Open connections are asked about again.** A handler with `authorize`, or a host with `authorizeDocument`, now asks it every 5 minutes about each open event stream and socket, with the request that opened it, and closes those it refuses. Before, someone whose access you removed kept receiving changes until the connection ended. Three things to check:
 
@@ -63,7 +97,7 @@ Some changes only affect code that lists every value or builds these objects by 
 
 ## Upgrading from 0.22 to 0.23
 
-The protocol, commits and saved data are unchanged. Upgrade clients and servers in either order, and roll back without a backup. Existing code needs no change.
+The protocol, commits and saved data are unchanged. Existing code needs no change.
 
 If a job, an agent or an approval changes documents with `server.write()` and repeats your rules there, it can now [run an action](actions.md#run-one-on-the-server) with `server.act()` instead. When you move one over:
 
@@ -73,7 +107,7 @@ If a job, an agent or an approval changes documents with `server.write()` and re
 
 ## Upgrading from 0.21 to 0.22
 
-The protocol, commits and saved data are unchanged. Upgrade clients and servers in either order, and roll back without a backup.
+The protocol, commits and saved data are unchanged.
 
 You can group and order the Maps you already have: an [index](collections.md#group-and-order-the-keys) is not saved or sent, so stored data needs no migration. A [rank](collections.md#let-people-order-a-group) is a string field in your own records. To let people order records that have none, first give each one a rank with `rankBetween()`. [Boards and file trees](boards-and-trees.md) puts both together.
 
@@ -84,7 +118,7 @@ Two changes only affect code that builds Articollab's own objects by hand, most 
 
 ## Upgrading from 0.20 to 0.21
 
-Clients that send no [actions](actions.md) speak the same protocol and save the same formats as before. Upgrade clients and servers in either order, and roll back without a backup.
+Clients that send no [actions](actions.md) speak the same protocol and save the same formats as before.
 
 Before pages call `doc.act()`, deploy a server that has the actions:
 
@@ -101,7 +135,7 @@ Code that calls an action's `run` or a resolver directly, such as a unit test, m
 
 ## Upgrading from 0.19 to 0.20
 
-Request, commit and saved-data formats are unchanged. Upgrade clients and servers in either order, and roll back without a backup.
+Request, commit and saved-data formats are unchanged.
 
 A `blocked` sync client has a new way to go on: [`rejectConflicting()`](sync.md#status-and-failures) cancels only the edits that can no longer apply. It uses the same requests as `rejectPending()`, so it also works with a 0.19 server that has `allowRejections`. If your code or tests build their own object of type `SyncClient`, such as a test double, add the method.
 

@@ -10,6 +10,7 @@ import { isRank, rankInto } from "./rank.ts";
 import {
   CELL, cellTexts, map, text, type BlockConfig, type BlockShape, type EmbedShape, type JsonValue, type MapSchema, type MarkShape, type TextSchema,
 } from "./schema.ts";
+import { isTableId, shownInCell, startCellRun } from "./table-helpers.ts";
 import { RuntimeText, type TextBlock, type TextState } from "./text.ts";
 
 /** What is stored for one row or column, under `<table>/r/<row>` or `<table>/c/<column>`. */
@@ -92,9 +93,6 @@ export interface Tables<M extends MarkShape = {}, B extends BlockShape = {}, E e
   /** The table with this ID, to read, also in a check. One that nobody made has no rows and columns. */
   read(state: TableState, id: string): TableReader;
 }
-
-/** Whether a row's, column's or table's ID fits the keys. Internal, also for the editors. */
-export const isTableId = (id: unknown): id is string => typeof id === "string" && id !== "" && !id.includes("/");
 
 function requireId(id: string, name: string): void {
   if (!isTableId(id)) throw new TypeError(`A ${name} ID must be a nonempty string without "/": ${JSON.stringify(id)}`);
@@ -217,17 +215,6 @@ function contentOf(state: TextState, { id }: CellLine): { readonly index: number
   return { index, text: content };
 }
 
-/**
- * The paragraphs a cell shows. Writers who start an empty cell at the same time make a run each. The
- * line break of a run cannot be deleted, as its text would join another cell, so a run that was
- * emptied again stays and is left out, unless there is nothing else. Internal, also for the editors.
- */
-export function shownInCell<T extends { readonly run: number; readonly empty: boolean }>(lines: readonly T[]): readonly T[] {
-  if (lines.length < 2) return lines;
-  const shown = lines.filter(({ run, empty }, at) => !empty || lines[at - 1]?.run === run || lines[at + 1]?.run === run);
-  return shown.length === 0 ? lines.slice(0, 1) : shown;
-}
-
 interface ShownLine extends CellLine { readonly index: number; readonly text: string; readonly empty: boolean }
 
 function shownLines(state: TextState, cell: string): readonly ShownLine[] {
@@ -302,39 +289,95 @@ function openTable({ tables, tableCells }: TableState, table: string): Table {
 // oxlint-disable-next-line typescript/no-misused-spread -- Text elements are Unicode code points.
 const elements = (value: string): string[] => [...value];
 
-/** Gives a cell other text. Inside one transaction, so that undo sees which line breaks start a cell. */
-function writeCell(cells: RuntimeText, cell: string, value: string): void {
-  let shown = shownLines(cells.state, cell);
-  // Paragraphs of other runs, last first; the line break that starts a run stays.
-  for (let at = shown.length - 1; at > 0 && shown[at]!.run !== shown[0]!.run; at--) {
-    const { index, text: content, run } = shown[at]!, length = elements(content).length;
-    if (shown[at - 1]!.run === run) cells.delete(index - 1, length + 1);
-    else if (length > 0) cells.delete(index, length);
+/** Separate runs can have another cell between them. Keep whole runs outside the edit in place. */
+function changedRuns(shown: readonly ShownLine[], value: string) {
+  const groups = shown[0]!.run === shown.at(-1)!.run ? [shown] : Map.groupBy(shown, (line) => line.run).values();
+  const runs = Array.from(groups, (lines) => ({
+    id: lines[0]!.id, start: lines[0]!.index, text: lines.map((line) => line.text).join("\n"),
+  }));
+  let first = 0, last = runs.length - 1;
+  // Leave at least one character in the replacement. A run that becomes empty is
+  // hidden, so a blank paragraph must share a run with a neighboring paragraph.
+  while (first < last) {
+    const prefix = runs[first]!.text + "\n";
+    if (prefix.length >= value.length || !value.startsWith(prefix)) break;
+    value = value.slice(prefix.length);
+    first++;
   }
-  shown = shown.filter(({ run }) => run === shown[0]!.run);
+  while (first < last) {
+    const suffix = "\n" + runs[last]!.text;
+    if (suffix.length >= value.length || !value.endsWith(suffix)) break;
+    value = value.slice(0, -suffix.length);
+    last--;
+  }
+  return { runs: runs.slice(first, last + 1), value };
+}
+
+/** A join across runs cannot remove the second run's opening break. Copy its surviving tail as rich text. */
+function copyTail(cells: RuntimeText, at: number, source: TextState, from: number, count: number): void {
+  for (const { insert, attributes = {} } of source.toDeltaRange(from, count)) {
+    let length = 1;
+    if (typeof insert === "string") {
+      cells.insert(at, insert);
+      const chars = elements(insert);
+      length = chars.length;
+      // The delta carries marks. Each surviving break also starts a paragraph
+      // with its own attributes. writeCell assigns the cell to the whole edit.
+      for (const [offset, char] of chars.entries()) {
+        if (char !== "\n") continue;
+        const block = source.blockAttributesOf(source.idAt(from + offset));
+        for (const [key, value] of Object.entries(block)) {
+          if (key !== CELL) cells.formatBlocks(at + offset + 1, 0, key, value);
+        }
+      }
+    } else {
+      const [key, value] = Object.entries(insert)[0]!;
+      cells.insertEmbed(at, key, value);
+    }
+    for (const key of new Set([...Object.keys(cells.attributesAt(at)), ...Object.keys(attributes)])) {
+      cells.format(at, length, key, attributeValue(attributes, key) ?? null);
+    }
+    from += length;
+    at += length;
+  }
+}
+
+/** Gives a cell other text. Inside one transaction, so that undo sees which line breaks start a cell. */
+function writeCell(cells: RuntimeText, cell: string, replacement: string): void {
+  let shown = shownLines(cells.state, cell);
   // Filling a table reads the Text once, not for every cell: the paragraphs found pass on to the new
   // state. The old one, which a refused action goes back to, must not see them change.
   const index = cellIndex(cells.state), kept = shown.length < 2;
   cellIndexes.delete(cells.state);
   if (shown.length === 0) {
-    // At the start of the Text, where nobody types. At its end, text typed at the same time in the
-    // last cell could come after this line break, and so be in this cell.
-    cells.insert(0, "\n");
-    cells.formatBlocks(1, 0, CELL, cell);
+    startCellRun(cells, cell);
     const line = { id: cells.state.idAt(0), run: 0 };
     shown = [{ ...line, index: 1, text: "", empty: true }];
     index.set(cell, [line]);
   }
 
-  const start = shown[0]!.index;
-  const old = elements(shown.map((line) => line.text).join("\n")), next = elements(value);
+  const { runs, value } = changedRuns(shown, replacement);
+  const first = runs[0]!, last = runs.at(-1)!;
+  const old = elements(first.text), end = first === last ? old : elements(last.text), next = elements(value);
   let prefix = 0, suffix = 0;
   while (prefix < old.length && prefix < next.length && old[prefix] === next[prefix]) prefix++;
-  while (suffix < old.length - prefix && suffix < next.length - prefix && old.at(-1 - suffix) === next.at(-1 - suffix)) suffix++;
+  const available = first === last ? old.length - prefix : end.length;
+  while (suffix < available && suffix < next.length - prefix && end.at(-1 - suffix) === next.at(-1 - suffix)) suffix++;
+
+  // Keep the prefix in place, or the suffix when there is no prefix. Empty the
+  // other runs from right to left without deleting their opening breaks.
+  const source = cells.state, target = prefix === 0 ? last : first;
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const run = runs[i]!;
+    if (run !== target) cells.delete(run.start, elements(run.text).length);
+  }
+  const start = target === first ? first.start : cells.state.indexOf(target.id) + 1;
+  const removed = (target === first ? old : end).length - prefix - (target === last ? suffix : 0);
+  if (removed > 0) cells.delete(start + prefix, removed);
   const inserted = next.slice(prefix, next.length - suffix);
-  if (old.length - prefix - suffix > 0) cells.delete(start + prefix, old.length - prefix - suffix);
   if (inserted.length > 0) cells.insert(start + prefix, inserted.join(""));
-  if (inserted.includes("\n")) {
+  if (target !== last && suffix > 0) copyTail(cells, start + next.length - suffix, source, last.start + end.length - suffix, suffix);
+  if (target === last ? inserted.includes("\n") : next.includes("\n", prefix)) {
     cells.formatBlocks(start, next.length, CELL, cell);
     cells.formatBlocks(start + next.length, 0, CELL, cell);
   } else if (kept) cellIndexes.set(cells.state, index);

@@ -15,6 +15,7 @@ import { openFileServerStore } from "@articollab/sync/node";
 import { openPostgresServerStore, type PostgresClient } from "@articollab/sync/postgres";
 import { PGlite } from "@electric-sql/pglite";
 import pg from "pg";
+import { syncRequest } from "./fixtures/sync-request.ts";
 import { runServerStoreDemo } from "../examples/server-store.ts";
 
 const Board = defineDocument({ items: list<string>(), count: value(0) });
@@ -47,7 +48,7 @@ function memoryStore(saved: { checkpoint?: unknown; entries: unknown[] } = { ent
 }
 
 const set = (clientId: string, seq: number, count = seq): Batch =>
-  ({ clientId, seq, operations: [{ type: "value/set", path: "count", value: count }] });
+  ({ clientId, seq, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: count }] });
 
 describe("Server persistence", () => {
   it("starts an empty store with a checkpoint, appends each flush and compacts every compactEvery entries", async () => {
@@ -97,7 +98,7 @@ describe("Server persistence", () => {
     const { server } = opened;
     const a = server.openClient();
     const big = (seq: number, item: string): Batch => ({
-      clientId: a, seq, operations: [{
+      clientId: a, seq, baseSeq: 0, operations: [{
         type: "list/insert", path: "items", before: null, id: { bunchId: JSON.stringify([a, "items", seq]), counter: 0 }, value: item,
       }],
     });
@@ -249,7 +250,7 @@ describe("createSyncHandler with persist", () => {
 
     // A third writer's batch whose response is lost: the server saved it before answering.
     const post = (route: string, body: unknown) =>
-      fetch("http://sync.test/" + route, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      current.handle(syncRequest("http://sync.test/" + route, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
     const registered: unknown = await (await post("clients", {})).json();
     assert.ok(typeof registered === "object" && registered !== null && "clientId" in registered && "snapshot" in registered &&
       typeof registered.clientId === "string");
@@ -289,10 +290,10 @@ describe("createSyncHandler with persist", () => {
     const memory = memoryStore();
     const { handle } = await host(memory);
     memory.state.fail = new Error("disk full");
-    const response = await handle(new Request("http://sync.test/clients", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }));
+    const response = await handle(syncRequest("http://sync.test/clients", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }));
     assert.equal(response.status, 500);
     memory.state.fail = undefined;
-    assert.equal((await handle(new Request("http://sync.test/commits?since=0"))).status, 503);
+    assert.equal((await handle(syncRequest("http://sync.test/commits?since=0"))).status, 503);
   });
 });
 

@@ -4,26 +4,15 @@ Look up public APIs, data formats and sync rules. For a runnable example, start 
 
 ## Compatibility
 
-See [Compatibility before 1.0](upgrading.md#compatibility-before-10) for public API changes, saved data and mixed client and server versions.
-
-| Version | Added |
-| --- | --- |
-| 0.14 | [Host forwarding](#several-hosts), [resume after a history gap](#rebase-after-a-history-gap), [snapshot restore](#restore-a-snapshot), [Text ranges](#ranges) and [comment highlights](#highlights) |
-| 0.13 | [CodeMirror](#codemirror), `toNodeListener`, `toFetchRequest` and `registered` |
-| 0.12 | Text range reads and [embeds](#text-embeds), [ProseMirror](#prosemirror), [Tiptap](#tiptap), [Sync Host](#sync-host), `handler.close()` and Postgres stores on a pool |
-| 0.11 | [React hooks](#react) and [server stores](#server-persistence) |
-| 0.10 | Text marks and paragraph attributes, undo and redo, `track()` and `settled()`, payload schemas, Counters, presence, store `slots` and WebSocket |
-| 0.9 | List moves and the `transform` event |
-
-Upgrade every runtime that reads a document before it exchanges new operations or snapshot formats.
+This reference follows `main` and describes 0.26.1. If you installed 0.26.0 from npm, use the [0.26.0 reference](https://github.com/EastSun5566/articollab/blob/v0.26.0/docs/reference.md). Before 1.0, [APIs, sync protocols and saved data formats can change](upgrading.md#compatibility-before-10). Update every reader of a document before enabling [new operations](upgrading.md#enabling-new-operations).
 
 Numeric options, indices and counts follow one rule: a non-number throws `TypeError`, and a number that is out of range or not an integer throws `RangeError`. Size and count limits are named `max*`, and objects that hold connections, locks or storage are released with `close()`.
 
-Private implementation details, exact runtime error wording, performance figures and example helpers are not compatibility guarantees. `WireDecodeError` promises its documented `name`, JSON Pointer `path`, `code` and `format`, and a readable message, not exact wording.
+When handling `WireDecodeError`, use its `name`, JSON Pointer `path`, `code` and `format`. The message is for people and its wording can change.
 
 ## Public API
 
-Import from `"@articollab/core"`, [`defineTables()`](#tables) from `"@articollab/core/tables"` and [`testRules()`](#testing-the-rules) from `"@articollab/core/testing"`; internal modules and example helpers are not package entrypoints. The factories are the recommended starting point. `ClientDocument` and `ServerDocument` constructors take the same schema/options as their factories; `DocumentSchema` is the exported schema container.
+Import from `"@articollab/core"`, [`defineTables()`](#tables) from `"@articollab/core/tables"` and [`testRules()`](#testing-the-rules) from `"@articollab/core/testing"`; internal modules and example helpers are not package entrypoints. Define a schema with `defineDocument()` and create documents with `createClient()` and `createServer()`. Their return types, `DocumentSchema`, `ClientDocument` and `ServerDocument`, are type-only exports. The `@articollab/core/adapter` entry point is for sync and editor bindings.
 
 | API | Purpose |
 | --- | --- |
@@ -255,7 +244,7 @@ The entrypoint also exports these types, grouped by role rather than implementat
 - Each key is last-writer-wins in server order: a later `set` recreates a deleted key, and a later `delete` removes it.
 - Deleting an absent key is a legal no-op that is still recorded, because the server may hold a value this writer has not received. `delete()` returns whether the key was present here.
 - `clear()` emits one `map/delete` per key visible here, in key order and in one batch (or the enclosing transaction). An empty Map records nothing, and keys that peers set meanwhile survive.
-- `update(key, fields, options?)` emits `{ type: "map/update", path, key, fields, remove?, expect?, expectMissing? }`. Fields set to `undefined` go to `remove`; the `MapUpdateFields<T>` type allows `undefined` only for optional fields of `T`. `expect` fields set to `undefined` go to `expectMissing`. Empty optional arrays and objects are omitted. It returns `false` and records nothing if the key is absent here or `expect` does not hold here, and throws `TypeError` if the value here is not an object or the update names no field. The merged value keeps the old fields' order, then the new fields.
+- `update(key, fields, options?)` emits `{ type: "map/update", path, key, fields, remove?, expect?, expectMissing? }`. Fields set to `undefined` go to `remove`; the `MapUpdateFields<T>` type allows `undefined` only for optional fields of `T`. `expect` fields set to `undefined` go to `expectMissing`. Empty optional arrays and objects are omitted. It returns `false` and records no update if the key is absent, `expect` fails or a payload validator replaces or deletes the value at that key. It throws `TypeError` if the value is not an object or the update names no field. The merged value keeps the old fields' order, then the new fields.
 - A `map/update` may check a field and then remove it. Listing a field in both `fields` and `remove`, or in both `expect` and `expectMissing`, throws `TypeError` in `applyMapUpdate()` and when passing the operation directly to the runtime. The wire decoders report these contradictions as `WireDecodeError`.
 - A `map/update` applies when the value is an object and every `expect` field is present and JSON-equal, and every `expectMissing` field absent. Otherwise it changes nothing on that replica. The server rejects a batch in which a `map/update` does not apply, or leaves a value its payload schema refuses: it commits no operations, after the resolver, for trusted `server.write()` too. A writer replaying pending work leaves out every batch with an update that does not apply.
 - Undoing an update reverts the fields it changed that nobody has changed since, and skips a revert the payload schema would refuse.
@@ -326,7 +315,7 @@ Edge cases:
 
 #### Tables
 
-`defineTables({ marks?, blocks?, embeds? })`, from `"@articollab/core/tables"`, takes what `text()` takes, for the text in cells. The [ProseMirror and Tiptap plugins](#prosemirror) show and edit these tables.
+`defineTables({ marks?, blocks?, embeds? })`, from `"@articollab/core/tables"`, takes what `text()` takes, for the text in cells. [Tables](tables.md) shows how to use it, and the [ProseMirror and Tiptap plugins](#prosemirror) show and edit these tables.
 
 ```ts
 import { defineDocument, text } from "@articollab/core";
@@ -348,13 +337,13 @@ const Note = defineDocument({ body: text({ embeds: { table: {} } }), ...tables.c
 | `moveRow(id, before)`, `moveColumn(id, before)` | Moves one before another; `null` makes it the last. Throws if `id` is not there. |
 | `deleteRow(id)`, `deleteColumn(id)` | Deletes one, if it is there. |
 | `setRowHeader(id, header)`, `setColumnHeader(id, header)` | Makes one a header, or an ordinary one again. Throws if `id` is not there. |
-| `setText(row, column, value)` | Replaces the text of a cell. What stays the same at its start and end keeps its marks and embeds. Throws if the row or column is not there. |
+| `setText(row, column, value)` | Replaces the text of a cell. What stays the same at its start and end keeps its marks and embeds. When joining paragraphs, each line break that remains keeps the formatting of the paragraph it starts. Throws if the row or column is not there. |
 
 - IDs of tables, rows and columns are nonempty strings without `"/"`, and the caller makes them. In an action, pass them as arguments: `run` executes twice.
 - A cell is a row and a column, so nothing creates it: a row and a column added at the same time have their cell.
 - The text of a deleted row or column stays in the document, and undo brings it back. Nothing removes it yet.
 - Concurrent `setText()` calls on one cell in plain edits keep what both inserted. In an action, the last one the server runs replaces the text.
-- Two writers who fill an empty cell at the same time each make a paragraph.
+- Two writers who fill an empty cell at the same time each make a paragraph. In `tableCells`, an empty paragraph without a cell ID separates independently started groups of paragraphs. It never appears in the table.
 - Moving a row or column that another writer deleted first rejects the batch, as for a Map `update()`.
 - If two writers each delete one of the last two columns, no column is left. A [check](server-wire.md#check-the-result) can refuse the second delete.
 - An undo manager with `paths` needs both `tables` and `tableCells`. For what undo keeps in a cell, see [Undoing](#undoing).
@@ -545,7 +534,7 @@ See [Stable positions with cursors](collections.md#stable-positions-with-cursors
 - A batch with an unknown name, or arguments the schema refuses, is a plain edit: its own operations go through `resolve` and the checks. `resolve` finds the name in `batch.action`. If the operations do not apply, the batch is rejected, where a plain edit's `receive()` would throw.
 - Everything else holds as for plain edits: sessions, sequences, the [namespace check](#incoming-insertion-namespaces) of the sent operations, and [retries](#retries), which are compared by operations and get the first result without running the action again.
 - Commits, server checkpoints and the log do not hold the action.
-- Submitting an action needs sync protocol 3, and a client checkpoint with a pending one is saved as [format 3](#saved-data-formats).
+- Actions and plain edits use the same [sync protocol](#requests). A client checkpoint with a pending action uses [format 3](#saved-data-formats).
 
 ### Undo and redo
 
@@ -588,12 +577,12 @@ A non-number option throws `TypeError`, and an out-of-range one `RangeError`. A 
 | List element set or moved | it still holds the step's value, or still sits at the step's position | `list/set` of the earlier value, or `list/move` back right after its earlier position |
 | Text elements inserted | they are still visible | `text/delete` |
 | Text elements deleted | they are still deleted | `text/insert` of the earlier text with new IDs, after the deleted run's last element, then `text/mark` to give it back its earlier marks; an embed comes back as a `text/embed` of its earlier value |
-| Text moved by `moveBlocks()` | the step's copy is still visible | a move back: `text/delete` of the copy and of the text typed in it since, up to the next line break, and `text/insert` at the old place with `copyOf` naming each copied element, taking the copy's marks, attributes and embeds as they are now. A paragraph whose copy another writer moved or deleted since stays. Moved to or from the top, the text start's line break swaps back. Text the step typed goes with a `text/insert` of a copy of it that the batch deletes too, so the server sees nothing but the move; text the step deleted comes back |
+| Text moved by `moveBlocks()` | the step's copy is still visible | a move back: `text/delete` of the copy and of the text typed in it since, up to the next line break, and `text/insert` at the old place with `copyOf` naming each copied element, reverting changes to marks, paragraph attributes and embed values made in the same step while keeping later changes to them. A paragraph whose copy another writer moved or deleted since stays. Moved to or from the top, the text start's line break swaps back. Text the step typed goes with a `text/insert` of a copy of it that the batch deletes too, so the server sees nothing but the move; text the step deleted comes back |
 | Text embed value | it still holds the step's value | `text/set` of the earlier value |
 | Paragraph attributes | the paragraph still exists and still has the value the step left for that key | `text/block` of the earlier value; a joined paragraph that undo splits again gets its attributes back |
 | Text marks | an element still has the value the step left for that key; text typed into the mark since follows its neighbor | `text/mark` over the step's own range with the most common earlier value, so the old mark stops expanding, then `text/mark` on exactly each run that needs another value |
 
-- In the cells of [tables](#tables), a line break the step inserted stays while it keeps the text of two cells apart. So when others typed in a cell the step started, their text stays in that cell. An emptied cell reads as `""`.
+- In [tables](#tables), undo keeps the line breaks around each group of paragraphs started independently. This keeps other writers' text in its cell. You can still undo a line break typed inside a group. An emptied cell reads as `""`.
 - All writes of one undo form one transaction, so one batch, except in a [step with actions](#undoing-an-action) or when a pending counter edit needs a later correction.
 - For each Counter or CounterMap key, the manager replaces each batch's local addition with the amount the server committed. A refusal contributes zero. A reset that removed 5 on the server restores 5, even if the page showed only 2.
 - If you undo before the answer, the first batch reverses what you saw. If the server accepts that undo as sent but kept a different amount of the original edit, the manager sends the difference in a separate batch. For example, after +5 became +2 and the server accepted −5, it sends +3. If you already redid the edit and the server accepts the +5 redo, that cancels the −5 and leaves +2 without a correction. The server can refuse a correction. A refused or rewritten plain undo gets no automatic retry.
@@ -740,15 +729,15 @@ An operation that is well formed but cannot apply to the current state is a coll
 - `detail` is any JSON value, copied. One that is not JSON throws `TypeError`, and `receive()` then changes nothing.
 - There is no reason when nobody gave one: a resolver that did not call `explain()`, `server.reject()`, `rejectPending()`, `rejectConflicting()`, or a `map/update` that no longer applies.
 - The reason is part of the commit: it is stored with it in history, checkpoints and the log, and **every writer that receives the commit can read it**. Do not put anything in it that only one user may see. An error thrown by a check or resolver is never sent.
-- `decodeServerCommit` in 0.18 and earlier refuses a commit with a `reason`. The sync handler leaves it out for clients that speak protocol 1. With your own transport, do so for clients you have not upgraded.
+- The sync handler includes the optional `reason` in both catch-up and pushed commits.
 
 #### Concurrent changes
 
-- A client sets `batch.baseSeq` to the last server commit it had applied when it made the batch. Pending batches keep it through checkpoints, `rebase()` and reconnects. `decodeClientBatch` accepts it as a non-negative safe integer, or its absence, from writers before 0.16.
-- `server.receive()` throws `RangeError` for a `baseSeq` past the server's last commit, with state, sequences, sessions and history unchanged.
-- `concurrent` holds the commits after `baseSeq` up to the one before the batch, without the batch writer's own: its `commits`, oldest first. The server's own writes count. It is `null` when the batch has no `baseSeq` or that history was evicted (`maxHistory`). It is built on first read and, like `snapshot`, keeps showing what it showed for the batch.
+- A client sets `batch.baseSeq` to the last server commit it had applied when it made the batch. Pending batches keep it through checkpoints, `rebase()` and reconnects. `decodeClientBatch` requires a non-negative safe integer. Use `0` when the writer has applied no commits.
+- `server.receive()` and `server.reject()` throw `RangeError` for a missing or invalid `baseSeq`, including one past the server's last commit, with state, sequences, sessions and history unchanged.
+- `concurrent` holds the commits after `baseSeq` up to the one before the batch, without the batch writer's own: its `commits`, oldest first. The server's own writes count. It is `null` when that history was evicted (`maxHistory`). It is built on first read and, like `snapshot`, keeps showing what it showed for the batch.
 - `keys(path)` is the set of Map or CounterMap keys those commits set, updated, deleted or added to. `inserted(path, id)` and `deleted(path, id)` say whether they inserted or deleted a List or Text element.
-- `textInsideDeletions(path, operations)`, for a Text path, returns the element IDs that, once `operations` apply to the document before the batch, sit between two elements that a deletion they were concurrent with removed, both next to each other for the writer who deleted them: text the batch typed into what those commits deleted, and text those commits typed into what `operations` delete. Text typed right before or after deleted text is not inside it. Each deletion is judged as its writer saw the text: by the `baseSeq` of that commit's batch, which the server keeps with its history. For a commit restored from a checkpoint or log before 0.16, the server takes it to have seen everything before it. Pass the writer's operations, before adding deletions of your own: those count as the batch's. It throws `TypeError` for a path that is not Text.
+- `textInsideDeletions(path, operations)`, for a Text path, returns the element IDs that, once `operations` apply to the document before the batch, sit between two elements that a deletion they were concurrent with removed, both next to each other for the writer who deleted them: text the batch typed into what those commits deleted, and text those commits typed into what `operations` delete. Text typed right before or after deleted text is not inside it. Each deletion is judged as its writer saw the text: by the `baseSeq` of that commit's batch, which the server keeps with its history. For a retained commit without a `historyBaseSeqs` entry in a checkpoint, the server assumes its writer saw everything before it. Pass the writer's operations, before adding deletions of your own: those count as the batch's. It throws `TypeError` for a path that is not Text.
 - `lostReplacements(path, operations)`, for a Text path, returns the text the batch typed in place of text a concurrent commit had already deleted, as runs `{ at, text, ranges }`: a run's first or last character sits, as the batch's writer saw the text, right after or before an element both the batch and a concurrent commit deleted. `at` is a Cursor right after the element the run was typed after, and `ranges` are its elements, ready for a `text/delete`. Typing elsewhere in the batch is not in it. It throws `TypeError` for a path that is not Text.
 - `followMoves(path, operations)`, for a Text path, returns `operations` with concurrent paragraph moves from `moveBlocks()` followed, in either order. Edits of text a concurrent commit moved apply to its last copy: insertions go after the copy of what they were typed after, and deletions, marks, paragraph attributes and embed values follow. A mark follows when both its ends are in moved text, counting the writer's own earlier typing that the server placed in a copy and the text start or end next to moved text; otherwise it keeps to the old place. Typing at the text start that the server typed again after paragraphs moved to the top, to keep it with the first paragraph, counts as where its writer typed it. A mark end at the text start or end where concurrent moves put paragraphs stays next to the text its writer saw there, after or before those paragraphs. A mark whose ends would still come out of order is dropped. When `operations` move paragraphs, it appends the operations that type again in the copy what concurrent commits typed in them, after the copy of what its writer saw before it, with new IDs that no writer can make and their own `copyOf`, and that carry over their deletions, marks, paragraph attributes and embed values. A copy that starts with a `"\n"` goes at the end of the paragraph it follows. The move is taken back as a whole, its copy deleted and what it moved kept, when a concurrent commit moved or joined away one of its paragraphs first, when both move paragraphs to or from the top, when it moves paragraphs from the top and another paragraph now follows them where its writer saw the next one, or when the paragraphs it takes hold text its writer saw that it does not move. What the batch typed in the copy goes to the same place in what it moved. A batch that moves the same paragraphs more than once, or paragraphs to the top and others to or from it, has all its moves taken back when a concurrent commit changed the Text. Text the batch deletes along with a copy it deletes too, as undo does with the text a step typed, goes with the move. The batch may edit in the same transaction as `moveBlocks()`, before or after it: text it deletes in the paragraphs it moves, and line breaks it deletes to join them, its writer saw gone, so text typed concurrently after them goes into the copy. Pass the writer's operations; chain `textInsideDeletions` and `lostReplacements` after it. It throws `TypeError` for a path that is not Text.
 - `mergeMapSets(path, operations)`, for a Map path, returns `operations` with each `map/set` at `path` compared with the value its writer saw: the value at `baseSeq`, then the writer's own later commits applied as its batches sent them. Operations apply in order, so a batch's earlier operations on a key count. Where the value its writer saw, the value it sets and the server's value, after the batch's earlier operations, are all JSON objects, the set becomes a `map/set` of the server's value with the top-level fields that differ from what the writer saw set to the batch's values, and the fields the writer saw that the set leaves out removed; the server's other fields keep their order and new fields follow. A set equal, by JSON equality, to the value its writer saw is left out, unless the server has that value too. Other sets are returned as they are: where the server has the value its writer saw, where any of the three is absent or not an object, and where the payload schema rejects the merged value. All sets are returned as they are when a commit after `baseSeq` has unknown values before it, as history from before 0.17. `map/update`, `map/delete` and operations at other paths are returned as they are. It throws `TypeError` for a path that is not a Map.
@@ -937,8 +926,8 @@ A `batch` or `write` entry whose commit has copies also has `copies`, as in [`hi
 
 #### Saved-data formats
 
-- Snapshots, client and server checkpoints and server log entries may name their format in a top-level `format` field, a positive integer. Data without one is format 1, which every release reads.
-- A release writes `format` only when the data needs a newer reader than 0.18. This release does so, as `format: 2`, for a server checkpoint or log entry that holds a commit with a [reason](#reasons), and as `format: 3`, for a client checkpoint with a pending batch that names an `action`. The server saves no action, so its data never needs format 3. All other data it saves is format 1, without the field, as 0.18 and earlier saved it.
+- Snapshots, client and server checkpoints and server log entries may name their format in a top-level `format` field, a positive integer. This build reads data without that field as format 1.
+- This build writes `format: 2` for a server checkpoint or log entry that holds a commit with a [reason](#reasons), and `format: 3` for a client checkpoint with a pending batch that names an `action`. The server saves no action, so its data never needs format 3. All other data it saves is format 1, without the field, as 0.18 and earlier saved it.
 - `decodeSnapshot`, `decodeClientCheckpoint`, `decodeServerCheckpoint` and `decodeServerLogEntry` check `format` before anything else. One newer than `SAVED_DATA_FORMAT` throws `WireDecodeError` with `code: "newer_format"`, `path: "/format"` and that `format`. So do `createClient`, `createServer` and `connectSync`, which decode what they restore.
 - A `format` that is not a positive integer throws `WireDecodeError` without a `code`. A snapshot inside a checkpoint has no `format` of its own.
 - Releases 0.18 and earlier do not know `format`: given newer data, they throw `WireDecodeError` with the message `field is not allowed` at `/format`.
@@ -970,8 +959,8 @@ Import from `"@articollab/sync"`. It uses Core's document and adapter interfaces
 | `client.flushLocal()` | Wait for the configured `store` or `save` to save local edits through this call. Returns a `Promise<void>`. |
 | `client.rejectConflicting()` | Cancel, of the pending batches that exist when called, those that cannot apply, and submit the others. Resolves like `sync()`. |
 | `client.restartFromSnapshot()`, `client.on("status" \| "push" \| "readOnly", listener)`, `client.close()` | Recover from a gap without pending work, observe status, push-channel or access changes, stop polling, retries and push and close the store and transport. |
-| `createHttpTransport({ url, fetch?, headers? })` | A `SyncTransport` for the handler's routes under `url`. Every request URL names its sync protocol: `articollab-protocol=3` for a batch with an `action`, `articollab-protocol=2` otherwise. |
-| `SYNC_PROTOCOL` | The newest sync protocol version this release's handlers serve, 3. They also serve older ones. A custom transport names the version it speaks in the `articollab-protocol` URL parameter or the `Articollab-Protocol` header: 3 to submit a batch with an `action`, and 2 for the rest, which servers of 0.19 and 0.20 serve too. With neither, a handler takes the request to speak protocol 1. |
+| `createHttpTransport({ url, fetch?, headers? })` | A `SyncTransport` for the handler's routes under `url`. Every request URL includes `articollab-protocol=4`. |
+| `SYNC_PROTOCOL` | The one wire version served by this release, `4`. Custom clients of the HTTP and WebSocket handlers must send it in the `articollab-protocol` query parameter or the `Articollab-Protocol` header. |
 | `createWebSocketTransport({ url, WebSocket? })` | A `SyncTransport` over one socket to `url`, served by `handler.accept`. |
 | `createSyncHandler(schema, server, { authorize?, registered?, saveCheckpoint?, persist?, allowRejections?, maxBodySize?, heartbeatInterval?, reauthorizeInterval?, maxEventStreams?, maxSockets?, presence? })` | A `SyncHandler`: a Fetch API handler for `clients`, `batches`, `commits`, `events` and, when enabled, `rejections` and `presence`. |
 | `handler.accept(socket, request)` | Serves one WebSocket with the same server, queue and presence as the routes; returns a `SyncConnection`. |
@@ -1144,6 +1133,7 @@ If `open` throws a `CheckpointLockedError` with a `holder`, the host treats that
 #### Passes
 
 - A pass saves the checkpoint if it changed and catches up. It then saves, submits the earliest pending batch and catches up until that batch is acknowledged.
+- `SyncTransport.submit(batch, watermark?)` can return `{ commits, readOnly }` for the supplied watermark. If it resolves without a value, the client calls `commitsSince`. The client confirms a batch only after applying its commit or resuming from a checkpoint that covers it.
 - Catch-up decodes every commit and checks that server sequences are consecutive before applying any.
 - Overlapping calls share one pass. Work created after its final pending check starts another pass.
 - On a `null` catch-up result, the client tries to resume unless `resume` is `false` or the transport lacks `resume(clientId)`:
@@ -1197,17 +1187,18 @@ If `open` throws a `CheckpointLockedError` with a `holder`, the host treats that
 
 - The handler checks JSON content types and uses `decodeClientBatch` for submissions and rejections.
 - It opens sessions, receives batches and, with `allowRejections`, rejects them, one at a time. When the server changed, it calls `saveCheckpoint` before answering.
+- `POST batches` returns 204 on success. With `?since=n`, it checks the watermark before writing. After a successful save it asks for `catchUp` access and can return 200 with `{ commits, readOnly }`. The commits start at `n + 1`, or are `null` for a history gap. A refused read leaves the successful write at 204. A refused write never returns commits.
 - The handler can save several batches together:
   - Batches that arrive while an earlier write or save runs join one group.
   - The group applies each batch in arrival order and then, if any changed the server, saves once and pushes.
   - Each batch gets its own answer, such as 409 for one that could not be applied.
-  - If the save fails, every HTTP request for a commit in that save gets 500, including retries in the same group. A retry of an earlier saved commit still gets 204. Open WebSockets close with 1011 before sending replies for the failed save.
+  - If the save fails, every HTTP request for a commit in that save gets 500, including retries in the same group. A retry of an earlier saved commit still gets 204 without `since`. A combined read cannot serve commits after a storage failure. Open WebSockets close with 1011 before sending replies for the failed save.
 - A failed save makes it answer 503 to every later request; recreate the server from its last saved checkpoint.
 - Catch-up and event streams read commits only between queued writes and their saves, so no commit is served or pushed before it is saved.
-- Catch-up and subscription requests with malformed watermarks return 400. A valid watermark ahead of the server returns 409 with `{ error, code: "watermark_ahead" }` over HTTP and WebSocket. The client enters `"failed"` and keeps pending work. See [how to diagnose this](sync.md#status-and-failures).
+- Requests with malformed catch-up or subscription watermarks return 400. A valid watermark ahead of the server returns 409 with `{ error, code: "watermark_ahead" }` over HTTP and WebSocket. The client enters `"failed"` and keeps pending work. See [how to diagnose this](sync.md#status-and-failures).
 - A batch made under another [schema version](#schema-versions) returns 409 with `{ error, code: "schema_version" }` over HTTP and WebSocket. The client enters `"failed"` and keeps pending work; see [Deploying a new schema](recovery.md#deploying-a-new-schema).
-- A request names its sync protocol version, a positive integer, in the `articollab-protocol` URL parameter, as the transports send it, or in the `Articollab-Protocol` header. Without either, it speaks protocol 1, as clients of 0.18 and earlier do. The handler answers a version it does not serve with 409 and `{ error, code: "protocol_version", protocol: { oldest, newest } }`, before routing, and answers every message on such a socket the same way. Several different versions, or one that is not a positive integer, return 400. This release's handlers serve 1 to 3, `SYNC_PROTOCOL`. Protocol 2 adds `reason` to commits; a client of protocol 1 gets the same commits without it. Protocol 3 adds `action` to batches. The transports speak it only to submit a batch that has one, and protocol 2 otherwise, so a client without actions works with a server of 0.19 or 0.20. Such a server refuses an action with `protocol_version`.
-- `authorize` receives the request and `{ action, clientId? }`; `false` answers 403. `true` allows it, and so does `{ user }`, which also says who sent the request. Return that for a document that [declares a user](#the-user): `createSyncHandler()` throws `TypeError` without `authorize`, and a request whose user the schema refuses, or an answer of `true` where the schema does not accept `undefined`, is answered with 500, whatever its action. The actions are `register`, `submit`, `reject`, `catchUp`, `presence` and `resume`. For `resume`, `clientId` names the session to resume.
+- Every HTTP request and WebSocket upgrade must name protocol `4`. For example, use `GET commits?since=0&articollab-protocol=4`. A missing or unsupported version returns 409 with `{ error, code: "protocol_version", protocol: { oldest: 4, newest: 4 } }` before routing. Each message on a mismatched socket gets the same refusal. Conflicting values or malformed versions return 400. A version must be a positive decimal integer with at most nine digits and no leading zeros.
+- `authorize` receives the request and `{ action, clientId? }`. Returning `false` answers 403 except for the optional read on a successful batch POST described above. `true` allows it, and so does `{ user }`, which also says who sent the request. Return that for a document that [declares a user](#the-user): `createSyncHandler()` throws `TypeError` without `authorize`, and a request whose user the schema refuses, or an answer of `true` where the schema does not accept `undefined`, is answered with 500, whatever its action. The actions are `register`, `submit`, `reject`, `catchUp`, `presence` and `resume`. For `resume`, `clientId` names the session to resume.
 - `{ readOnly: true }`, with `user` where the document declares one, lets the writer read only. A batch is answered with 403 and `{ error, code: "read_only" }`; the other actions are allowed, `reject` included, as it only cancels the writer's own unsent edits. Registration answers `readOnly: true`.
 - `reauthorize()` asks `authorize` again, as `catchUp` with the request that opened it, about each open event stream and socket subscription, and so does a timer of each one every `reauthorizeInterval` milliseconds (default 300000, `0` for never). `false` closes a stream, or a socket with 1008. Otherwise the client is sent its access. If `authorize` throws, the connection stays open; `reauthorize()` then rejects with that error as its `cause`, after asking about the others. When answers arrive out of order, the one to the latest question counts.
 - `POST resume` with `{ clientId }` answers, in the write queue, `{ snapshot, lastSeq }`: the current snapshot and the last batch sequence the server processed from that session. An unknown or closed session answers 409.
@@ -1220,7 +1211,7 @@ If `open` throws a `CheckpointLockedError` with a `holder`, the host treats that
 #### Event streams
 
 - `events?since=n` answers a `text/event-stream`: the commits after `n` (or after a larger numeric `Last-Event-ID`) as one `commits` event, then each later group of saved commits. Each event's `id` is its last server sequence.
-- With `articollab-access=1` in the URL, as the transports send it, the stream also gets `access` events with `{ readOnly }`: one when it opens, and one each time the handler asked `authorize` again. `commits?since=n` answers `{ commits, readOnly }` then, with `null` commits for a gap. Without it, both answer as for clients of 0.23 and earlier.
+- Every stream starts with an `access` event carrying `{ readOnly }` and receives another after each successful access check. `GET commits?since=n` returns `{ commits, readOnly }` with `commits: null` for a gap.
 - If history no longer covers the stream's position, it sends a `gap` event and ends.
 - Streams get a `: ping` comment every `heartbeatInterval` milliseconds, end when the request is aborted or a save fails, and count against `maxEventStreams`.
 - Admission and stream creation run together in the queue, so concurrent requests respect the limit; extra requests get 503.
@@ -1255,10 +1246,9 @@ Messages are JSON objects. Each request has a non-negative integer `id`. Its rep
 | Request | Route | Success |
 | --- | --- | --- |
 | `{ id, type: "register" }` | `POST clients` | 201, `{ clientId, snapshot }` |
-| `{ id, type: "submit", batch }` | `POST batches` | 204 |
-| `{ id, type: "act", batch }` | `POST batches`, for a batch with an `action` | 204 |
+| `{ id, type: "submit", batch }` | `POST batches` for plain edits and actions | 204 |
 | `{ id, type: "reject", batch }` | `POST rejections` | 204; 404 unless `allowRejections` |
-| `{ id, type: "commits", since }` | `GET commits` | 200, the commits or `null`; `{ commits, readOnly }` with `articollab-access=1` in the socket's URL |
+| `{ id, type: "commits", since }` | `GET commits` | 200, `{ commits, readOnly }` with `commits: null` for a gap |
 | `{ id, type: "presence", clientId, state }` | `POST presence` | 204; 404 unless `presence` |
 | `{ id, type: "resume", clientId }` | `POST resume` | 200, `{ snapshot, lastSeq }` |
 | `{ id, type: "subscribe", since }` | `GET events` | 200, then pushes |
@@ -1267,7 +1257,7 @@ Messages are JSON objects. Each request has a non-negative integer `id`. Its rep
 - Other fields answer 400; other types answer 404.
 - `maxSockets` limits open WebSockets per handler, including sockets without a subscription. Use `0` to refuse WebSockets and keep serving HTTP. A Sync Host applies this limit separately to each loaded document, and across sockets still waiting for a document. Set a message size limit at the WebSocket server too, such as `maxPayload` with `ws`, to bound data read before Articollab receives it.
 - A socket has at most one subscription. The latest `subscribe` replaces it, and a `subscribe` replaced before it opened answers 204.
-- A subscription counts against `maxEventStreams`. Its reply always comes before its first push.
+- A subscription counts against `maxEventStreams`. After the reply, its first push is `{ type: "access", readOnly }`. The handler sends it again after each successful access check.
 - Pushes are `{ type: "commits", commits }`, `{ type: "presence", clientId, state }`, `{ type: "ping" }` every `heartbeatInterval` milliseconds, and `{ type: "gap" }` when history no longer covers it. A gap ends the subscription but not the socket.
 
 #### Close codes
@@ -1282,7 +1272,7 @@ Messages are JSON objects. Each request has a non-negative integer `id`. Its rep
 
 #### Client
 
-- `createWebSocketTransport({ url, WebSocket? })` opens a socket on first use, with the global `WebSocket` unless you pass one. It adds `articollab-access=1&articollab-protocol=2` to the URL's query and keeps the rest of the URL as written. A batch with an `action` goes as an `act` message on the same socket. A server from before protocol 3 answers that with 404, which the transport reports as `SyncRequestError` with status 409 and `code: "protocol_version"`.
+- `createWebSocketTransport({ url, WebSocket? })` opens a socket on first use, with the global `WebSocket` unless you pass one. It adds `articollab-protocol=4` to the query and preserves the rest of the URL as written.
 - `url` is a `string`, a `URL` or a function returning either, read before each connection. A fixed URL that is not valid throws `TypeError`.
 - When the socket closes, waiting requests reject as retryable and the subscription ends. The next request opens a new socket. If a host refuses that one with `authorizeDocument`, closing it with 1008 `"Forbidden"` before any answer, they reject with `SyncRequestError` and status 403, which stops the client.
 - A status other than the expected one throws `SyncRequestError`. An invalid message from the server fails the client.

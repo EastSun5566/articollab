@@ -202,7 +202,7 @@ describe("browser and server checkpoint recovery", { timeout: 30_000 }, () => {
     const saved = a.doc.checkpoint();
     const allocation = saved.lastBunchSeqs;
     const peerConnection = await connect(host.url, { storage: memory() });
-    const peer: Batch = { clientId: peerConnection.doc.checkpoint().clientId, seq: 1, operations: [{ type: "value/set", path: "count", value: 10 }] };
+    const peer: Batch = { clientId: peerConnection.doc.checkpoint().clientId, seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 10 }] };
     assert.equal(await post(host.url, "/batches", peer, a.documentId), 204);
     const before = store.loadRecoveryServer()?.checkpoint;
     assert.equal(await post(host.url, "/batches", first, a.documentId), 204); // A rejection cannot become acceptance.
@@ -343,7 +343,7 @@ describe("browser and server checkpoint recovery", { timeout: 30_000 }, () => {
     const origin = host.url;
     await host.close();
     const server = createServer(Board, { maxHistory: 0 });
-    server.receive({ clientId: server.openClient(), seq: 1, operations: [{ type: "value/set", path: "count", value: 10 }] });
+    server.receive({ clientId: server.openClient(), seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 10 }] });
     store.saveRecoveryServer({ documentId: a.documentId, checkpoint: server.checkpoint() }); // Same lineage; deliberately retained no catch-up history.
     host = await start(portFromUrl(origin));
     let posts = 0;

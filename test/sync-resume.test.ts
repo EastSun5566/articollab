@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { createServer, defineDocument, list, text, type ServerDocument } from "@articollab/core";
+import { syncRequest } from "./fixtures/sync-request.ts";
 import {
   connectSync, createHttpTransport, createSyncHandler,
   type SyncAction, type SyncHandlerOptions, type SyncTransport,
@@ -39,7 +40,7 @@ function setup(options: SyncHandlerOptions<Shape> = {}, server: ServerDocument<S
     return Object.assign(client, { network: network.state });
   };
   const post = (route: string, body: unknown) =>
-    handle(new Request(base + route, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
+    handle(syncRequest(base + route, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
   return { server, handle, transport, connect, post };
 }
 
@@ -199,7 +200,7 @@ describe("resuming after a history gap", () => {
     assert.equal((await h.post("resume", { clientId: "client-99" })).status, 409);
     assert.equal((await h.post("resume", {})).status, 400);
     assert.equal((await h.post("resume", { clientId, extra: 1 })).status, 400);
-    assert.equal((await h.handle(new Request(base + "resume"))).status, 405);
+    assert.equal((await h.handle(syncRequest(base + "resume"))).status, 405);
     a.close();
   });
 

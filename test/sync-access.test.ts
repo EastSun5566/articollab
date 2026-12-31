@@ -7,6 +7,7 @@ import {
   type ConnectSyncOptions, type ServerStore, type SyncAction, type SyncAuthorization, type SyncClient, type SyncHandlerOptions, type SyncStatus,
   type SyncSubscription, type SyncTransport, type WebSocketLike,
 } from "@articollab/sync";
+import { syncRequest } from "./fixtures/sync-request.ts";
 
 const Board = defineDocument({ items: list<string>(), count: value(0) });
 type Shape = typeof Board.definition;
@@ -282,7 +283,7 @@ describe("asking again about open connections", () => {
     }
     timer.mock.resetCalls();
     const handle = createSyncHandler(Board, createServer(Board), { heartbeatInterval: 0 });
-    const open = await handle(new Request("http://sync.test/events?since=0"));
+    const open = await handle(syncRequest("http://sync.test/events?since=0"));
     assert.equal(timer.mock.callCount(), 0, "nothing to ask without authorize");
     await open.body?.cancel();
     assert.throws(() => createSyncHandler(Board, createServer(Board), { reauthorizeInterval: -1 }), /reauthorizeInterval/);
@@ -312,12 +313,13 @@ describe("asking again about open connections", () => {
       validate: (input: unknown) => typeof input === "string" ? { value: input } : { issues: [{ message: "Expected a name" }] } } } });
     let user: string | undefined = "ana";
     const handle = createSyncHandler(Owned, createServer(Owned), { authorize: () => ({ user }) });
-    const response = await handle(new Request("http://sync.test/events?since=0"));
+    const response = await handle(syncRequest("http://sync.test/events?since=0"));
     t.after(() => handle.close());
     assert.equal(response.status, 200);
     user = undefined;
     await assert.rejects(handle.reauthorize(), /could not be checked/);
     const reader = response.body!.getReader();
+    assert.match(new TextDecoder().decode((await reader.read()).value), /^event: access/);
     assert.deepEqual(await reader.read(), { done: true, value: undefined });
   });
 
@@ -353,11 +355,11 @@ describe("asking again about open connections", () => {
     t.after(() => handle.close());
     const clientId = server.openClient();
     hold = true;
-    const write = handle(new Request("http://sync.test/batches", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ clientId, seq: 1, operations: [{ type: "value/set", path: "count", value: 1 }] }) }));
+    const write = handle(syncRequest("http://sync.test/batches", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ clientId, seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 1 }] }) }));
     await saving.promise;
     // Let in, and waiting for the save, when the access is revoked.
-    const stream = handle(new Request("http://sync.test/events?since=1"));
+    const stream = handle(syncRequest("http://sync.test/events?since=1"));
     await settle();
     allowed = false;
     await handle.reauthorize();
@@ -365,46 +367,54 @@ describe("asking again about open connections", () => {
     gate.resolve();
     assert.equal((await write).status, 204);
     const reader = (await stream).body!.getReader();
+    assert.match(new TextDecoder().decode((await reader.read()).value), /^event: access/);
     assert.deepEqual(await reader.read(), { done: true, value: undefined });
   });
+
+  const viewer = (url: string, init?: RequestInit) => {
+    const request = syncRequest(url, init);
+    request.headers.set("x-user", "vic");
+    return request;
+  };
 
   it("refuses a viewer's edits itself, and tells each new subscription its access", async (t) => {
     const { handle, roles, server } = world(t);
     roles.set("vic", "viewer");
-    const post = (path: string, body: unknown) => handle(as("vic", `http://sync.test/${path}`, {
+    const post = (path: string, body: unknown) => handle(viewer(`http://sync.test/${path}`, {
       method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" },
     }));
     const registered: unknown = await (await post("clients", {})).json();
     assert.ok(typeof registered === "object" && registered !== null && "clientId" in registered && "readOnly" in registered);
     assert.equal(registered.readOnly, true);
-    const batch = { clientId: registered.clientId, seq: 1, operations: [{ type: "value/set", path: "count", value: 1 }] };
+    const batch = { clientId: registered.clientId, seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 1 }] };
     const refused = await post("batches", batch);
     assert.equal(refused.status, 403);
     assert.deepEqual(await refused.json(), { error: "This writer may only read the document", code: "read_only" });
     assert.equal(saved(server).count, 0);
     assert.equal((await post("rejections", batch)).status, 204, "cancelling only drops the writer's own edit");
-    const stream = await handle(as("vic", "http://sync.test/events?since=1&articollab-access=1"));
+    const stream = await handle(viewer("http://sync.test/events?since=1"));
     const reader = stream.body!.getReader();
     assert.equal(new TextDecoder().decode((await reader.read()).value), 'event: access\ndata: {"readOnly":true}\n\n');
   });
 
-  it("answers clients that do not ask for their access as before", async (t) => {
+  it("includes access in catch-up and sends it before the first commit", async (t) => {
     const { handle, roles, server } = world(t);
     roles.set("vic", "viewer");
-    const get = (path: string) => handle(as("vic", `http://sync.test/${path}`));
+    const get = (path: string) => handle(viewer(`http://sync.test/${path}`));
     server.write((state) => { state.count.set(1); });
-    assert.deepEqual(await (await get("commits?since=1")).json(), []);
-    assert.deepEqual(await (await get("commits?since=1&articollab-access=1")).json(), { commits: [], readOnly: true });
+    assert.deepEqual(await (await get("commits?since=1")).json(), { commits: [], readOnly: true });
     const stream = await get("events?since=0");
     const reader = stream.body!.getReader();
+    assert.match(new TextDecoder().decode((await reader.read()).value), /^event: access/);
     assert.match(new TextDecoder().decode((await reader.read()).value), /^event: commits/);
     await handle.reauthorize();
+    assert.match(new TextDecoder().decode((await reader.read()).value), /^event: access/);
     await handle.notify();
     roles.delete("vic");
     await handle.reauthorize();
-    assert.deepEqual(await reader.read(), { done: true, value: undefined }, "no access event, and closed all the same");
-    const body = JSON.stringify({ clientId: "client-9", seq: 1, operations: [{ type: "value/set", path: "count", value: 1 }] });
-    assert.equal((await handle(as("vic", "http://sync.test/batches", { method: "POST", body, headers: { "Content-Type": "application/json" } }))).status, 403);
+    assert.deepEqual(await reader.read(), { done: true, value: undefined });
+    const body = JSON.stringify({ clientId: "client-9", seq: 1, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 1 }] });
+    assert.equal((await handle(viewer("http://sync.test/batches", { method: "POST", body, headers: { "Content-Type": "application/json" } }))).status, 403);
   });
 });
 
@@ -539,6 +549,20 @@ describe("what a transport says about access", () => {
     state.duringCatchUp = async () => { push().onAccess!({ readOnly: false }); };
     assert.equal(await sync.sync(), true);
     assert.equal(sync.readOnly, false);
+  });
+
+  it("keeps a newer access event when a submission returns commits", async (t) => {
+    const { server, transport, push } = manual();
+    const sync = await connect(t, { ...transport, async submit(batch, watermark) {
+      assert.equal(watermark, 0);
+      await transport.submit(batch);
+      push().onAccess!({ readOnly: true });
+      return { commits: server.commitsSince(0), readOnly: false };
+    } });
+    sync.doc.state.items.push("a");
+    assert.equal(await sync.sync(), true);
+    assert.equal(sync.readOnly, true);
+    assert.deepEqual(sync.doc.checkpoint().pendingBatches, []);
   });
 
   it("sends again when the access returned while a refusal was on its way", async (t) => {

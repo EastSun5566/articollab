@@ -10,6 +10,7 @@ import {
   connectSync, createHttpTransport, createSyncHandler, createWebSocketTransport, SyncRequestError,
   type PresenceSyncClient, type SyncConnection, type SyncHandler, type SyncHandlerOptions, type SyncSocket,
 } from "@articollab/sync";
+import { syncRequest } from "./fixtures/sync-request.ts";
 import { toFetchRequest } from "@articollab/sync/node";
 
 const Board = defineDocument({ items: list<string>() });
@@ -100,7 +101,7 @@ function direct(handle: SyncHandler, url = "http://sync.test/socket", bufferedAm
     close(code, reason) { closed = { ...(code === undefined ? {} : { code }), ...(reason === undefined ? {} : { reason }) }; },
     get bufferedAmount() { return bufferedAmount(); },
   };
-  const connection: SyncConnection = handle.accept(socket, new Request(url));
+  const connection: SyncConnection = handle.accept(socket, syncRequest(url));
   let nextId = 0;
   return {
     connection, sent,
@@ -116,7 +117,7 @@ function direct(handle: SyncHandler, url = "http://sync.test/socket", bufferedAm
   };
 }
 const insert = (clientId: string, seq: number, item: string) => ({
-  clientId, seq, operations: [{
+  clientId, seq, baseSeq: 0, operations: [{
     type: "list/insert" as const, path: "items" as const, before: null,
     id: { bunchId: JSON.stringify([clientId, "items", seq]), counter: 0 }, value: item,
   }],
@@ -301,10 +302,11 @@ describe("SyncHandler.accept", () => {
     for (const [message, status] of [
       [{ type: "reject", batch: insert(clientId, 2, "y") }, 404],
       [{ type: "presence", clientId, state: null }, 404],
-      [{ type: "teleport" }, 404],
+      [{ type: "act", batch: insert(clientId, 2, "y") }, 404],
       [{ type: "register", extra: 1 }, 400],
       [{ type: "commits", since: -1 }, 400],
       [{ type: "submit", batch: { nope: true } }, 400],
+      [{ type: "submit", batch: { clientId, seq: 2, operations: [] } }, 400],
       [{ type: "submit", batch: insert("nobody", 1, "z") }, 409],
     ] as const) assert.equal((await s.ask(message)).status, status, JSON.stringify(message));
     assert.equal(s.closed, undefined);
@@ -337,7 +339,7 @@ describe("SyncHandler.accept", () => {
     s.connection.message(JSON.stringify({ id: 1, type: "subscribe", since: 0 }));
     s.connection.message(JSON.stringify({ id: 2, type: "subscribe", since: 1 }));
     await until(() => s.sent.some((entry) => entry.id === 1) && s.sent.some((entry) => entry.id === 2), "both replies");
-    assert.deepEqual(s.sent.toSorted((x, y) => Number(x.id) - Number(y.id)), [{ id: 1, status: 204 }, { id: 2, status: 200 }],
+    assert.deepEqual(s.sent.filter((message) => message.id !== undefined).toSorted((x, y) => Number(x.id) - Number(y.id)), [{ id: 1, status: 204 }, { id: 2, status: 200 }],
       "only the latest subscribe opens");
     assert.equal((await direct(handle).ask({ type: "subscribe", since: 1 })).status, 503, "the limit counts sockets");
     server.receive(insert(writer, 2, "b"));
@@ -350,7 +352,7 @@ describe("SyncHandler.accept", () => {
 
     const behind = direct(handle);
     await behind.ask({ type: "subscribe", since: 0 });
-    assert.deepEqual(behind.sent, [{ id: 0, status: 200 }, { type: "gap" }], "the reply comes before any push");
+    assert.deepEqual(behind.sent, [{ id: 0, status: 200 }, { type: "access", readOnly: false }, { type: "gap" }], "the reply comes before any push");
     server.receive(insert(writer, 4, "d"));
     await handle.notify();
     assert.deepEqual(behind.sent.at(-1), { type: "gap" }, "a gap ends the subscription");
@@ -381,7 +383,7 @@ describe("SyncHandler.accept", () => {
     assert.equal(live.closed?.code, 1011, "saving failed");
     assert.equal(idle.closed?.code, 1011, "every socket closes, subscribed or not");
     assert.equal(direct(handle).closed?.code, 1011, "new sockets are refused");
-    assert.equal((await handle(new Request("http://sync.test/api/commits?since=0"))).status, 503);
+    assert.equal((await handle(syncRequest("http://sync.test/api/commits?since=0"))).status, 503);
 
     const fresh = createSyncHandler(Board, createServer(Board), { heartbeatInterval: 0 });
     let full = 0;
@@ -415,10 +417,10 @@ describe("SyncHandler.accept", () => {
     sender.connection.close();
     allow.resolve(true);
     await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.deepEqual(watcher.sent, [{ id: 0, status: 200 }]);
+    assert.deepEqual(watcher.sent, [{ id: 0, status: 200 }, { type: "access", readOnly: false }]);
     const later = direct(handle);
     assert.equal((await later.ask({ type: "subscribe", since: 0 })).status, 200);
-    assert.deepEqual(later.sent, [{ id: 0, status: 200 }]);
+    assert.deepEqual(later.sent, [{ id: 0, status: 200 }, { type: "access", readOnly: false }]);
   });
 
   it("drops a socket writer's state when server.closeClient() closes its session", async () => {

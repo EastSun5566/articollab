@@ -105,9 +105,8 @@ async function assertStaleApproval(url: string, cookie: string, key: string, rev
     error: "This proposal has changed. Review the current version before approving.",
     proposal: current.state.proposals.get(key),
   });
-  const catchUp = await fetch(`${url}/sync/plan/commits?since=${snapshot.serverSeq}`, { headers: { cookie } });
-  assert.equal(catchUp.status, 200);
-  assert.deepEqual(await catchUp.json(), [], "an outdated approval must make no commit");
+  const transport = createHttpTransport({ url: `${url}/sync/plan/`, headers: () => ({ cookie }) });
+  assert.deepEqual(await transport.commitsSince(snapshot.serverSeq), { commits: [], readOnly: false }, "an outdated approval must make no commit");
   assert.deepEqual(current.checkpoint().snapshot, snapshot);
 }
 

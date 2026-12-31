@@ -248,7 +248,7 @@ class World {
         void host.handle(new Request(url, { ...rest, ...(signal ? { signal: gone.signal } : {}) })).then((response) => {
           host.connections.delete(broken);
           if (host.dead) return;
-          if (route === "batches" && response.status === 204) this.#acknowledge(body!);
+          if (route === "batches" && response.ok) this.#acknowledge(body!);
           if (route === "events" && response.status === 200) this.#stream(writer, host, response, gone, signal!, resolve);
           else answer(response);
         });

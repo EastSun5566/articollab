@@ -21,7 +21,7 @@ function setup(clientId = "client-1") {
 }
 
 function countBatch(clientId: string, seq: number, value = seq): Batch {
-  return { clientId, seq, operations: [{ type: "value/set", path: "count", value }] };
+  return { clientId, seq, baseSeq: 0, operations: [{ type: "value/set", path: "count", value }] };
 }
 
 function dependentEdits(doc: ReturnType<typeof setup>["doc"]): void {
@@ -90,7 +90,7 @@ describe("explicit server rejection", () => {
       { type: "text/delete", path: "body", ranges: [{ start: unknown, count: Number.MAX_SAFE_INTEGER }] },
     ];
     for (const [index, operation] of operations.entries()) {
-      const batch = decodeClientBatch(Board, { clientId: server.openClient(), seq: 1, operations: [operation] });
+      const batch = decodeClientBatch(Board, { clientId: server.openClient(), seq: 1, baseSeq: 0, operations: [operation] });
       assert.equal(server.reject(batch).commit.serverSeq, index + 3);
       assert.deepEqual(server.snapshot().data, before.data);
     }

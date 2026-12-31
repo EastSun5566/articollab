@@ -36,12 +36,19 @@ interface Source<T> {
   readonly getSnapshot: () => T;
 }
 
+function isPlainObject(value: object): boolean {
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
 /** Equal arrays or plain objects with `Object.is`-equal entries, or `Object.is`-equal values. */
 export function shallowEqual(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) return true;
   if (typeof left !== "object" || typeof right !== "object" || left === null || right === null) return false;
   if (Array.isArray(left) !== Array.isArray(right)) return false;
-  const leftKeys = Object.keys(left), rightKeys = Object.keys(right);
+  if (!Array.isArray(left) && (!isPlainObject(left) || !isPlainObject(right))) return false;
+  // Include symbol keys and array length, even when the last entries are holes.
+  const leftKeys = Reflect.ownKeys(left), rightKeys = Reflect.ownKeys(right);
   return leftKeys.length === rightKeys.length &&
     leftKeys.every((key) => Object.hasOwn(right, key) && Object.is(Reflect.get(left, key), Reflect.get(right, key)));
 }

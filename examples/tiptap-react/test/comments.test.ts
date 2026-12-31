@@ -105,7 +105,7 @@ describe("comment rules", () => {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Not a thread, on purpose.
     assert.throws(() => { a.doc.state.threads.set("t9", { quote: "x" } as unknown as Thread); }, /Expected a thread/);
     // Another program could send it anyway: the policy checks the value too.
-    const batch = { clientId: a.clientId, seq: 99, operations: [{ type: "map/set", path: "threads", key: "t9", value: { quote: "x" } }] };
+    const batch = { clientId: a.clientId, seq: 99, baseSeq: 0, operations: [{ type: "map/set", path: "threads", key: "t9", value: { quote: "x" } }] };
     const snapshot = server.snapshot();
     const state = createClient(Note, { clientId: "reader", snapshot, onBatch() {} }).state;
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A forged batch, on purpose.

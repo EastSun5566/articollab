@@ -833,7 +833,7 @@ describe("client runtime", () => {
     const before = doc.checkpoint();
     assert.notEqual(doc.replayConflict, null);
     const peerId = server.openClient();
-    const remote = server.receive({ clientId: peerId, seq: 1, operations: [{ type: "text/insert", path: "body",
+    const remote = server.receive({ clientId: peerId, seq: 1, baseSeq: 0, operations: [{ type: "text/insert", path: "body",
       before: null, id: { bunchId: JSON.stringify([peerId, "body", 1]), counter: 0 }, value: "R",
     }] }).commit;
     const comparison = t.mock.method(TextState.prototype, "visibleEquals");
@@ -1144,7 +1144,7 @@ describe("client runtime", () => {
     const before = doc.checkpoint();
     let serverChanges = 0;
     doc.on("change", (event) => { if (event.origin === "server") serverChanges++; });
-    const first = server.receive({ clientId: peerId, seq: 1,
+    const first = server.receive({ clientId: peerId, seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 9 }] }).commit;
     const iteration = t.mock.method(IdList.prototype, "values");
     const listInsert = t.mock.method(ListState.prototype, "insert");
@@ -1163,7 +1163,7 @@ describe("client runtime", () => {
     assert.equal(doc.state.body.toString(), "😀B");
 
     doc.state.count.value = 4;
-    const overlap = server.receive({ clientId: peerId, seq: 2,
+    const overlap = server.receive({ clientId: peerId, seq: 2, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 10 }] }).commit;
     listInsert.mock.resetCalls(); textInsert.mock.resetCalls();
     doc.receive(overlap);
@@ -1341,7 +1341,7 @@ describe("client runtime", () => {
       assert.equal(doc.state.body.toString(), "😀");
       doc.transact(() => { doc.state.items.push("B"); doc.state.body.insert(1, "B"); });
     });
-    doc.receive(server.receive({ clientId: peerId, seq: 1,
+    doc.receive(server.receive({ clientId: peerId, seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 2 }] }).commit);
     assert.deepEqual(batches.map((batch) => batch.seq), [1, 2]);
     for (const batch of batches) doc.receive(server.receive(batch).commit);
@@ -2000,7 +2000,7 @@ describe("server runtime", () => {
       () =>
         server.receive({
           clientId: "client-1",
-          seq: 2,
+          seq: 2, baseSeq: 0,
           operations: [{ type: "value/set", path: "count", value: 2 }],
         }),
       /Expected client sequence 1/
@@ -2008,7 +2008,7 @@ describe("server runtime", () => {
 
     const firstCommit = server.receive({
       clientId: "client-1",
-      seq: 1,
+      seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 1 }],
     }).commit;
     assert.equal(firstCommit.serverSeq, 1);
@@ -2017,7 +2017,7 @@ describe("server runtime", () => {
       () =>
         server.receive({
           clientId: "client-1",
-          seq: 1,
+          seq: 1, baseSeq: 0,
           operations: [{ type: "value/set", path: "count", value: 2 }],
         }),
       /Retry batch differs/
@@ -2025,7 +2025,7 @@ describe("server runtime", () => {
 
     const unknownPathBatch = {
       clientId: "client-2",
-      seq: 1,
+      seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "missing", value: 2 }],
     } as unknown as ClientBatch<CounterOperation>; // oxlint-disable-line typescript/no-unsafe-type-assertion -- Deliberately invalid typed input tests runtime validation; do not decode away the failure under test.
     assert.throws(
@@ -2035,7 +2035,7 @@ describe("server runtime", () => {
 
     const secondCommit = server.receive({
       clientId: "client-2",
-      seq: 1,
+      seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 2 }],
     }).commit;
     assert.equal(secondCommit.serverSeq, 2);
@@ -2050,7 +2050,7 @@ describe("server runtime", () => {
 
     const commit = server.receive({
       clientId: "client-1",
-      seq: 1,
+      seq: 1, baseSeq: 0,
       operations,
     }).commit;
     operations[0]!.value = 9;
@@ -2230,7 +2230,7 @@ describe("server policy", () => {
           case "reentrant":
             server.receive({
               clientId: "client-2",
-              seq: 1,
+              seq: 1, baseSeq: 0,
               operations: [{ type: "value/set", path: "count", value: 9 }],
             });
             return batch.operations;
@@ -2243,7 +2243,7 @@ describe("server policy", () => {
     assert.equal(server.openClient(), "client-2");
     const batch: ClientBatch<CounterOperation> = {
       clientId: "client-1",
-      seq: 1,
+      seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 1 }],
     };
 
@@ -2270,7 +2270,7 @@ describe("server policy", () => {
     const firstCommit = server.receive(batch).commit;
     const secondCommit = server.receive({
       clientId: "client-2",
-      seq: 1,
+      seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 2 }],
     }).commit;
     assert.equal(firstCommit.serverSeq, 1);
@@ -2296,7 +2296,7 @@ describe("snapshot hydration", () => {
     assert.equal(server.openClient(), "client-2");
     const firstCommit = server.receive({
       clientId: "client-1",
-      seq: 1,
+      seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 1 }],
     }).commit;
     const lateBatches: ClientBatch<CounterOperation>[] = [];
@@ -2312,7 +2312,7 @@ describe("snapshot hydration", () => {
 
     const secondCommit = server.receive({
       clientId: "client-1",
-      seq: 2,
+      seq: 2, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 2 }],
     }).commit;
     lateClient.receive(secondCommit);
@@ -2362,7 +2362,7 @@ describe("snapshot hydration", () => {
     const snapshot = server.snapshot();
     server.receive({
       clientId: "client-1",
-      seq: 1,
+      seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 1 }],
     });
 
@@ -2405,7 +2405,7 @@ describe("server checkpoint", () => {
   const replay = (clientId: string, seq: number, serverSeq: number, value = 0) => {
     const batch: ClientBatch<CounterOperation> = {
       clientId,
-      seq,
+      seq, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value }],
     };
     return {
@@ -2430,7 +2430,7 @@ describe("server checkpoint", () => {
     assert.equal(server.openClient(), "client-1");
     server.receive({
       clientId: "client-1",
-      seq: 1,
+      seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 1 }],
     });
     assert.deepEqual(checkpoint, {
@@ -2449,18 +2449,19 @@ describe("server checkpoint", () => {
     assert.equal(server.openClient(), "client-2");
     server.receive({
       clientId: "client-1",
-      seq: 1,
+      seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 1 }],
     });
     server.receive({
       clientId: "client-2",
-      seq: 1,
+      seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 2 }],
     });
 
     const checkpoint = server.checkpoint();
     assert.deepEqual(checkpoint, {
       snapshot: { serverSeq: 2, data: { count: 1 } },
+      historyBaseSeqs: [[1, 0], [2, 0]],
       history: [
         replay("client-1", 1, 1, 1).commit,
         { serverSeq: 2, source: { clientId: "client-2", seq: 1 }, operations: [] },
@@ -2493,7 +2494,7 @@ describe("server checkpoint", () => {
       () =>
         restored.receive({
           clientId: "client-1",
-          seq: 1,
+          seq: 1, baseSeq: 0,
           operations: [{ type: "value/set", path: "count", value: 9 }],
         }),
       /Retry batch differs/
@@ -2502,7 +2503,7 @@ describe("server checkpoint", () => {
       () =>
         restored.receive({
           clientId: "client-1",
-          seq: 3,
+          seq: 3, baseSeq: 0,
           operations: [{ type: "value/set", path: "count", value: 9 }],
         }),
       /Expected client sequence 2/
@@ -2510,17 +2511,17 @@ describe("server checkpoint", () => {
 
     const client1Commit = restored.receive({
       clientId: "client-1",
-      seq: 2,
+      seq: 2, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 9 }],
     }).commit;
     const client2Commit = restored.receive({
       clientId: "client-2",
-      seq: 2,
+      seq: 2, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 4 }],
     }).commit;
     const newClientCommit = restored.receive({
       clientId: restored.openClient(),
-      seq: 1,
+      seq: 1, baseSeq: 0,
       operations: [{ type: "value/set", path: "count", value: 3 }],
     }).commit;
 

@@ -24,7 +24,7 @@ type BoardCommit = ServerCommit<BoardOperation>;
 type BoardCheckpoint = ServerCheckpoint<typeof Board.definition>;
 
 function makeBatch(clientId: string, seq: number, count = seq): BoardBatch {
-  return { clientId, seq, operations: [{ type: "value/set", path: "count", value: count }] };
+  return { clientId, seq, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: count }] };
 }
 
 function sequences(commits: readonly BoardCommit[] | null): number[] | null {
@@ -327,7 +327,7 @@ describe("history checkpoint decoding", () => {
     const late = createClient(Data, {
       clientId: restored.openClient(), snapshot: restored.snapshot(), onBatch: () => {},
     });
-    const next = restored.receive({ clientId: "client-3", seq: 1, operations: [{
+    const next = restored.receive({ clientId: "client-3", seq: 1, baseSeq: 0, operations: [{
       type: "text/insert", path: "body",
       before: batches[0]!.operations.find((operation) => operation.type === "text/insert")!.id,
       id: { bunchId: JSON.stringify(["client-3", "body", 1]), counter: 0 }, value: "B",

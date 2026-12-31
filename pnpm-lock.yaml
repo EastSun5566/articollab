@@ -235,6 +235,9 @@ importers:
       commit-and-tag-version:
         specifier: ^13.2.1
         version: 13.2.1(conventional-commits-filter@6.0.1)(conventional-commits-parser@7.1.3)
+      core-025:
+        specifier: npm:@articollab/core@0.25.0
+        version: '@articollab/core@0.25.0'
       fake-indexeddb:
         specifier: ^6.2.7
         version: 6.2.7
@@ -289,6 +292,9 @@ importers:
       react-dom:
         specifier: ^19.3.1
         version: 19.3.1(react@19.3.1)
+      sync-025:
+        specifier: npm:@articollab/sync@0.25.0
+        version: '@articollab/sync@0.25.0'
       typescript:
         specifier: ^7.0.2
         version: 7.0.2
@@ -382,6 +388,9 @@ importers:
       prosemirror-state:
         specifier: ^1.4.4
         version: 1.4.4
+      prosemirror-tables:
+        specifier: ^1.8.5
+        version: 1.8.5
       prosemirror-view:
         specifier: ^1.44.0
         version: 1.44.0
@@ -571,6 +580,14 @@ importers:
         version: 1.25.13
 
 packages:
+
+  '@articollab/core@0.25.0':
+    resolution: {integrity: sha512-Ic1kWngw2rNUXHKKUNmLWmETc9ZFEEADMYBKq0UBNjCIR19vB6KYC8F2y5OaGEfifF09DCK3vsn8Kp/Pvoyp9A==}
+    engines: {node: '>=24.0.0'}
+
+  '@articollab/sync@0.25.0':
+    resolution: {integrity: sha512-kH80V1ktC/OjzmCPFE3NTgDn2JkbfD3rzBngid9KnM6wHMBkC7NUjshC5ikfme2y8up96beAPih9VCDEr4zxqQ==}
+    engines: {node: '>=24.0.0'}
 
   '@codemirror/state@6.7.6':
     resolution: {integrity: sha512-kAz+AncRtKuIknedxT1bq4XwXv4UowhbkHU1myPrtVb/jZtImWuV5BXzv5vK6i3kYACsdiZiQKFQQ5Mq7elW8w==}
@@ -2211,6 +2228,14 @@ packages:
     resolution: {integrity: sha512-v5l/aFXZQeai4awLbOpSoHecE9UiMrnfx75tEXLjNonXVARxQ5mOeipTjROUchszUNCqnE+hqAMujRsRHsut2Q==}
 
 snapshots:
+
+  '@articollab/core@0.25.0':
+    dependencies:
+      articulated: 1.4.0
+
+  '@articollab/sync@0.25.0':
+    dependencies:
+      '@articollab/core': 0.25.0
 
   '@codemirror/state@6.7.6':
     dependencies:

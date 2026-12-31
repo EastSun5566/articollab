@@ -107,6 +107,8 @@ const followMoves: Policy = ({ batch, concurrent }) => concurrent?.followMoves("
 - **Two writers move the same paragraphs, or both move paragraphs to or from the top.** The first move to arrive wins, and the later one is taken back as a whole: what it moved stays, its copy goes, and what the writer typed in its copy, in the same transaction or later, follows back. Every paragraph appears once. A move from the top also loses when another writer has since put a paragraph right after the paragraphs it moves, which its writer did not see.
 - **Undo and redo.** [Undoing](transactions.md#undo-and-redo) a move moves the paragraphs back, marked as a move too: they come from where they are now, with their attributes, marks and the text typed in them since, so typing concurrent with the undo follows them like any move. Paragraphs another writer moved or deleted since stay where they are. A step that also typed or deleted, such as typing right after the move within `captureTimeout`, takes that back too, and the server still sees a move. Redo moves them again. When the undo finds the paragraphs there again, for example because the server took the move back, it only takes the copy away, with the text typed in it since going to the paragraph, and redo leaves all of it so.
 
+Typing at the start of the document stays with the paragraph it was typed in. For example, move `Three` above `One` and `Two`, then undo. If another writer types `!` before `One`, redo gives `Three`, `!One`, `Two`.
+
 A copy goes between paragraphs: at the end of the paragraph its writer put it after, after anything typed there meanwhile.
 
 Chain it before the other policies, so they see where the moved text went:
@@ -166,7 +168,7 @@ What it does not cover:
 - Both work whichever edit arrives first, with plain edits and no tags in the document. The [tests](https://github.com/EastSun5566/articollab/blob/main/test/concurrency-scenarios.test.ts) check each in both orders, offline and typed a character at a time.
 - Every deletion takes the concurrent typing inside it, not only a selection the writer deleted. Two writers deleting next to each other at the same time also take what a third typed between them.
 - A replacement becomes a proposal when another writer deleted the text next to it first, whether that writer replaced it or only deleted it. A deletion that only overlaps another, with typing elsewhere in the batch, is not a replacement.
-- `concurrent` is `null` for a batch from a writer before 0.16, or when its `baseSeq` is older than the commits the server keeps. The edits then land as they would without the policies. Raise `maxHistory` for writers that stay offline long, or reject such batches.
+- `concurrent` is `null` when the batch's `baseSeq` is older than the commits the server keeps. The edits then land as they would without the policies. Raise `maxHistory` for writers that stay offline long, or reject such batches.
 - A Map [`expect`](collections.md#write-only-if-unchanged) is built in and checks values instead: the server compares them with what it has when the batch arrives. `mergeMapSets` merges sets instead of rejecting them.
 
 [Previous: Concepts](concepts.md) · [Next: Collections](collections.md)

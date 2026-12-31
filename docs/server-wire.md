@@ -194,7 +194,7 @@ const server = createServer(Notes, {
 
 ### See what the writer had not seen
 
-Every batch carries `baseSeq`, the last commit its writer had applied when it made the batch. `concurrent` holds the commits other writers made after it: edits made at the same time, which the writer could not take into account. A policy uses it to treat edits the same whichever arrives first. [Concurrent edits](concurrency.md#conflict-aware-edits) builds three such policies, among them one that [keeps typing in a moved paragraph](concurrency.md#keep-typing-in-a-moved-paragraph).
+Every batch must carry `baseSeq`, the last server sequence its writer had applied when it made the batch (`0` if none). `concurrent` holds the commits other writers made after it: edits made at the same time, which the writer could not take into account. A policy uses it to treat edits the same whichever arrives first. [Concurrent edits](concurrency.md#conflict-aware-edits) builds three such policies, among them one that [keeps typing in a moved paragraph](concurrency.md#keep-typing-in-a-moved-paragraph).
 
 ```ts
 const server = createServer(Board, {
@@ -211,7 +211,7 @@ const server = createServer(Board, {
 - `textInsideDeletions(path, operations)` finds Text elements that, once `operations` apply, sit inside a deletion they were concurrent with, as the writer who deleted saw the text.
 - `lostReplacements(path, operations)` finds the text a batch typed in place of text a concurrent commit had already deleted.
 - `mergeMapSets(path, operations)` merges each `set()` of a Map value with the fields other writers changed in it since its writer saw it, as in [Merge Map values set at the same time](concurrency.md#merge-map-values-set-at-the-same-time).
-- `concurrent` is `null` when it is unknown: a batch from a writer before 0.16 has no `baseSeq`, or the server no longer keeps commits that old (`maxHistory`, 1000 by default). Decide what such a batch gets: accept it as before, or reject it.
+- `concurrent` is `null` when the server no longer keeps commits that old (`maxHistory`, 1000 by default). Decide what such a batch gets: accept it as before, or reject it.
 - `baseSeq` is what the writer says. Use `concurrent` to merge edits, not to grant permissions: a writer that claims to have seen more gets no more than a plain edit gets without the policy.
 
 ### Check who the user is
@@ -426,8 +426,12 @@ const Score = defineDocument({ points: value(0) });
 const server = createServer(Score, { maxClients: 100 });
 const active = server.openClient();
 const idle = server.openClient();
+let baseSeq = 0;
 for (let seq = 1; seq <= 3; seq++) {
-  server.receive({ clientId: active, seq, operations: [{ type: "value/set", path: "points", value: seq }] });
+  const { commit } = server.receive({
+    clientId: active, seq, baseSeq, operations: [{ type: "value/set", path: "points", value: seq }],
+  });
+  baseSeq = commit.serverSeq;
 }
 
 const current = server.snapshot().serverSeq;

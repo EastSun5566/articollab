@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 
 import { createServer, defineDocument, value, type ServerCheckpoint } from "@articollab/core";
+import { syncRequest } from "./fixtures/sync-request.ts";
 import {
   createSyncHandler, createSyncHost, type SyncAction, type SyncHandlerOptions, type SyncSocket,
 } from "@articollab/sync";
@@ -17,7 +18,7 @@ function clientIdOf(body: unknown): string {
   return body.clientId;
 }
 const batch = (clientId: string, seq = 1) =>
-  ({ clientId, seq, operations: [{ type: "value/set", path: "count", value: seq }] });
+  ({ clientId, seq, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: seq }] });
 
 /** A handler whose saves are recorded; `user` header names the caller. */
 function setup(options: SyncHandlerOptions<Shape> = {}) {
@@ -25,7 +26,7 @@ function setup(options: SyncHandlerOptions<Shape> = {}) {
   const saves: ServerCheckpoint[] = [];
   const handle = createSyncHandler(Board, server, { saveCheckpoint: (checkpoint) => { saves.push(checkpoint); }, ...options });
   const post = (route: string, body: unknown, user = "ana") =>
-    handle(new Request(base + route, { method: "POST", headers: { ...json, user }, body: JSON.stringify(body) }));
+    handle(syncRequest(base + route, { method: "POST", headers: { ...json, user }, body: JSON.stringify(body) }));
   return { server, handle, post, saves };
 }
 
@@ -39,7 +40,7 @@ function socket(accept: (socket: SyncSocket, request: Request) => { message(data
       if (reply.id !== undefined) waiting.get(reply.id)?.(reply);
     },
     close() {},
-  }, new Request(base + path, { headers: { user } }));
+  }, syncRequest(base + path, { headers: { user } }));
   let next = 0;
   return (message: Record<string, unknown>) => new Promise<{ status: number; body?: unknown }>((resolve) => {
     const id = next++;
@@ -123,12 +124,12 @@ describe("registered", () => {
         authorize(request, { action, ...(clientId === undefined ? {} : { clientId: `${document}:${clientId}` }) }),
     });
     t.after(() => host.close());
-    const response = await host(new Request(base + "notes/clients", { method: "POST", headers: { ...json, user: "ana" }, body: "{}" }));
+    const response = await host(syncRequest(base + "notes/clients", { method: "POST", headers: { ...json, user: "ana" }, body: "{}" }));
     const clientId = clientIdOf(await response.json());
     const ask = socket((s, r) => host.accept(s, r), "plans/socket", "ana");
     const other = clientIdOf((await ask({ type: "register" })).body);
     assert.deepEqual(seen, [`notes:${clientId}`, `plans:${other}`]);
-    const submit = (user: string) => host(new Request(base + "notes/batches", {
+    const submit = (user: string) => host(syncRequest(base + "notes/batches", {
       method: "POST", headers: { ...json, user }, body: JSON.stringify(batch(clientId)),
     }));
     assert.equal((await submit("ben")).status, 403);

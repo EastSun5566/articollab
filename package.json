@@ -12,6 +12,7 @@
     "knip": "knip --no-progress --treat-config-hints-as-errors",
     "docs:check": "markdownlint-cli2 && node scripts/docs.ts check",
     "models:check": "node scripts/check-models.ts",
+    "api:diff": "node scripts/api-diff.ts",
     "docs:serve": "node scripts/docs.ts serve",
     "build": "pnpm --filter './packages/*' --fail-if-no-match build",
     "bench": "pnpm --silent build && node --expose-gc scripts/bench.ts",
@@ -46,6 +47,7 @@
     "@types/ws": "^8.18.2",
     "articulated": "^1.4.0",
     "commit-and-tag-version": "^13.2.1",
+    "core-025": "npm:@articollab/core@0.25.0",
     "fake-indexeddb": "^6.2.7",
     "happy-dom": "^21.0.4",
     "knip": "^6.39.0",
@@ -64,6 +66,7 @@
     "publint": "^0.3.25",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "sync-025": "npm:@articollab/sync@0.25.0",
     "typescript": "^7.0.2",
     "ws": "^8.23.0",
     "yjs": "^13.6.33"

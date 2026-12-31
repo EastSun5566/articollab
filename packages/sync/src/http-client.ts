@@ -2,7 +2,7 @@ import type { ClientBatch, JsonValue } from "@articollab/core";
 import { isJsonObject } from "@articollab/core/adapter";
 import type { SyncSubscription, SyncTransport } from "./client.ts";
 import { syncRequestError, SyncResponseError } from "./errors.ts";
-import { ACCESS_PARAMETER, BASE_PROTOCOL, PROTOCOL_PARAMETER, SYNC_PROTOCOL } from "./protocol.ts";
+import { PROTOCOL_PARAMETER, SYNC_PROTOCOL } from "./protocol.ts";
 import { readServerSentEvents } from "./sse.ts";
 
 export interface HttpTransportOptions {
@@ -54,38 +54,53 @@ export function createHttpTransport(options: HttpTransportOptions): SyncTranspor
    * A route's URL, naming the sync protocol the request speaks. A query parameter rather than a header:
    * browsers send a header of their own only after a CORS preflight the server may not allow.
    */
-  const address = (path: string, protocol = BASE_PROTOCOL) => {
+  const address = (path: string) => {
     const url = new URL(path, base);
-    url.searchParams.append(PROTOCOL_PARAMETER, String(protocol));
+    url.searchParams.append(PROTOCOL_PARAMETER, String(SYNC_PROTOCOL));
     return url;
   };
 
-  async function request(path: string, status: number, init: RequestInit = {}, protocol?: number): Promise<string> {
+  async function request(path: string, init: RequestInit = {}) {
     const headers = new Headers(await options.headers?.());
     new Headers(init.headers).forEach((value, name) => { headers.set(name, value); });
-    const response = await fetch(address(path, protocol), { ...init, headers });
-    const message = await response.text(); // Consume every body, including errors.
-    if (response.status !== status) throw readRequestError(response.status, message);
-    return message;
+    const response = await fetch(address(path), { ...init, headers });
+    return { status: response.status, message: await response.text() };
   }
-  const post = (path: string, status: number, body: unknown, protocol?: number) =>
-    request(path, status, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, protocol);
+  const post = (path: string, body: unknown) =>
+    request(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+  function expect(reply: { status: number; message: string }, status: number): string {
+    if (reply.status !== status) throw readRequestError(reply.status, reply.message);
+    return reply.message;
+  }
 
   return {
-    async register() { return readRegistration(parse(await post("clients", 201, {}), "registration")); },
-    async submit(batch: ClientBatch) { await post("batches", 204, batch, batch.action === undefined ? undefined : SYNC_PROTOCOL); },
-    async reject(batch: ClientBatch) { await post("rejections", 204, batch); },
-    async publishPresence(clientId: string, state: JsonValue | null) { await post("presence", 204, { clientId, state }); },
-    async commitsSince(watermark: number) {
-      return parse(await request(`commits?since=${watermark}&${ACCESS_PARAMETER}=1`, 200), "catch-up");
+    async register() { return readRegistration(parse(expect(await post("clients", {}), 201), "registration")); },
+    async submit(batch: ClientBatch, watermark?: number) {
+      const path = watermark === undefined ? "batches" : `batches?since=${watermark}`;
+      const reply = await post(path, batch);
+      if (watermark === undefined || reply.status === 204) {
+        expect(reply, 204);
+        return undefined;
+      }
+      const input = parse(expect(reply, 200), "catch-up");
+      if (!isJsonObject(input) || typeof input.readOnly !== "boolean" || !("commits" in input)) {
+        throw new SyncResponseError("Invalid submission response");
+      }
+      return { commits: input.commits, readOnly: input.readOnly };
     },
-    async resume(clientId: string) { return readResume(parse(await post("resume", 200, { clientId }), "resume")); },
+    async reject(batch: ClientBatch) { expect(await post("rejections", batch), 204); },
+    async publishPresence(clientId: string, state: JsonValue | null) { expect(await post("presence", { clientId, state }), 204); },
+    async commitsSince(watermark: number) {
+      return parse(expect(await request(`commits?since=${watermark}`), 200), "catch-up");
+    },
+    async resume(clientId: string) { return readResume(parse(expect(await post("resume", { clientId }), 200), "resume")); },
     subscribe(watermark: number, handlers: SyncSubscription) {
       const abort = new AbortController();
       void (async () => {
         const headers = new Headers(await options.headers?.());
         headers.set("Accept", "text/event-stream");
-        const response = await fetch(address(`events?since=${watermark}&${ACCESS_PARAMETER}=1`), { headers, signal: abort.signal });
+        const response = await fetch(address(`events?since=${watermark}`), { headers, signal: abort.signal });
         if (response.status !== 200 || response.body === null) {
           throw readRequestError(response.status, await response.text());
         }

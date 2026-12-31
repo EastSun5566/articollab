@@ -140,7 +140,9 @@ describe("a table", () => {
       table.setText("1", "a", value);
       assert.deepEqual(table.toArray(), [[value, "right"]]);
     }
-    assert.deepEqual(doc.state.tableCells.blocks().map(({ attributes }) => attributes.cell), [undefined, "t/1/a", "t/1/b"]);
+    // Each run ends with an empty paragraph outside the cells.
+    assert.deepEqual(doc.state.tableCells.blocks().map(({ attributes, length }) => attributes.cell ?? length),
+      [0, "t/1/a", 0, "t/1/b", 0]);
   });
 
   it("keeps the marks of text that stays", () => {
@@ -148,7 +150,7 @@ describe("a table", () => {
     table.setText("1", "a", "big sale");
     doc.state.tableCells.format(1, 3, "bold", true);
     table.setText("1", "a", "big summer sale");
-    assert.deepEqual(doc.state.tableCells.toDelta(1), [{ insert: "big", attributes: { bold: true } }, { insert: " summer sale" }]);
+    assert.deepEqual(doc.state.tableCells.toDelta(1, "big summer sale".length), [{ insert: "big", attributes: { bold: true } }, { insert: " summer sale" }]);
   });
 
   it("does not mix up tables", () => {
@@ -297,6 +299,72 @@ describe("a table with several writers", () => {
     // Ann's and Bob's lines are apart now, with a line of the other cell between them.
     ann.table.setText("1", "a", "one\ntwo");
     assert.deepEqual(ann.table.toArray(), [["one\ntwo", ""]]);
+  });
+
+  for (const first of ["Ann", "Bob"]) it(`keeps edits to different paragraphs independent when ${first} sends first`, () => {
+    const server = createNote(["1"], ["a"]), ann = connect(server), bob = connect(server);
+    ann.table.setText("1", "a", "B");
+    bob.table.setText("1", "a", "A");
+    sync(ann, bob);
+    assert.equal(ann.table.text("1", "a"), "A\nB");
+    assert.equal(bob.table.text("1", "a"), "A\nB");
+    bob.table.setText("1", "a", "X\nB");
+    ann.table.setText("1", "a", "A\nY");
+    if (first === "Ann") sync(ann, bob);
+    else sync(bob, ann);
+    for (const writer of [ann, bob, connect(server)]) {
+      assert.equal(writer.table.text("1", "a"), "X\nY");
+    }
+  });
+
+  it("keeps blank paragraphs when changing independently started runs", () => {
+    for (const value of ["A\n", "\n😀", "A\n\n😀", "\n", "", "A😀"]) {
+      const server = createNote(["1"], ["a"]), ann = connect(server), bob = connect(server);
+      ann.table.setText("1", "a", "😀");
+      bob.table.setText("1", "a", "A");
+      sync(ann, bob);
+      ann.table.setText("1", "a", value);
+      sync(ann, bob);
+      assert.equal(bob.table.text("1", "a"), value);
+      ann.history.undo();
+      sync(ann, bob);
+      assert.equal(bob.table.text("1", "a"), "A\n😀");
+      ann.history.redo();
+      sync(ann, bob);
+      assert.equal(connect(server).table.text("1", "a"), value);
+    }
+  });
+
+  it("keeps setText in its cell when a third writer starts another cell before the first edit lands", () => {
+    const server = createNote(["1"], ["a", "b"]);
+    const ann = connect(server), bob = connect(server), cy = connect(server);
+    ann.table.setText("1", "a", "A");
+    bob.table.setText("1", "a", "B");
+    bob.send();
+    ann.receive();
+    assert.equal(ann.table.text("1", "a"), "A\nB");
+    cy.table.setText("1", "b", "C");
+    cy.send();
+    ann.table.setText("1", "a", "AB");
+    sync(ann, bob, cy);
+    for (const writer of [ann, bob, cy, connect(server)]) {
+      assert.deepEqual(writer.table.toArray(), [["AB", "C"]]);
+    }
+  });
+
+  it("keeps independent starts of the same cell separate through undo and redo", () => {
+    const server = createNote(["1"], ["a"]), ann = connect(server), bob = connect(server);
+    ann.table.setText("1", "a", "A");
+    bob.table.setText("1", "a", "B");
+    bob.send();
+    ann.receive();
+    assert.equal(ann.table.text("1", "a"), "A\nB");
+    ann.history.undo();
+    sync(ann, bob);
+    assert.equal(bob.table.text("1", "a"), "B");
+    ann.history.redo();
+    sync(ann, bob);
+    assert.equal(bob.table.text("1", "a"), "A\nB");
   });
 
   it("puts a line of a new cell where nobody types", () => {

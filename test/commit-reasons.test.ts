@@ -10,6 +10,7 @@ import {
   type ClientBatch, type CreateServerOptions, type DocumentOperation, type ServerCommit, type ServerDocument,
   type ServerLogEntry, type ServerResolver, type TransformEvent,
 } from "@articollab/core";
+import { syncRequest } from "./fixtures/sync-request.ts";
 import { connectSync, createHttpTransport, createSyncHandler } from "@articollab/sync";
 
 const Files = defineDocument({ names: map<string>() });
@@ -147,9 +148,13 @@ describe("saved reasons", () => {
       assert.deepEqual(restored.checkpoint(), server.checkpoint());
       assert.deepEqual(restored.commitsSince(1)![0]!.reason, refused);
     }
-    // Once no commit it keeps has a reason, older releases can read it again.
+    // An open writer can still retry a refusal after it leaves history.
+    const replayOnly = createServer(Files, { checkpoint, maxHistory: 0 }).checkpoint();
+    assert.equal(replayOnly.format, 2);
+    assert.deepEqual(decodeServerCheckpoint(Files, json(replayOnly)), replayOnly);
+    // A later edit replaces that retry record.
     const short = createServer(Files, { checkpoint, maxHistory: 1 });
-    short.receive({ clientId: doc.clientId, seq: 3, operations: [{ type: "map/set", path: "names", key: "a", value: "fine again" }] });
+    short.receive({ clientId: doc.clientId, seq: 3, baseSeq: 0, operations: [{ type: "map/set", path: "names", key: "a", value: "fine again" }] });
     assert.equal(Object.hasOwn(short.checkpoint(), "format"), false);
   });
 
@@ -182,12 +187,13 @@ describe("saved reasons", () => {
 });
 
 describe("reasons over the sync adapter", () => {
-  /** Commits a handler sends for `query`, from catch-up and from its event stream. */
-  async function read(t: TestContext, handle: ReturnType<typeof createSyncHandler>, query: string): Promise<ServerCommit[][]> {
-    const url = (route: string) => new Request(`http://sync.test/api/${route}?since=0${query}`);
-    const caughtUp = await (await handle(url("commits"))).json() as ServerCommit[]; // oxlint-disable-line typescript/no-unsafe-type-assertion -- The handler's own commits.
+  /** Commits a handler sends, from catch-up and from its event stream. */
+  async function read(t: TestContext, handle: ReturnType<typeof createSyncHandler>): Promise<ServerCommit[][]> {
+    const url = (route: string) => syncRequest(`http://sync.test/api/${route}?since=0`);
+    const { commits: caughtUp } = await (await handle(url("commits"))).json() as { commits: ServerCommit[] }; // oxlint-disable-line typescript/no-unsafe-type-assertion -- The handler's own commits.
     const reader = (await handle(url("events"))).body!.getReader();
     t.after(() => reader.cancel());
+    assert.match(new TextDecoder().decode((await reader.read()).value), /^event: access/);
     const frame = new TextDecoder().decode((await reader.read()).value);
     const pushed = JSON.parse(/^data: ?(.*)$/m.exec(frame)![1]!) as ServerCommit[]; // oxlint-disable-line typescript/no-unsafe-type-assertion -- As above.
     // A socket sends the same frames, in its own envelope.
@@ -195,28 +201,22 @@ describe("reasons over the sync adapter", () => {
       const connection = handle.accept({
         send(message) { const reply = JSON.parse(message) as { type?: string; commits?: ServerCommit[] }; if (reply.type === "commits") received(reply.commits!); }, // oxlint-disable-line typescript/no-unsafe-type-assertion -- As above.
         close() {},
-      }, new Request(`http://sync.test/socket?${query.slice(1)}`));
+      }, syncRequest(`http://sync.test/socket`));
       t.after(() => { connection.close(); });
       connection.message(JSON.stringify({ id: 1, type: "subscribe", since: 0 }));
     });
     return [caughtUp, pushed, socket];
   }
 
-  it("sends reasons to protocol 2, and commits without them to protocol 1, which 0.18 speaks", async (t) => {
+  it("includes reasons in catch-up, event streams and WebSocket subscriptions", async (t) => {
     const server = createServer(Files, { checks });
     const { set } = writer(server);
     await set("a", "fine");
     await set("a", "forbidden");
     const handle = createSyncHandler(Files, server);
     t.after(() => handle.close());
-    for (const commits of await read(t, handle, "&articollab-protocol=2")) {
+    for (const commits of await read(t, handle)) {
       assert.deepEqual(commits.map(({ reason }) => reason), [undefined, refused]);
-    }
-    for (const query of ["", "&articollab-protocol=1"]) {
-      for (const commits of await read(t, handle, query)) {
-        assert.equal(commits.length, 2);
-        for (const commit of commits) assert.deepEqual(Object.keys(commit), ["serverSeq", "source", "operations"]);
-      }
     }
   });
 

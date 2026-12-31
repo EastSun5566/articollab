@@ -5,7 +5,7 @@ import type { Attrs, Node, NodeSpec, NodeType, Schema } from "prosemirror-model"
 import type { Selection, Transaction } from "prosemirror-state";
 
 import type { Cursor, TextChangeEvent } from "@articollab/core";
-import { CELL, isTableId, shownInCell, textVersion } from "@articollab/core/adapter";
+import { CELL, isTableId, shownInCell, startCellRun, textVersion } from "@articollab/core/adapter";
 import type { TableCollections, TableReader, Tables, TableState } from "@articollab/core/tables";
 import { lineLength, sameJson, textLines, TextShape, type Line, type TableNodes, type TextMapping } from "./mapping.ts";
 import { LineWriter, type SyncedText } from "./writer.ts";
@@ -622,10 +622,7 @@ export class TableStore implements TableNodes {
     } });
   }
 
-  /**
-   * Gives a cell that was empty paragraphs before those others wrote in it since. In their run: a run
-   * of its own would only be next to theirs here, and joining the two could put text in another cell.
-   */
+  /** If another writer filled the cell during composition, prepend the new paragraphs to their run. */
   startBefore(key: string, lines: readonly Line[]): number {
     const first = this.shown().get(key)?.[0];
     if (first === undefined) { this.start(key, lines); return 1; }
@@ -637,8 +634,7 @@ export class TableStore implements TableNodes {
 
   /** Gives a cell a first paragraph, and any others, as a run of its own. */
   private start(key: string, lines: readonly Line[]): void {
-    this.text.insert(0, "\n");
-    this.text.formatBlocks(1, 0, CELL, key);
+    startCellRun(this.text, key);
     this.writer.writeLines(1, [EMPTY_LINE], lines, undefined, false);
     this.mark(key, 1, lines);
   }

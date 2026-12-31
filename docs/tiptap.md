@@ -7,7 +7,7 @@ Add the `ArticollabText` extension to [Tiptap](https://tiptap.dev) to edit share
 Use Tiptap 3.
 
 ```sh
-pnpm add @articollab/core @articollab/sync @articollab/tiptap @tiptap/core @tiptap/pm @tiptap/starter-kit
+pnpm add --save-exact @articollab/core@0.26.1 @articollab/sync@0.26.1 @articollab/tiptap@0.26.1 @tiptap/core @tiptap/pm @tiptap/starter-kit
 ```
 
 For a complete app, copy the [Tiptap and React starter](https://github.com/EastSun5566/articollab/tree/main/templates/tiptap-react#readme).
@@ -200,7 +200,9 @@ See [ProseMirror](prosemirror.md#images-rules-and-other-leaf-nodes) for how such
 
 ## Tables
 
-Tiptap's TableKit edits the tables of `defineTables()`. Declare them in the document, with a `table` embed in the Text, and pass the same `tables` to the extension:
+Use matching versions of the editor binding and `@articollab/core`. For the [concurrent editing fix](tables.md), use 0.26.1 or later.
+
+Tiptap's TableKit edits the [tables](tables.md) of `defineTables()`. Declare them in the document, with a `table` embed in the Text, and pass the same `tables` to the extension:
 
 ```ts
 import { defineTables } from "@articollab/core/tables";
@@ -221,7 +223,7 @@ const editor = new Editor({
 });
 ```
 
-TableKit's commands work as usual, such as `insertTable()`, `addRowAfter()` and `toggleHeaderRow()`. Merging cells does nothing, a single header cell is not kept, and column widths are not stored, so leave TableKit's `resizable` off. A cell holds only the marks and blocks you pass to `defineTables()`. See [ProseMirror](prosemirror.md#tables) for the details.
+TableKit's commands work as usual, such as `insertTable()`, `addRowAfter()` and `toggleHeaderRow()`. Merging cells does nothing, a single header cell is not kept, and column widths are not stored, so leave TableKit's `resizable` off. A cell holds only the marks and blocks you pass to `defineTables()`. See [ProseMirror](prosemirror.md#tables) for the details, and [Tables](tables.md) for how to change one from your code.
 
 ## Limits
 

@@ -2,7 +2,7 @@ export {
   counter,
   counterMap,
   defineDocument,
-  DocumentSchema,
+  type DocumentSchema,
   list,
   SchemaVersionError,
   type DocumentOptions,
@@ -104,10 +104,10 @@ export {
 export type { TextMark, TextAttributes } from "./marks.ts";
 
 export {
-  ClientDocument,
   createClient,
   createServer,
-  ServerDocument,
+  type ClientDocument,
+  type ServerDocument,
   type ChangeEvent,
   type DiscardEvent,
   type TransformEvent,

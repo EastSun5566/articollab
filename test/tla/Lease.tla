@@ -11,6 +11,7 @@ EXTENDS Integers, Sequences, FiniteSets
 CONSTANTS
   MaxStores,   \* How many times the document is opened, on any hosts.
   MaxEntries,  \* How many entries all stores write.
+  CheckOwner,  \* FALSE checks only the epoch, which does not change on release.
   Locks        \* TRUE as in the code. FALSE as if its writes checked the lease without FOR UPDATE.
 
 VARIABLES
@@ -107,7 +108,7 @@ Land(s) ==
   LET w == write[s]
       added == {<<next[s] + i - 1, w.entries[i]>> : i \in 1..Len(w.entries)}
   IN
-  /\ w.state = "started" /\ (IF Locks THEN Holds(s) ELSE w.held)
+  /\ w.state = "started" /\ (IF Locks THEN epoch = s /\ (owned \/ ~CheckOwner) ELSE w.held)
   /\ IF w.kind = "append"
      THEN /\ \A new \in added, row \in rows : new[1] # row[1] \* The primary key.
           /\ rows' = rows \cup added /\ UNCHANGED checkpoint
@@ -130,4 +131,11 @@ NothingTwice == \A i, j \in 1..Len(Stored) : Stored[i] = Stored[j] => i = j
 
 \* The store that holds the lease has all that is stored.
 HolderIsCurrent == owned /\ phase[epoch] = "open" => IsPrefix(Stored, memory[epoch])
+
+\* A late write must not land after release, even if nobody has taken over yet.
+OnlyHolderWrites == [][\A s \in Stores :
+  (write[s].state = "started" /\ write'[s].state = "landed") => Holds(s)]_vars
+
+\* A write that landed but has not been answered must survive compaction too.
+HistoryGrows == [][IsPrefix(Stored, Stored')]_<<checkpoint, rows>>
 =============================================================================

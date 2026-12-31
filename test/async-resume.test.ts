@@ -104,7 +104,7 @@ describe("asynchronous wire/resume example", () => {
     } });
     const peer = network.connect();
     const operation = { type: "value/set" as const, path: "count" as const, value: 1 };
-    const batch = { clientId: server.openClient(), seq: 1, operations: [operation] };
+    const batch = { clientId: server.openClient(), seq: 1, baseSeq: 0, operations: [operation] };
     const submitted = network.submit(batch);
     await requestEntered.promise;
     operation.value = 99;

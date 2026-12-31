@@ -128,8 +128,8 @@ doc.state.cards.set("c1", { title: "Draft", column: "todo", owner: null });
 doc.state.cards.update("c1", { title: "Final", note: undefined }); // true
 ```
 
-- `update()` returns `false` and records nothing if the key is absent here. A value that is not an object throws `TypeError`, and so does a Map of non-object values at compile time.
-- With a [payload schema](#validate-payloads), the merged value is checked here, and again on the server.
+- If the key is missing, `update()` returns `false` and records no update. Updating a non-object throws `TypeError`. TypeScript also rejects updates on Maps of non-object values.
+- With a [payload schema](#validate-payloads), the client and server each check the value they merge. If the local validator replaces or deletes the value at that key, its write stands and the outer `update()` returns `false` without recording a patch.
 - A nested object is a single field: `update()` replaces it whole.
 - The server rejects the whole batch if, when it arrives, the key is gone, the value is not an object, or the merged value fails the payload schema, for example because a field it depends on was changed concurrently. The writer sees the batch [rejected](server-wire.md#accept-transform-or-reject), and its transaction is undone. Until then, a writer that has already received the change that makes the update no longer apply, such as the key's deletion, hides the batch. A merged value that fails the schema still shows until the rejection arrives.
 
@@ -141,7 +141,7 @@ doc.state.cards.update("c1", { title: "Final", note: undefined }); // true
 const claimed = doc.state.cards.update("c1", { owner: me }, { expect: { owner: null } });
 ```
 
-- Here, `update()` returns `false` and records nothing if `expect` does not hold.
+- In addition to the [usual checks](#change-some-fields), `update()` returns `false` and records no update if `expect` fails locally.
 - On the server, a batch whose `expect` no longer holds is rejected whole, with every other edit in its transaction. Put the edits that depend on the check in the same transaction.
 - An update with `expect` and no field to change is a check on its batch.
 - Fields are compared as JSON, so key order in a nested object does not matter.

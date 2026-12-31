@@ -32,7 +32,7 @@ void describe("several servers", () => {
     const agent = new Agent({ keepAlive: true, maxSockets: 1 });
     t.after(() => agent.destroy());
     const reply = Promise.withResolvers<IncomingMessage>();
-    const upload = request(new URL("/sync/notes/batches", servers.url), {
+    const upload = request(new URL("/sync/notes/batches?articollab-protocol=4", servers.url), {
       agent, method: "POST", headers: { "Content-Type": "text/plain", "Content-Length": "4" },
     }, reply.resolve);
     upload.on("error", reply.reject);

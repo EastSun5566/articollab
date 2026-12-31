@@ -2,7 +2,6 @@
 import { createUndoManager } from "@articollab/core";
 import { connectSync, createWebSocketTransport } from "@articollab/sync";
 import { Note } from "./schema.js";
-import { createRichEditor } from "./editor.js";
 import { mountProposalPanel } from "./proposal-panel.js";
 import { mountVersionsPanel } from "./versions-panel.js";
 import { selectionOf, selectionSchema } from "../shared/presence.js";
@@ -61,7 +60,14 @@ const TOOLS = /** @type {const} */ ([
   ["heading1", "H1", "Heading 1 (Ctrl+Alt+1)"], ["heading2", "H2", "Heading 2 (Ctrl+Alt+2)"], ["heading3", "H3", "Heading 3 (Ctrl+Alt+3)"],
   ["bullets", "• List", "Bullet list (Ctrl+Shift+8)"], ["numbers", "1. List", "Numbered list (Ctrl+Shift+7)"],
   ["tasks", "☐ Tasks", "Task list (Ctrl+Shift+9)"],
-  ["quote", "Quote", "Quote"], ["codeBlock", "{ }", "Code block"], ["undo", "Undo", "Undo (Ctrl+Z)"], ["redo", "Redo", "Redo (Ctrl+Shift+Z)"],
+  ["quote", "Quote", "Quote"], ["codeBlock", "{ }", "Code block"], ["table", "Table", "Insert a table"], ["undo", "Undo", "Undo (Ctrl+Z)"], ["redo", "Redo", "Redo (Ctrl+Shift+Z)"],
+]);
+
+/** The buttons shown while the selection is in a table. */
+const TABLE_TOOLS = /** @type {const} */ ([
+  ["addRow", "+ Row", "Add a row below"], ["addColumn", "+ Column", "Add a column to the right"],
+  ["rowUp", "Row ↑", "Move the row up"], ["rowDown", "Row ↓", "Move the row down"], ["headerRow", "Header row", "Make the first row a header, or an ordinary row"],
+  ["deleteRow", "− Row", "Delete the row"], ["deleteColumn", "− Column", "Delete the column"], ["deleteTable", "Delete table", "Delete the table"],
 ]);
 
 /** Mounts two writers into `root`, synced with the host at `url`.
@@ -76,7 +82,7 @@ export async function mountRichEditors(root, url) {
   root.append(status, columns);
   /** @type {{sync: import("@articollab/sync").PresenceSyncClient<typeof Note.definition,
    *   import("../shared/presence.js").SelectionPresence>,
-   * label: string, network: ReturnType<typeof createOfflineSwitch>, editor: Awaited<ReturnType<typeof createRichEditor>>, details: HTMLPreElement, cleanup: () => void,
+   * label: string, network: ReturnType<typeof createOfflineSwitch>, editor: ReturnType<typeof import("./editor.js").createRichEditor>, details: HTMLPreElement, cleanup: () => void,
    * history: import("@articollab/core").UndoManager}[]} */
   const panes = [];
   let destroyed = false, failed = false;
@@ -125,6 +131,8 @@ export async function mountRichEditors(root, url) {
     for (const pane of panes) { pane.sync.close(); pane.cleanup(); pane.history.destroy(); pane.editor.destroy(); }
   }
   try {
+    // Loaded here: prosemirror-view looks for the DOM as soon as it is imported.
+    const { createRichEditor } = await import("./editor.js");
     const documentId = await readDocumentId(url);
     for (const label of WRITERS) {
       const section = document.createElement("section");
@@ -147,23 +155,29 @@ export async function mountRichEditors(root, url) {
       const identity = document.createElement("p");
       identity.className = "identity";
       identity.textContent = clientId;
-      const toolbar = document.createElement("div");
-      toolbar.className = "toolbar";
-      toolbar.setAttribute("role", "toolbar");
-      toolbar.setAttribute("aria-label", "Writer " + label + " formatting");
       /** @type {Map<import("./editor.js").Command, HTMLButtonElement>} */
       const tools = new Map();
-      for (const [name, text, title] of TOOLS) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = text;
-        button.title = title;
-        button.className = "tool-" + name;
-        // Keep the editor's selection: a click would otherwise move focus first.
-        button.addEventListener("mousedown", (event) => { event.preventDefault(); });
-        tools.set(name, button);
-        toolbar.append(button);
-      }
+      /** @param {string} name @param {typeof TOOLS | typeof TABLE_TOOLS} buttons */
+      const createToolbar = (name, buttons) => {
+        const element = document.createElement("div");
+        element.className = "toolbar";
+        element.setAttribute("role", "toolbar");
+        element.setAttribute("aria-label", "Writer " + label + " " + name);
+        for (const [key, text, title] of buttons) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = text;
+          button.title = title;
+          button.className = "tool-" + key;
+          // Keep the editor's selection: a click would otherwise move focus first.
+          button.addEventListener("mousedown", (event) => { event.preventDefault(); });
+          tools.set(key, button);
+          element.append(button);
+        }
+        return element;
+      };
+      const toolbar = createToolbar("formatting", TOOLS), tableToolbar = createToolbar("table", TABLE_TOOLS);
+      tableToolbar.hidden = true;
       const parent = document.createElement("div");
       parent.className = "editor";
       const message = document.createElement("p");
@@ -194,7 +208,7 @@ export async function mountRichEditors(root, url) {
       const resumed = document.createElement("p");
       resumed.className = "message resumed";
       resumed.hidden = true;
-      section.append(heading, identity, toolbar, parent, presenceStatus, controls, message, resumed, unsent, details);
+      section.append(heading, identity, toolbar, tableToolbar, parent, presenceStatus, controls, message, resumed, unsent, details);
       if (pendingBatches.length > 0) {
         const recovered = document.createElement("p");
         recovered.className = "message";
@@ -209,7 +223,7 @@ export async function mountRichEditors(root, url) {
       /** @type {ReturnType<typeof setTimeout> | undefined} */
       let refreshing;
       let readOnly = true; // The editor starts read-only until the writer is ready.
-      /** @type {Awaited<ReturnType<typeof createRichEditor>> | undefined} */
+      /** @type {ReturnType<typeof createRichEditor> | undefined} */
       let editor;
       function syncChanged() {
         refresh();
@@ -236,7 +250,7 @@ export async function mountRichEditors(root, url) {
             : `${pending} ${pending === 1 ? "edit is" : "edits are"} waiting to be sent.`;
         }, 250);
       }
-      const history = createUndoManager(sync.doc, { paths: ["body"] });
+      const history = createUndoManager(sync.doc, { paths: ["body", "tables", "tableCells"] });
       /** Runs a toolbar command or shortcut; undo throws while this writer's edits are blocked.
        * @param {import("./editor.js").Command} name */
       function command(name) {
@@ -256,11 +270,16 @@ export async function mountRichEditors(root, url) {
               const src = prompt("Image address (the server keeps only http: and https: images)", "https://");
               if (src !== null && src !== "" && !editor.insertImage(src)) message.textContent = "An image cannot go here.";
             }
-          } else editor.run(name);
+          } else {
+            // Each of these is its own undo step, also right after typing or another button.
+            history.stopCapturing();
+            editor.run(name);
+            history.stopCapturing();
+          }
         } catch (error) { message.textContent = "Not changed: " + (error instanceof Error ? error.message : String(error)); }
         refresh();
       }
-      editor = await createRichEditor(parent, sync.doc, {
+      const created = editor = createRichEditor(parent, sync.doc, {
         label: "Writer " + label + " text",
         // The confirmed text of a composition is its own undo step.
         history,
@@ -269,6 +288,7 @@ export async function mountRichEditors(root, url) {
         onChange(change) {
           const pane = panes[index];
           if (pane === undefined) return;
+          tableToolbar.hidden = !created.inTable();
           publish(pane);
           if (!change.doc) return;
           details.hidden = true;
@@ -281,10 +301,6 @@ export async function mountRichEditors(root, url) {
           unsent.hidden = false;
           unsent.textContent = "The composition could not be saved (" + sync.status + "). Copy the unsent text here:\n" + text;
         },
-      }).catch((error) => {
-        history.destroy();
-        sync.close();
-        throw error;
       });
       const toolClicks = [...tools].map(([name, button]) => {
         const listener = () => { command(name); };

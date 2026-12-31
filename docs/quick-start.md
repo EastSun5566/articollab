@@ -8,10 +8,10 @@ Use Node.js 24 or later. Set `"type": "module"` in your project's `package.json`
 
 ## Install and run
 
-Install the core package.
+Use matching Articollab versions across your app. These examples target 0.26.1. If it is not yet on npm, [build from source](#run-the-development-build) or follow the [0.26.0 guides](https://github.com/EastSun5566/articollab/tree/v0.26.0/docs).
 
 ```sh
-pnpm add @articollab/core
+pnpm add --save-exact @articollab/core@0.26.1
 ```
 
 Save this example as `score.ts` and run `node score.ts`.
@@ -72,7 +72,22 @@ Pending: 0
 
 This example sets a score. To add to a score that several writers share, use a [Counter](collections.md#counter-additions-that-all-count) so every addition counts.
 
+## Run the development build
+
+To try unreleased changes on `main`, build the packages together. Use Node.js 24 or later and the pnpm version in `package.json`.
+
+```sh
+git clone https://github.com/EastSun5566/articollab.git
+cd articollab
+pnpm install --frozen-lockfile
+pnpm build
+```
+
+Save `score.ts` at the repository root and run `node score.ts` there. The workspace resolves `@articollab/*` to the packages you just built. Use the same checkout for the server and every writer. Crossing protocol versions stops sync with `protocol_version`.
+
 ## Start from a template
+
+The starters have their own lockfiles and install published packages from npm.
 
 Copy the [Tiptap and React starter](https://github.com/EastSun5566/articollab/tree/main/templates/tiptap-react#readme) for a shared note editor with a Node.js server.
 
