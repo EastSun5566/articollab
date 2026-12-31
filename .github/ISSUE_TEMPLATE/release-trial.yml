@@ -1,0 +1,34 @@
+name: Release trial
+description: Report how an Articollab build handled offline edits, a server refusal and recovery in your app.
+title: "[Trial] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Follow the [trial checklist](https://github.com/EastSun5566/articollab/blob/main/docs/upgrading.md#rehearse-a-release-candidate) on isolated data. Partial results are welcome.
+
+        This report is public. Use invented examples. Leave out credentials, session IDs, checkpoints, logs and private data. Report suspected vulnerabilities [privately](https://github.com/EastSun5566/articollab/security/advisories/new).
+  - type: textarea
+    id: setup
+    attributes:
+      label: App and builds
+      description: Describe the workflow, app build, Articollab versions on the clients and server, schema version, runtime, transport and storage.
+      placeholder: Task board build 42, Articollab 0.26.0 to 0.26.1 on both clients and server, schema 1, Chromium 156, Node.js 26, WebSocket, IndexedDB and a file store.
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: What happened?
+      description: Give the expected and actual results for each step you tried. Mention any missing, repeated or unexpected edits.
+      placeholder: |
+        Offline and reload — Did the same writer recover the draft? What did a fresh reader see after restart?
+        Server refusal — What did both writers see? Did the next valid edit succeed?
+        Restore — Which build and backup did you restore? Could a fresh reader see the next edit?
+    validations:
+      required: true
+  - type: textarea
+    id: followup
+    attributes:
+      label: What would prevent you from deploying this build?
+      description: If something went wrong, give the shortest steps that reproduce it with invented data.

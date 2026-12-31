@@ -195,31 +195,27 @@ function restoreText(text: RuntimeText, target: RuntimeText): void {
  * they are inserted again as new elements. Does nothing when the state already reads as `snapshot`.
  *
  * `snapshot` is what `server.snapshot()` returns, as an object or after a JSON round trip. It is
- * checked against `doc`'s schema and throws `WireDecodeError` if it does not match. A collection the
- * schema gained after the snapshot was saved stays as it is.
+ * checked against `doc`'s schema and throws `WireDecodeError` if it does not match.
  */
 export function restoreSnapshot<S extends SchemaShape>(doc: ClientDocument<S>, snapshot: unknown): void {
   const schema = clientSchemas.get(doc);
   if (schema === undefined) throw new TypeError("restoreSnapshot needs a ClientDocument");
-  restoreFrom(doc, createClient(schema, { clientId: "restore", snapshot: decodeSnapshot(schema, snapshot), onBatch() {} }), snapshot);
+  restoreFrom(doc, createClient(schema, { clientId: "restore", snapshot: decodeSnapshot(schema, snapshot), onBatch() {} }));
 }
 
 /**
  * Internal, for sync adapters: `restoreSnapshot` with the snapshot already loaded as a client of the
- * same schema. `snapshot` is what `target` was loaded from: collections it lacks stay as they are.
+ * same schema, so that one version can be restored more than once without decoding it again.
  */
-export function restoreFrom<S extends SchemaShape, T extends SchemaShape>(doc: ClientDocument<S>, target: ClientDocument<T>, snapshot: unknown): void {
+export function restoreFrom<S extends SchemaShape, T extends SchemaShape>(doc: ClientDocument<S>, target: ClientDocument<T>): void {
   const schema = clientSchemas.get(doc);
   if (schema === undefined || clientSchemas.get(target) !== schema) throw new TypeError("restoreFrom needs two clients of one schema");
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Every document path holds one runtime collection.
   const collections = doc.state as unknown as Readonly<Record<string, Collection>>;
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The same schema, so the same collection at each path.
   const wanted = target.state as unknown as Readonly<Record<string, Collection>>;
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Decoded for `target` already.
-  const saved = (snapshot as { readonly data: object }).data;
   doc.transact(() => {
     for (const path of Object.keys(schema.definition)) {
-      if (!Object.hasOwn(saved, path)) continue;
       const current = collections[path]!, goal = wanted[path]!;
       // Both documents have the same schema, so `goal` is the same kind of collection as `current`.
       if (current instanceof RuntimeList) {

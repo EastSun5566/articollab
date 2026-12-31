@@ -23,7 +23,7 @@ export function restoreServer<S extends SchemaShape>(
   const clientId = server.openClient();
   try {
     const writer = createClient(schema, { clientId, snapshot: server.snapshot(), onBatch() {} });
-    const { batch } = writer.track(() => { restoreFrom(writer, version, snapshot); });
+    const { batch } = writer.track(() => { restoreFrom(writer, version); });
     return batch === undefined ? undefined : { commit: server.receive(batch, { user }).commit };
   } finally {
     server.closeClient(clientId);

@@ -168,18 +168,6 @@ function finishCleanup(...steps: (() => void)[]): void {
   if (first !== undefined) throw first.cause;
 }
 
-/**
- * Decodes what the server holds now. Saved data may lack a collection the schema gained since, but a
- * server that lacks it still runs the old schema and would refuse edits to it.
- */
-function decodeServerSnapshot<S extends SchemaShape>(schema: DocumentSchema<S>, input: unknown): DocumentSnapshot<S> {
-  const snapshot = decodeSnapshot(schema, input);
-  const { data } = input as { readonly data: object }; // oxlint-disable-line typescript/no-unsafe-type-assertion -- decodeSnapshot accepted it.
-  const missing = Object.keys(snapshot.data).find((path) => !Object.hasOwn(data, path));
-  if (missing !== undefined) throw new TypeError(`The server's document has no ${JSON.stringify(missing)}: deploy the server's schema first`);
-  return snapshot;
-}
-
 /** Cancellation needs only the batch identity and operations. Keep action arguments local. */
 function withoutAction({ action: _action, ...batch }: ClientBatch): ClientBatch {
   return batch;
@@ -308,7 +296,7 @@ async function start<S extends SchemaShape>(
     clientId = registration.clientId;
     startsReadOnly = registration.readOnly === true;
     doc = createClient(schema, {
-      clientId, snapshot: decodeServerSnapshot(schema, registration.snapshot), onBatch, ...writes,
+      clientId, snapshot: decodeSnapshot(schema, registration.snapshot), onBatch, ...writes,
     });
   }
   const document = doc;
@@ -469,7 +457,7 @@ async function start<S extends SchemaShape>(
     catch (cause) { if (isRetryable(cause)) throw cause; usable(); return false; }
     usable();
     let snapshot: DocumentSnapshot<S>;
-    try { snapshot = decodeServerSnapshot(schema, answer.snapshot); }
+    try { snapshot = decodeSnapshot(schema, answer.snapshot); }
     catch (cause) { throw new SyncFailure("Invalid resume snapshot", { cause }); }
     // A server behind this writer was rolled back: as for catch-up, keep everything and stop.
     if (snapshot.serverSeq < readClientProgress(document).serverSeq) throw new SyncRequestError(409, WATERMARK_AHEAD);

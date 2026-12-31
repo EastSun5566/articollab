@@ -102,7 +102,7 @@ jobs:
 
           $starters
 
-          Each $tick@articollab/*$tick range becomes $tick^$VERSION$tick, and ${tick}npm install --package-lock-only$tick updates the lockfile. CI checks, tests and builds the starters against it.
+          The starters pin every $tick@articollab/*$tick dependency to ${tick}$VERSION$tick. ${tick}npm install --package-lock-only$tick updates the lockfile. CI checks, tests and builds the starters against it.
 
           Opened by the [Update starters]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) workflow after the release.
           EOF

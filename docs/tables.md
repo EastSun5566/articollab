@@ -31,7 +31,7 @@ export const Note = defineDocument({
 - A `table` [embed](collections.md#embed-objects-in-text) in the Text marks where a table stands, and holds its ID: `{ id: "prices" }`. A page that shows a table on its own needs no Text and no embed.
 - A document can hold any number of tables. They share the two collections that `...tables.collections` adds. Change those only through an editor or `tables.open()`.
 
-You can add tables to an app that already has documents: a stored document opens with none. Deploy the server first, as for any [added collection](recovery.md#add-a-collection).
+Declare them before you store documents. A document stored without tables cannot be opened with a schema that has them, as with any added collection: `Missing snapshot path: tables`. Make a new document with the new schema, and copy the content into it with [`server.write()`](server-wire.md#write-from-the-server).
 
 ## In an editor
 
