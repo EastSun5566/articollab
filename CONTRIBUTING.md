@@ -76,12 +76,16 @@ FUZZ_SEEDS=1 FUZZ_FROM=20042 node --test --test-name-pattern="seed=" test/interl
 
 ### Test every small run
 
-[`exhaustive.test.ts`](test/exhaustive.test.ts) makes every run of up to three edits by two writers on a small List, Text or Map: each choice of edits, of who makes them, and of when each writer receives the other's commits. After every step it compares the writer's view with [`model.ts`](test/fixtures/model.ts), which applies the rules of [Concurrent edits](docs/concurrency.md) in the simplest way. A failure lists the steps that lead to it, and the runs with the fewest edits come first.
+[`exhaustive.test.ts`](test/exhaustive.test.ts) makes every run of up to three edits by two writers on a small List, Text, Map or table: each choice of edits, of who makes them, and of when each writer receives the other's commits. After every step it compares the writer's view with [`model.ts`](test/fixtures/model.ts), which applies the rules of [Concurrent edits](docs/concurrency.md) in the simplest way. A failure lists the steps that lead to it, and the runs with the fewest edits come first.
 
-With three edits, CI leaves out refused edits, commits that are not decoded from JSON, and copies restored from checkpoints. The nightly workflow includes them. To do the same, in about 15 minutes:
+With three edits, CI leaves out refused edits, commits that are not decoded from JSON, and copies restored from checkpoints. The nightly workflow includes them.
+
+[Tables](docs/tables.md) have fewer edits to choose from, but more in a run. For example, text could end up in the wrong cell only after four edits: two writers start one cell, one of them starts another, and the other joins the two paragraphs. CI makes up to four edits of empty cells, three with undo, and two of the rest. The nightly workflow makes one or two more. Capital letters are typed only in column `a` and small ones only in column `b`, so a letter in the wrong cell fails the test, and so does one that is gone although nobody deleted it.
+
+To run the nightly version, for example of tables:
 
 ```sh
-EXHAUSTIVE=all node --test test/exhaustive.test.ts
+EXHAUSTIVE=all node --test --test-name-pattern="Table:|[Cc]ells?:" test/exhaustive.test.ts
 ```
 
 When you add an operation, add it to the model and an edit that makes it to the test. The model must not use code from the core.
