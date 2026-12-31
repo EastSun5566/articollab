@@ -620,6 +620,34 @@ describe("connectSync push", () => {
     b.close();
   });
 
+  it("retries when the retry timer ends while a pushed commit is being saved", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const h = hub();
+    let saving: PromiseWithResolvers<void> | undefined;
+    const a = await connectSync(Board, {
+      transport: h.transport(), pollInterval: 0, retry: { initialDelay: 100, maxDelay: 100 }, save: () => saving?.promise ?? Promise.resolve(),
+    });
+    const b = await connectSync(Board, { transport: h.transport(), pollInterval: 0 });
+    t.after(() => { a.close(); b.close(); });
+    await a.sync();
+    await settle();
+    h.faults(() => "before");
+    a.doc.state.items.push("a");
+    await settle();
+    assert.equal(a.status, "retrying");
+    h.faults(() => undefined);
+    saving = Promise.withResolvers<void>();
+    b.doc.state.items.push("b");
+    await settle();
+    assert.deepEqual(a.doc.state.items.toArray(), ["a", "b"], "received, and being saved");
+    t.mock.timers.tick(100);
+    saving.resolve();
+    saving = undefined;
+    await settle();
+    assert.equal(a.status, "idle");
+    assert.deepEqual(h.server.snapshot().data.items.values, ["a", "b"]);
+  });
+
   for (const seed of fuzzSeeds([1, 42, 2026])) it(`converges with lossy, duplicated and reordered pushes seed=${seed}`, async () => {
     const h = hub();
     const random = seededRandom(seed);

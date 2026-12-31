@@ -86,6 +86,25 @@ EXHAUSTIVE=all node --test test/exhaustive.test.ts
 
 When you add an operation, add it to the model and an edit that makes it to the test. The model must not use code from the core.
 
+### Test sync in every order
+
+[`sync-exhaustive.test.ts`](test/sync-exhaustive.test.ts) runs two real `connectSync()` clients and a real host over HTTP, HTTP with an event stream, and WebSocket. The network, the stores and the timers are the test's own, so it decides when each request, answer, push, save and timer happens. It makes every run that departs from the usual order once: one thing happens early or late, a request or an answer is lost, a request arrives twice or long after its writer gave up, a save fails, a page closes, or a tab or the host ends at once.
+
+After every step it checks what the documentation promises. For example:
+
+- The host accepts a batch, and shows a commit to anyone, only once it is saved.
+- An edit stays in its writer's view, and `flushLocal()` and `close()` save it.
+- A client is `idle` only when the host has saved its edits.
+- Within 400 steps every edit is there once, and everyone has them all.
+
+The nightly workflow makes the runs that depart twice. To do the same, for one connection at a time:
+
+```sh
+EXHAUSTIVE=all node --test --test-name-pattern="WebSocket:" test/sync-exhaustive.test.ts
+```
+
+A failure lists the steps that lead to it. Those marked with `*` depart from the usual order.
+
 ### Check the TLA+ models
 
 CI runs the bounded TLA+ models on every change. To run them locally, use Java 11 or later. The script downloads TLC on the first run.

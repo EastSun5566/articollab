@@ -9,37 +9,10 @@ import {
   type ClientBatch, type ClientDocument, type DocumentOperation, type DocumentSchema, type SchemaShape, type ServerCommit,
 } from "@articollab/core";
 
+import { everyRun } from "./every-run.ts";
 import { Model, type Operation } from "./fixtures/model.ts";
 
 const json = (input: unknown): unknown => JSON.parse(JSON.stringify(input));
-
-interface Choices {
-  /** A whole number below `count`: a different one in another run. */
-  choose(count: number): number;
-  /** Whether an earlier run already came this far with the same choices. */
-  readonly repeated: boolean;
-}
-
-/** Runs `run` once for each way to answer its `choose()` calls, and returns how many there were. */
-function everyChoice(run: (choices: Choices) => void): number {
-  const path: { choice: number; readonly count: number }[] = [];
-  let depth = 0;
-  for (let runs = 1, changed = 0; ; runs++, changed = path.length) {
-    depth = 0;
-    run({
-      choose(count) {
-        if (depth === path.length) path.push({ choice: 0, count });
-        const step = path[depth++]!;
-        assert.equal(step.count, count, "a run must depend only on its choices");
-        return step.choice;
-      },
-      get repeated() { return depth < changed; },
-    });
-    while (path.length > 0 && path.at(-1)!.choice === path.at(-1)!.count - 1) path.pop();
-    if (path.length === 0) return runs;
-    path.at(-1)!.choice++;
-  }
-}
 
 /** An edit, and what it makes of the parts of the view that it is easy to tell for. */
 interface Edit<S extends SchemaShape, V> {
@@ -82,7 +55,9 @@ function check<S extends SchemaShape, V extends object>(scope: Scope<S, V>, edit
   for (const _ of "AB") origin.openClient();
   const checkpoint = origin.checkpoint();
 
-  return everyChoice((choices) => {
+  let runs = 0;
+  for (const choices of everyRun()) {
+    runs++;
     const steps: string[] = [];
     try {
       const server = createServer(schema, { checkpoint, resolve });
@@ -164,7 +139,8 @@ function check<S extends SchemaShape, V extends object>(scope: Scope<S, V>, edit
     } catch (cause) {
       throw new Error(`After: ${steps.join("; ")}`, { cause });
     }
-  });
+  }
+  return runs;
 }
 
 const all = process.env.EXHAUSTIVE === "all";
