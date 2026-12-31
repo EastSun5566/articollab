@@ -7,7 +7,7 @@ Use the hooks to read shared data, connection status and presence in React, and 
 Use React 18 or later.
 
 ```sh
-pnpm add --save-exact @articollab/core@0.26.0 @articollab/sync@0.26.0 @articollab/react@0.26.0 react
+pnpm add --save-exact @articollab/core@0.26.1 @articollab/sync@0.26.1 @articollab/react@0.26.1 react
 ```
 
 ## Create the writer outside React

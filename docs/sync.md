@@ -7,7 +7,7 @@ Connect a writer to a server over HTTP or WebSocket. The sync client sends edits
 Use the same version on both ends. This guide uses protocol 4 and `flushLocal()`, introduced in 0.26.0.
 
 ```sh
-pnpm add --save-exact @articollab/core@0.26.0 @articollab/sync@0.26.0
+pnpm add --save-exact @articollab/core@0.26.1 @articollab/sync@0.26.1
 ```
 
 For npm 0.25.0, follow the [0.25.0 sync guide](https://github.com/EastSun5566/articollab/blob/v0.25.0/docs/sync.md). Its clients use protocols 2 and 3 and have no `flushLocal()` method.
