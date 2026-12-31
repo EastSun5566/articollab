@@ -86,15 +86,18 @@ EXHAUSTIVE=all node --test test/exhaustive.test.ts
 
 When you add an operation, add it to the model and an edit that makes it to the test. The model must not use code from the core.
 
-### Check the lease model
+### Check the TLA+ models
 
-[`Lease.tla`](test/tla/Lease.tla) is a TLA+ model of how Postgres stores on a pool take over a document from each other. TLC tries every order of the steps of three stores that write four entries, among them writes that land after their server stopped waiting. It needs Java 11 or later, downloads TLC the first time, and takes about 20 seconds:
+CI runs the bounded TLA+ models on every change. To run them locally, use Java 11 or later. The script downloads TLC on the first run.
 
 ```sh
 pnpm models:check
 ```
 
-It also checks that the model breaks without `FOR UPDATE`. CI runs it on every change. The model checks the design, not the code: when you change a lease statement or what a server does after a failed write, change the model too. That Postgres does what the model assumes of one statement is tested in `sync-server-store.test.ts`, against a real server.
+- [Lease](test/tla/Lease.tla) explores three Postgres pool stores writing up to four entries to one document. Only the current holder can write, including after a timeout, release or takeover. Compaction preserves the history even before a reply arrives. The script checks that removing `FOR UPDATE` or checking only the epoch allows a stale write. [Postgres tests](test/sync-server-store.test.ts) check the ordering assumptions against a real database.
+- [GroupCommit](test/tla/GroupCommit.tla) explores three writers with one batch each, retries in groups of up to three requests, failed saves and restarts. A successful reply requires a saved commit. A failed save also fails retries in that group, while a retry of an earlier saved commit still succeeds. Comparing with the sequence before each request instead of the group start must break this guarantee. [Handler tests](test/sync-group-commit.test.ts) exercise HTTP and socket requests.
+
+These models check safety within their bounds. They assume atomic database writes and serialized groups. They do not establish eventual progress or verify the TypeScript implementation. Keep the models and the corresponding tests in sync with changes to the protocol.
 
 ## Write documentation
 
