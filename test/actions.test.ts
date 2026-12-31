@@ -334,7 +334,7 @@ describe("actions", () => {
     assert.deepEqual([first.replayed, again.replayed], [false, true]);
     assert.equal(again.commit, first.commit);
     const saved = JSON.stringify([server.checkpoint(), log]);
-    assert.ok(!saved.includes('"action"') && !saved.includes('"format"'));
+    assert.ok(!saved.includes('"action"'));
     const restored = createServer(Board, { actions, checkpoint: server.checkpoint() });
     assert.deepEqual(restored.receive(batch), { commit: first.commit, replayed: true });
   });

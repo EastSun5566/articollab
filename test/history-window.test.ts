@@ -28,7 +28,7 @@ describe("Server commit history window", () => {
       }
       // Every step: a compaction defect is only visible on the commit that triggers compaction.
       const retained = limit === 0 ? [] : all.slice(-limit);
-      const history = server.checkpoint().history;
+      const history = server.checkpoint().history.map(({ commit }) => commit);
       assert.deepEqual(sequences(history), sequences(retained), `checkpoint at ${seq}`);
       if (seq < 2500 && retained.length > 0) {
         assert.strictEqual(history[0], retained[0]);
@@ -55,8 +55,8 @@ describe("Server commit history window", () => {
     assert.ok(Object.isFrozen(checkpoint.history));
     const restored = createServer(Counter, { maxHistory: 2, checkpoint });
     restored.receive({ clientId, seq: 3, baseSeq: 0, operations: [{ type: "value/set", path: "count", value: 3 }] });
-    assert.deepEqual(sequences(checkpoint.history), [1, 2]);
-    assert.deepEqual(sequences(restored.checkpoint().history), [2, 3]);
+    assert.deepEqual(sequences(checkpoint.history.map(({ commit }) => commit)), [1, 2]);
+    assert.deepEqual(sequences(restored.checkpoint().history.map(({ commit }) => commit)), [2, 3]);
     assert.equal(restored.commitsSince(0), null);
   });
 });

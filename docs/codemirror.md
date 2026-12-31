@@ -48,7 +48,7 @@ Pass the same undo manager as `history` to `textSync`. Then text confirmed from 
 
 When a transaction only reorders whole lines, as dropping dragged lines or the move-line commands of `@codemirror/commands` (<kbd>Alt</kbd>+<kbd>↑</kbd> and <kbd>Alt</kbd>+<kbd>↓</kbd>) do, the extension writes it as [`moveBlocks()`](collections.md#move-paragraphs) instead of a deletion and an insertion. The lines keep their marks, embeds and line attributes, which writing their text again would lose. Undo moves them back in one step. With [`followMoves`](concurrency.md#keep-typing-in-a-moved-paragraph) on the server, what other writers type in them meanwhile follows them.
 
-Of the lines that changed places, the ones the selection is in afterwards are the ones moved; without a selection in them, the shorter part. Writers need a 0.17 server: see [Upgrading](upgrading.md#moving-paragraphs).
+Of the lines that changed places, the ones the selection is in afterwards are the ones moved; without a selection in them, the shorter part.
 
 Text dragged within lines, or across them but not as whole lines, is written as a deletion and the same text inserted where it was dropped, with the marks, embeds and line attributes it had, and no marks from the text around it, which typing there would take. Unlike a line move, what other writers type in it meanwhile stays at the old place.
 

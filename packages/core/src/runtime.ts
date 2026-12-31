@@ -1,5 +1,5 @@
 import { equalsId, type ElementId } from "articulated";
-import { concurrentChanges, type ConcurrentChanges, type MapValueBefore, type RetainedCommit } from "./concurrent.ts";
+import { concurrentChanges, type ConcurrentChanges, type MapValueBefore } from "./concurrent.ts";
 
 import {
   freezeListOperation,
@@ -27,6 +27,7 @@ import {
   type TextOperation,
 } from "./text.ts";
 import {
+  isMapOperation,
   freezeMapOperation,
   MapState,
   RuntimeMap,
@@ -65,7 +66,7 @@ import type {
   ValueSchema,
 } from "./schema.ts";
 import { checkUser, SchemaVersionError } from "./schema.ts";
-import { decodeClientCheckpoint, decodeServerCheckpoint, decodeServerLogEntry, formatField, pendingFormatField } from "./wire.ts";
+import { decodeClientCheckpoint, decodeServerCheckpoint, decodeServerLogEntry, SAVED_DATA_FORMAT } from "./wire.ts";
 import { clientNumber } from "./client-id.ts";
 import { assertClientBatchNamespace } from "./namespace.ts";
 import {
@@ -333,35 +334,27 @@ export interface DocumentSnapshot<
 export interface ServerCheckpoint<
   S extends SchemaShape = SchemaShape,
 > {
-  /** The saved-data format, when a commit's reason needs a newer reader than 0.18. */
-  readonly format?: number;
+  /** `SAVED_DATA_FORMAT` of the release that saved it. */
+  readonly format: number;
   readonly snapshot: DocumentSnapshot<S>;
   readonly lastClientNumber: number;
   readonly clients: readonly {
     readonly clientId: string;
     readonly replay: ServerReplayEntry<DocumentOperation<S>> | null;
   }[];
-  readonly history: readonly ServerCommit<DocumentOperation<S>>[];
-  /**
-   * `[serverSeq, baseSeq]` for the history commits whose batch's `baseSeq` is known, in order. Pairs
-   * for commits not in `history` are ignored. Absent when none is known, and before 0.16.
-   */
-  readonly historyBaseSeqs?: readonly (readonly [serverSeq: number, baseSeq: number])[];
-  /**
-   * `[serverSeq, copies]` for the history commits whose insertions copy other elements, in order:
-   * what `text.moveBlocks()` marked. Pairs for commits not in `history` are ignored. Absent when
-   * there are none, and before 0.17.
-   */
-  readonly historyCopies?: readonly (readonly [serverSeq: number, copies: readonly TextCopy[]])[];
-  /**
-   * `[serverSeq, values]` for the history commits that set, updated or deleted Map keys, in order:
-   * the value each key had before the commit, without `value` when it was absent, and the
-   * batch's own operations on the key as `sent` where the commit differs from them, for
-   * `concurrent.mergeMapSets()`. Pairs for commits not in `history` are ignored. Absent when there
-   * are none, and before 0.17. A history commit that changes a Map key without a pair, as from
-   * before 0.17, has unknown values: so do the commits before it.
-   */
-  readonly historyMapBefore?: readonly (readonly [serverSeq: number, values: readonly MapValueBefore[]])[];
+  /** The latest commits, up to the snapshot's. */
+  readonly history: readonly ServerHistoryEntry<DocumentOperation<S>>[];
+}
+
+/** A commit the server retains, with what its rules read about it and other writers never receive. */
+export interface ServerHistoryEntry<TOperation extends Operation = Operation> {
+  readonly commit: ServerCommit<TOperation>;
+  /** The last commit the batch's writer had applied when it made the batch. */
+  readonly baseSeq: number;
+  /** What the commit's insertions copy, as `text.moveBlocks()` marked it, when any do. */
+  readonly copies?: readonly TextCopy[];
+  /** Each Map key the commit or its batch set, updated or deleted, with its value before, when any did. */
+  readonly mapBefore?: readonly MapValueBefore[];
 }
 
 /**
@@ -370,26 +363,26 @@ export interface ServerCheckpoint<
  * `copies`, when present, are what the commit's insertions copy, kept out of the commit.
  */
 export type ServerLogEntry<S extends SchemaShape = SchemaShape> =
-  | { readonly type: "open"; readonly clientId: string }
-  | { readonly type: "close"; readonly clientId: string }
+  | { readonly format: number; readonly type: "open"; readonly clientId: string }
+  | { readonly format: number; readonly type: "close"; readonly clientId: string }
   | {
+    readonly format: number;
     readonly type: "write";
     readonly clientId: string;
     readonly commit: ServerCommit<DocumentOperation<S>> | null;
     readonly copies?: readonly TextCopy[];
   }
   | {
+    readonly format: number;
     readonly type: "batch";
     readonly batch: ClientBatch<DocumentOperation<S>>;
     readonly commit: ServerCommit<DocumentOperation<S>>;
     readonly copies?: readonly TextCopy[];
-    /** The saved-data format, when the commit's reason needs a newer reader than 0.18. */
-    readonly format?: number;
   };
 
 export interface ClientCheckpoint<S extends SchemaShape = SchemaShape> {
-  /** The saved-data format, when a pending batch names an action, which needs a newer reader than 0.20. */
-  readonly format?: number;
+  /** `SAVED_DATA_FORMAT` of the release that saved it. */
+  readonly format: number;
   readonly clientId: string;
   readonly snapshot: DocumentSnapshot<S>;
   /** Last emitted local batch sequence, including still-pending batches. */
@@ -833,29 +826,6 @@ function withoutCopies<TOperation extends Operation>(
   return { operations: Object.freeze(plain), copies: Object.freeze(copies) };
 }
 
-// Decoding enforces ascending sequence numbers, and retain() inserts and evicts in commit order.
-function historyPairs<T>(entries: ReadonlyMap<number, T>): readonly (readonly [number, T])[] {
-  return Object.freeze(Array.from(entries, (pair) => Object.freeze(pair)));
-}
-
-const noValuesBefore: readonly MapValueBefore[] = Object.freeze([]);
-
-/**
- * The first history commit after the last one that changes a Map key with no values before it
- * recorded, as in history from before 0.17. Commits without Map changes count as known: a batch's
- * own Map operations that its commit dropped are unknown there too, but only from before 0.17.
- */
-function knownMapBeforeFrom(
-  history: readonly ServerCommit[], mapBefore: ReadonlyMap<number, readonly MapValueBefore[]>
-): number {
-  for (let index = history.length - 1; index >= 0; index--) {
-    const commit = history[index]!;
-    if (mapBefore.has(commit.serverSeq)) continue;
-    if (commit.operations.some(({ type }) => type === "map/set" || type === "map/update" || type === "map/delete")) return commit.serverSeq + 1;
-  }
-  return 1;
-}
-
 /**
  * The value each Map key that `operations` or the batch's own `sent` operations set, update or
  * delete had in `states`, each key once, with the batch's operations on it where they differ.
@@ -867,7 +837,7 @@ function mapValuesBefore(
   const paths = new Map<string, Map<string, Entry>>();
   const add = (list: readonly Operation[], side: "committed" | "sent") => {
     for (const operation of list) {
-      if (operation.type !== "map/set" && operation.type !== "map/update" && operation.type !== "map/delete") continue;
+      if (!isMapOperation(operation)) continue;
       const state = states.get(operation.path);
       if (!(state instanceof MapState)) continue;
       let keys = paths.get(operation.path);
@@ -1222,12 +1192,12 @@ export class ClientDocument<S extends SchemaShape> {
       )
     ) as ClientCheckpoint<S>["lastBunchSeqs"]; // oxlint-disable-line typescript/no-unsafe-type-assertion -- Only List/Text runtimes contribute their allocation counters.
     return Object.freeze({
+      format: SAVED_DATA_FORMAT,
       clientId: this.clientId,
       snapshot: this.checkpointSnapshot ??= saveSnapshot<S>(this.authoritativeStates, this.lastServerSeq),
       lastLocalSeq: this.nextSeq - 1,
       pendingBatches: Object.freeze([...this.pendingBatches]),
       lastBunchSeqs,
-      ...pendingFormatField(this.pendingBatches),
     });
   }
 
@@ -1970,16 +1940,8 @@ export class ServerDocument<S extends SchemaShape> {
   private readonly maxClients: number | undefined;
   private readonly allowCustomClientNamespaces: boolean;
   /** Retained commits are `history[historyStart..]`; evicted entries are dropped in amortized batches. */
-  private history: ServerCommit<DocumentOperation<S>>[];
+  private history: ServerHistoryEntry<DocumentOperation<S>>[];
   private historyStart = 0;
-  /** The `baseSeq` of each retained commit's batch, by server sequence, where it is known. */
-  private readonly baseSeqs: Map<number, number>;
-  /** What each retained commit's insertions copy, by server sequence, when any do. */
-  private readonly copies: Map<number, readonly TextCopy[]>;
-  /** The value before each retained commit of each Map key it changed, by server sequence. */
-  private readonly mapBefore: Map<number, readonly MapValueBefore[]>;
-  /** The first commit whose Map values before it are known: later than history restored without them. */
-  private readonly mapBeforeFrom: number;
   private readonly resolve: ServerResolver<S> | undefined;
   private readonly checks: readonly (readonly [name: string, check: ServerCheck<S>])[];
   private readonly actions: ReadonlyMap<string, Action<S>>;
@@ -2024,13 +1986,6 @@ export class ServerDocument<S extends SchemaShape> {
     this.lastClientNumber = restored?.lastClientNumber ?? 0;
     this.nextServerSeq = (restored?.snapshot.serverSeq ?? 0) + 1;
     this.history = maxHistory === 0 ? [] : (restored?.history ?? []).slice(-maxHistory);
-    // Decoded history is consecutive and ends at the snapshot. Ignore metadata for evicted or future commits.
-    const firstKept = this.history[0]?.serverSeq ?? Infinity;
-    const retained = ([seq]: readonly [number, unknown]) => seq >= firstKept && seq < this.nextServerSeq;
-    this.baseSeqs = new Map(restored?.historyBaseSeqs?.filter(retained));
-    this.copies = new Map(restored?.historyCopies?.filter(retained));
-    this.mapBefore = new Map(restored?.historyMapBefore?.filter(retained));
-    this.mapBeforeFrom = knownMapBeforeFrom(this.history, this.mapBefore);
     this.resolve = options.resolve;
     this.checks = checkEntries(this.definition, options.checks);
     this.actions = actionEntries(options.actions);
@@ -2077,7 +2032,7 @@ export class ServerDocument<S extends SchemaShape> {
         this.nextServerSeq++;
       }
     }
-    // Older logs could record a server write as a session that briefly exceeded maxClients.
+    // Only what the log ends with counts: an earlier server may have allowed more.
     if (this.maxClients !== undefined && this.clients.size > this.maxClients) throw new Error("Server log exceeds maxClients");
   }
 
@@ -2112,7 +2067,7 @@ export class ServerDocument<S extends SchemaShape> {
     const clientId = this.nextClientId();
     this.clients.set(clientId, null);
     this.lastClientNumber++;
-    this.record(Object.freeze({ type: "open", clientId }));
+    this.record(Object.freeze({ format: SAVED_DATA_FORMAT, type: "open", clientId }));
     return clientId;
   }
 
@@ -2170,7 +2125,7 @@ export class ServerDocument<S extends SchemaShape> {
     } finally {
       this.receiving = false;
       // Save the allocation and commit together, including allocations whose edit did not commit.
-      this.record(Object.freeze({ type: "write", clientId, commit: commit ?? null, ...copiesField(copies) }));
+      this.record(Object.freeze({ format: SAVED_DATA_FORMAT, type: "write", clientId, commit: commit ?? null, ...copiesField(copies) }));
     }
   }
 
@@ -2183,7 +2138,7 @@ export class ServerDocument<S extends SchemaShape> {
     }
     if (!this.clients.delete(clientId)) return;
     for (const listener of [...this.closeListeners]) listener(clientId);
-    this.record(Object.freeze({ type: "close", clientId }));
+    this.record(Object.freeze({ format: SAVED_DATA_FORMAT, type: "close", clientId }));
   }
 
   /** Lists open writer sessions in opening order, without copying state or history. */
@@ -2198,16 +2153,12 @@ export class ServerDocument<S extends SchemaShape> {
   /** Returns the state needed to restore this authoritative server. */
   checkpoint(): ServerCheckpoint<S> {
     const clients = Object.freeze(Array.from(this.clients, ([clientId, replay]) => Object.freeze({ clientId, replay })));
-    const history = Object.freeze(this.history.slice(this.historyStart));
     return Object.freeze({
-      ...formatField(history, clients),
+      format: SAVED_DATA_FORMAT,
       snapshot: this.snapshot(),
       lastClientNumber: this.lastClientNumber,
       clients,
-      history,
-      ...(this.baseSeqs.size ? { historyBaseSeqs: historyPairs(this.baseSeqs) } : {}),
-      ...(this.copies.size ? { historyCopies: historyPairs(this.copies) } : {}),
-      ...(this.mapBefore.size ? { historyMapBefore: historyPairs(this.mapBefore) } : {}),
+      history: Object.freeze(this.history.slice(this.historyStart)),
     });
   }
 
@@ -2238,22 +2189,12 @@ export class ServerDocument<S extends SchemaShape> {
     });
   }
 
-  /** Retained commits after `from`, or after the oldest retained one, up to `watermark`, with their bases. */
-  private retainedAfter(from: number, watermark: number): { readonly from: number; readonly commits: readonly RetainedCommit[] } {
-    const first = this.history[this.historyStart];
-    if (first === undefined) return { from, commits: [] };
-    const start = Math.max(from, first.serverSeq - 1);
-    const commits: RetainedCommit[] = [];
-    for (let index = this.historyStart + start - first.serverSeq + 1; index < this.history.length; index++) {
-      const commit = this.history[index]!;
-      if (commit.serverSeq > watermark) break;
-      const copies = this.copies.get(commit.serverSeq);
-      commits.push({
-        commit, baseSeq: this.baseSeqs.get(commit.serverSeq) ?? commit.serverSeq - 1, ...copiesField(copies ?? []),
-        ...(commit.serverSeq < this.mapBeforeFrom ? {} : { mapBefore: this.mapBefore.get(commit.serverSeq) ?? noValuesBefore }),
-      });
-    }
-    return { from: start, commits };
+  /** Retained commits after `from`, or after the oldest retained one, up to `watermark`. */
+  private retainedAfter(from: number, watermark: number): { readonly from: number; readonly commits: readonly ServerHistoryEntry[] } {
+    const first = this.history[this.historyStart]?.commit;
+    if (first === undefined || first.serverSeq > watermark) return { from, commits: [] };
+    const start = Math.max(from, first.serverSeq - 1), at = this.historyStart - first.serverSeq + 1;
+    return { from: start, commits: this.history.slice(at + start, at + watermark) };
   }
 
   /** Returns every later commit, or null if any required history was evicted. */
@@ -2267,9 +2208,9 @@ export class ServerDocument<S extends SchemaShape> {
       );
     }
     if (serverSeq === currentSeq) return Object.freeze([]);
-    const first = this.history[this.historyStart];
+    const first = this.history[this.historyStart]?.commit;
     if (first === undefined || serverSeq < first.serverSeq - 1) return null;
-    return Object.freeze(this.history.slice(this.historyStart + serverSeq - first.serverSeq + 1));
+    return Object.freeze(this.history.slice(this.historyStart + serverSeq - first.serverSeq + 1).map(({ commit }) => commit));
   }
 
   /** Appends to retained history in amortized O(1); runs only after the commit is fully applied. */
@@ -2278,18 +2219,9 @@ export class ServerDocument<S extends SchemaShape> {
     before: ReadonlyMap<string, CollectionState>, sent: readonly Operation[]
   ): void {
     if (this.maxHistory === 0) return;
-    this.history.push(commit);
-    this.baseSeqs.set(commit.serverSeq, baseSeq);
-    if (copies.length > 0) this.copies.set(commit.serverSeq, copies);
     const mapBefore = mapValuesBefore(before, commit.operations, sent);
-    if (mapBefore.length > 0) this.mapBefore.set(commit.serverSeq, mapBefore);
-    if (this.history.length - this.historyStart > this.maxHistory) {
-      const evicted = this.history[this.historyStart]!.serverSeq;
-      this.baseSeqs.delete(evicted);
-      this.copies.delete(evicted);
-      this.mapBefore.delete(evicted);
-      this.historyStart++;
-    }
+    this.history.push(Object.freeze({ commit, baseSeq, ...copiesField(copies), ...(mapBefore.length === 0 ? {} : { mapBefore }) }));
+    if (this.history.length - this.historyStart > this.maxHistory) this.historyStart++;
     // Compact once the evicted prefix is at least as long as the retained window.
     if (this.historyStart >= Math.max(this.maxHistory, 1024)) {
       this.history = this.history.slice(this.historyStart);
@@ -2349,7 +2281,7 @@ export class ServerDocument<S extends SchemaShape> {
     if (!receipt.replayed) {
       const replay = this.clients.get(receipt.commit.source.clientId)!;
       this.record(Object.freeze({
-        type: "batch", batch: replay.batch, commit: receipt.commit, ...copiesField(copies), ...formatField([receipt.commit]),
+        format: SAVED_DATA_FORMAT, type: "batch", batch: replay.batch, commit: receipt.commit, ...copiesField(copies),
       }));
     }
     return receipt;

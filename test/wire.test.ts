@@ -4,6 +4,7 @@ import { ListState } from "../packages/core/dist/list.js";
 import { TextState } from "../packages/core/dist/text.js";
 
 import {
+  SAVED_DATA_FORMAT,
   createClient,
   createServer,
   decodeClientBatch,
@@ -1073,12 +1074,13 @@ describe("wire decoding", () => {
     };
 
     assertWireError(
-      () => decodeServerCheckpoint(Board, { lastClientNumber: 4, clients: [] }),
+      () => decodeServerCheckpoint(Board, { format: SAVED_DATA_FORMAT, lastClientNumber: 4, clients: [] }),
       "/snapshot"
     );
     assertWireError(
       () =>
         decodeServerCheckpoint(Board, {
+          format: SAVED_DATA_FORMAT,
           snapshot,
           history: [],
           lastClientNumber: 4, clients: [],
@@ -1089,6 +1091,7 @@ describe("wire decoding", () => {
     assertWireError(
       () =>
         decodeServerCheckpoint(Board, {
+          format: SAVED_DATA_FORMAT,
           snapshot,
           history: [],
           lastClientNumber: 4, clients: [
@@ -1101,6 +1104,7 @@ describe("wire decoding", () => {
     assertWireError(
       () =>
         decodeServerCheckpoint(Board, {
+          format: SAVED_DATA_FORMAT,
           snapshot,
           history: [],
           lastClientNumber: 4, clients: [replay("client-1", 3, 1)].map((savedReplay) => ({ clientId: savedReplay.batch.clientId, replay: savedReplay })),
@@ -1110,6 +1114,7 @@ describe("wire decoding", () => {
     assertWireError(
       () =>
         decodeServerCheckpoint(Board, {
+          format: SAVED_DATA_FORMAT,
           snapshot: { ...snapshot, serverSeq: 0 },
           history: [],
           lastClientNumber: 4, clients: [replay("client-1", 0, 1)].map((savedReplay) => ({ clientId: savedReplay.batch.clientId, replay: savedReplay })),
@@ -1119,6 +1124,7 @@ describe("wire decoding", () => {
     assertWireError(
       () =>
         decodeServerCheckpoint(Board, {
+          format: SAVED_DATA_FORMAT,
           snapshot: {
             ...snapshot,
             data: { ...snapshot.data, body: undefined },
@@ -1136,6 +1142,7 @@ describe("wire decoding", () => {
     assertWireError(
       () =>
         decodeServerCheckpoint(Board, {
+          format: SAVED_DATA_FORMAT,
           snapshot: { ...snapshot, serverSeq: 0 },
           history: [],
           lastClientNumber: 4, clients: sparseBatches,
@@ -1161,6 +1168,7 @@ describe("wire decoding", () => {
     assert.equal(operation.type, "text/insert");
     if (operation.type !== "text/insert") return;
     const withFirst = (entry: unknown, serverSeq = 2) => ({
+      format: SAVED_DATA_FORMAT,
       snapshot: { ...valid.snapshot, serverSeq },
       history: [],
       lastClientNumber: 4, clients: [{ clientId: "client-1", replay: entry }, { clientId: "client-2", replay: second }],
@@ -1210,6 +1218,7 @@ describe("wire decoding", () => {
   it("owns and freezes replay payloads, IDs, ranges, and empty reject commits", () => {
     const id = { bunchId: "a", counter: 0 };
     const input = {
+      format: SAVED_DATA_FORMAT,
       snapshot: { serverSeq: 1, data: {
         meta: { status: "draft", nested: { enabled: false }, tags: [] },
         items: { idList: [], values: [] }, body: { idList: [], value: "" },
@@ -1269,7 +1278,7 @@ describe("wire decoding", () => {
       { serverSeq: 5, lastClientNumber: 4, clients: [replayEntry("client-1", 2, 2), replayEntry("client-2", 2, 3), replayEntry("client-3", 1, 5)].map((savedReplay) => ({ clientId: savedReplay.batch.clientId, replay: savedReplay })), path: "/clients/1/replay/commit/serverSeq" },
     ];
     for (const { serverSeq, lastClientNumber, clients, path } of cases) {
-      const input = { snapshot: { ...createServer(Board).snapshot(), serverSeq }, lastClientNumber, clients, history: [] };
+      const input = { format: SAVED_DATA_FORMAT, snapshot: { ...createServer(Board).snapshot(), serverSeq }, lastClientNumber, clients, history: [] };
       assertWireError(() => decodeServerCheckpoint(Board, input), path);
       assert.throws(
         () => createServer(Board, { checkpoint: input }),
@@ -1279,6 +1288,7 @@ describe("wire decoding", () => {
 
     // Entry array order need not match global commit order.
     const input = {
+      format: SAVED_DATA_FORMAT,
       snapshot: { ...createServer(Board).snapshot(), serverSeq: 5 },
       history: [],
       lastClientNumber: 4, clients: [replayEntry("client-3", 1, 5), replayEntry("client-2", 2, 4), replayEntry("client-1", 2, 2)].map((savedReplay) => ({ clientId: savedReplay.batch.clientId, replay: savedReplay })),

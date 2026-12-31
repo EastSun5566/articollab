@@ -171,7 +171,7 @@ describe("server.act()", () => {
     ]) {
       assert.deepEqual(restored.checkpoint(), server.checkpoint());
     }
-    assert.ok(entries.every((entry) => entry.type === "write" && !("format" in entry)));
+    assert.ok(entries.every((entry) => entry.type === "write"));
     assert.doesNotMatch(JSON.stringify(entries), /moveCard|approve"|nightly/); // Neither the action nor its user is saved.
   });
 

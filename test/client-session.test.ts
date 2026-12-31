@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import {
+  SAVED_DATA_FORMAT,
   createClient, createServer, decodeServerCheckpoint, defineDocument, value,
   WireDecodeError, type ClientBatch, type ServerDocument,
 } from "@articollab/core";
@@ -13,7 +14,7 @@ function batch(clientId: string, seq = 1): ClientBatch {
 it("opens sessions explicitly and closes without changing document or history", () => {
   const server = createServer(Counter, { maxClients: 1 });
   const initial = server.checkpoint();
-  assert.deepEqual(initial, { snapshot: server.snapshot(), lastClientNumber: 0, clients: [], history: [] });
+  assert.deepEqual(initial, { format: SAVED_DATA_FORMAT, snapshot: server.snapshot(), lastClientNumber: 0, clients: [], history: [] });
   const id = server.openClient();
   assert.equal(id, "client-1");
   assert.deepEqual(server.checkpoint().clients, [{ clientId: id, replay: null }]);

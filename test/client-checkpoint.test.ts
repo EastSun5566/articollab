@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  SAVED_DATA_FORMAT,
   createClient, createServer, decodeClientCheckpoint, decodeServerCheckpoint, decodeServerCommit,
   defineDocument, list, text, value, WireDecodeError,
   type ClientBatch, type ClientCheckpoint, type DocumentOperation,
@@ -47,7 +48,7 @@ describe("client checkpoint", () => {
     // @ts-expect-error Value paths do not have bunch allocations.
     void checkpoint.lastBunchSeqs.count;
     assert.deepEqual(checkpoint, {
-      clientId: "client-1", snapshot: createServer(Board).snapshot(),
+      format: SAVED_DATA_FORMAT, clientId: "client-1", snapshot: createServer(Board).snapshot(),
       lastLocalSeq: 0, pendingBatches: [], lastBunchSeqs: { items: 0, body: 0 },
     });
     assertDeepFrozen(checkpoint);

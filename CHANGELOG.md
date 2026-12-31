@@ -36,7 +36,7 @@ All notable changes to this project will be documented in this file. See [commit
 
 ### Upgrading from 0.24
 
-* The protocol, commits and saved data are unchanged, so clients and servers can upgrade in either order and roll back. Existing code needs no change. See the [upgrade guide](docs/upgrading.md#upgrading-from-024-to-025).
+* The protocol, commits and saved data are unchanged, so clients and servers can upgrade in either order and roll back. Existing code needs no change. See the [upgrade guide](https://github.com/EastSun5566/articollab/blob/v0.26.1/docs/upgrading.md#upgrading-from-024-to-025).
 * If your server's `resolve` uses `concurrent.followMoves()`, upgrade the server soon: it could lose text. All the fixes below are in the server.
 * A transaction that moves the same paragraphs more than once, or paragraphs to the top and others to or from it, now has all its moves taken back when another writer changed the Text meanwhile. Before, that could lose text or join paragraphs.
 
@@ -59,7 +59,7 @@ All in `concurrent.followMoves()`:
 
 ### Upgrading from 0.23
 
-* The protocol, commits and saved data are unchanged, so clients and servers can upgrade in either order and roll back. See the [upgrade guide](docs/upgrading.md#upgrading-from-023-to-024).
+* The protocol, commits and saved data are unchanged, so clients and servers can upgrade in either order and roll back. See the [upgrade guide](https://github.com/EastSun5566/articollab/blob/v0.26.1/docs/upgrading.md#upgrading-from-023-to-024).
 * `authorize`, and a host's `authorizeDocument`, are now asked again every 5 minutes about each open event stream and socket, with the request that opened it. If its token has expired by then, the client connects again, so give it a fresh one. `reauthorizeInterval` changes the time, and `0` turns it off.
 * `SyncStatus` has a new value, `"read-only"`, so a `switch` over every status needs it. You only meet it once your `authorize` returns `readOnly`.
 * A `SyncClient`, `SyncHandler` or `SyncHost` you write yourself, such as a test double, needs the new members. Catch-up, event stream and socket URLs have a new parameter, `articollab-access=1`.
@@ -82,7 +82,7 @@ All in `concurrent.followMoves()`:
 
 ### Upgrading from 0.22
 
-* Existing code needs no change. The protocol, commits and saved data are unchanged, so clients and servers can upgrade in either order and roll back. See the [upgrade guide](docs/upgrading.md#upgrading-from-022-to-023) before moving a job or an approval from `server.write()` to `server.act()`.
+* Existing code needs no change. The protocol, commits and saved data are unchanged, so clients and servers can upgrade in either order and roll back. See the [upgrade guide](https://github.com/EastSun5566/articollab/blob/v0.26.1/docs/upgrading.md#upgrading-from-022-to-023) before moving a job or an approval from `server.write()` to `server.act()`.
 
 ### Features
 
@@ -92,7 +92,7 @@ All in `concurrent.followMoves()`:
 
 ### Upgrading from 0.21
 
-* The protocol, commits and saved data are unchanged, so clients and servers can upgrade in either order and roll back. See the [upgrade guide](docs/upgrading.md#upgrading-from-021-to-022).
+* The protocol, commits and saved data are unchanged, so clients and servers can upgrade in either order and roll back. See the [upgrade guide](https://github.com/EastSun5566/articollab/blob/v0.26.1/docs/upgrading.md#upgrading-from-021-to-022).
 * A test that calls a check directly needs the new `changedKeys` field. An object you write yourself for the `MapCollection` type, such as a test double, needs `group()` and `rankIn()`.
 
 ### Features
@@ -109,7 +109,7 @@ All in `concurrent.followMoves()`:
 
 ### Upgrading from 0.20
 
-* Clients that send no actions speak the same protocol and save the same formats, so clients and servers can upgrade in either order and roll back. Deploy a server that has the actions before pages call `doc.act()`. See the [upgrade guide](docs/upgrading.md#upgrading-from-020-to-021).
+* Clients that send no actions speak the same protocol and save the same formats, so clients and servers can upgrade in either order and roll back. Deploy a server that has the actions before pages call `doc.act()`. See the [upgrade guide](https://github.com/EastSun5566/articollab/blob/v0.26.1/docs/upgrading.md#upgrading-from-020-to-021).
 * `SYNC_PROTOCOL` is now 3. A custom transport must name 3 only to submit a batch with an `action`, and 2 otherwise, for servers of 0.19 and 0.20 to serve it.
 * A test that calls a resolver directly needs the new `user` field to type-check.
 
@@ -129,7 +129,7 @@ All in `concurrent.followMoves()`:
 
 ### Upgrading from 0.19
 
-* Request, commit and saved-data formats are unchanged, so clients and servers can upgrade in either order and roll back. An object you write yourself for the `SyncClient` type, such as a test double, needs the new `rejectConflicting()`. See the [upgrade guide](docs/upgrading.md#upgrading-from-019-to-020).
+* Request, commit and saved-data formats are unchanged, so clients and servers can upgrade in either order and roll back. An object you write yourself for the `SyncClient` type, such as a test double, needs the new `rejectConflicting()`. See the [upgrade guide](https://github.com/EastSun5566/articollab/blob/v0.26.1/docs/upgrading.md#upgrading-from-019-to-020).
 
 ### Features
 
@@ -146,7 +146,7 @@ All in `concurrent.followMoves()`:
 ### Upgrading from 0.18
 
 * Request URLs now carry an `articollab-protocol` parameter. Code that compares whole request URLs must compare the path instead.
-* Saved data stays readable by 0.18 until your server gives reasons for changed or refused batches. After that, rolling back needs a backup. See the [upgrade guide](docs/upgrading.md#upgrading-from-018-to-019).
+* Saved data stays readable by 0.18 until your server gives reasons for changed or refused batches. After that, rolling back needs a backup. See the [upgrade guide](https://github.com/EastSun5566/articollab/blob/v0.26.1/docs/upgrading.md#upgrading-from-018-to-019).
 * A test that builds a resolver's context itself needs the new `explain` function to type-check.
 
 ### Features
@@ -160,7 +160,7 @@ All in `concurrent.followMoves()`:
 
 ### Upgrading from 0.17
 
-* With TypeScript's `exactOptionalPropertyTypes`, `Map.update()` now accepts `undefined` to remove optional fields only. The wire and saved formats are unchanged. See the [upgrade guide](docs/upgrading.md#upgrading-from-017-to-018).
+* With TypeScript's `exactOptionalPropertyTypes`, `Map.update()` now accepts `undefined` to remove optional fields only. The wire and saved formats are unchanged. See the [upgrade guide](https://github.com/EastSun5566/articollab/blob/v0.26.1/docs/upgrading.md#upgrading-from-017-to-018).
 
 ### Performance
 
@@ -200,7 +200,7 @@ All in `concurrent.followMoves()`:
 ### Upgrading from 0.16
 
 * Back up checkpoints and upgrade the server before the editor bindings. Paragraph moves send a new `copyOf` field that 0.16 servers reject.
-* Servers can save `historyCopies` and `historyMapBefore` in checkpoints and `copies` in log entries. A 0.16 server cannot read data with these fields. Keep the original backups for rollback. See the [upgrade guide](docs/upgrading.md#upgrading-from-016-to-017).
+* Servers can save `historyCopies` and `historyMapBefore` in checkpoints and `copies` in log entries. A 0.16 server cannot read data with these fields. Keep the original backups for rollback. See the [upgrade guide](https://github.com/EastSun5566/articollab/blob/v0.26.1/docs/upgrading.md#upgrading-from-016-to-017).
 
 ### Features
 
@@ -226,7 +226,7 @@ All in `concurrent.followMoves()`:
 ### Upgrading from 0.15
 
 * Back up matching client and server checkpoints and upgrade the server and clients together. New batches carry `baseSeq`, and server checkpoints can now include `historyBaseSeqs`. A 0.15 runtime rejects those batch and checkpoint formats.
-* Update direct calls to resolvers to pass the new `state` and `concurrent` fields. Check policies that inspect Map writes before allowing `map/update`. See the [upgrade guide](docs/upgrading.md#upgrading-from-015-to-016) for compatibility and rollback details.
+* Update direct calls to resolvers to pass the new `state` and `concurrent` fields. Check policies that inspect Map writes before allowing `map/update`. See the [upgrade guide](https://github.com/EastSun5566/articollab/blob/v0.26.1/docs/upgrading.md#upgrading-from-015-to-016) for compatibility and rollback details.
 
 ### Features
 
@@ -244,7 +244,7 @@ All in `concurrent.followMoves()`:
 
 * Handle `status: "unknown"` before reading a `BatchOutcome`'s commit. A batch the server already processed now settles after a history-gap rebase, even when its original commit is unavailable.
 * Upgrade the server before enabling a schema version. Preserve pending work from older writers before moving them to the new version.
-* Stop all processes that use the same file store and upgrade them together. The checkpoint and log formats stay the same. See [Upgrading](docs/upgrading.md#upgrading-from-014-to-015).
+* Stop all processes that use the same file store and upgrade them together. The checkpoint and log formats stay the same. See [Upgrading](https://github.com/EastSun5566/articollab/blob/v0.26.1/docs/upgrading.md#upgrading-from-014-to-015).
 
 ### Features
 
@@ -283,7 +283,7 @@ All in `concurrent.followMoves()`:
 ### Upgrading from 0.13
 
 * Existing operations, snapshots and checkpoints keep their format. Upgrade sync servers before enabling history-gap recovery, allow the `resume` action in `authorize`, and handle `origin: "rebase"` when inspecting change events.
-* Stop every process that shares file-store data before upgrading. See the [upgrade guide](docs/upgrading.md#upgrading-from-013-to-014) for lock recovery and mixed-version Postgres hosts.
+* Stop every process that shares file-store data before upgrading. See the [upgrade guide](https://github.com/EastSun5566/articollab/blob/v0.26.1/docs/upgrading.md#upgrading-from-013-to-014) for lock recovery and mixed-version Postgres hosts.
 
 ### Features
 
@@ -327,7 +327,7 @@ All in `concurrent.followMoves()`:
 
 ### Upgrading from 0.11
 
-* Use the scoped packages `@articollab/core`, `@articollab/sync`, `@articollab/react`, `@articollab/prosemirror` and `@articollab/tiptap`. The [upgrade guide](docs/upgrading.md#upgrading-from-011-to-012) maps the old imports to their replacements.
+* Use the scoped packages `@articollab/core`, `@articollab/sync`, `@articollab/react`, `@articollab/prosemirror` and `@articollab/tiptap`. The [upgrade guide](https://github.com/EastSun5566/articollab/blob/v0.26.1/docs/upgrading.md#upgrading-from-011-to-012) maps the old imports to their replacements.
 * Existing 0.11 snapshots and checkpoints restore with the same schema and document lineage. Upgrade every reader before writing Text embeds.
 * When moving a Postgres store from a dedicated connection to a pool, stop the writers that use advisory locks before starting the writers that use leases. The checkpoint and entry tables stay the same.
 
@@ -367,13 +367,13 @@ All in `concurrent.followMoves()`:
 
 ### Upgrading
 
-Upgrade all readers before enabling Text embeds. Older readers, including 0.12.0-beta.0, reject embed operations and snapshots containing embeds. Stop advisory-lock writers before switching the same documents to a pool. See the [upgrade guide](docs/upgrading.md#upgrading-from-011-to-012).
+Upgrade all readers before enabling Text embeds. Older readers, including 0.12.0-beta.0, reject embed operations and snapshots containing embeds. Stop advisory-lock writers before switching the same documents to a pool. See the [upgrade guide](https://github.com/EastSun5566/articollab/blob/v0.26.1/docs/upgrading.md#upgrading-from-011-to-012).
 
 ## [0.12.0-beta.0](https://github.com/EastSun5566/articollab/compare/v0.11.0...caa028e9e8340a1c9d28b5be3c37cb35cdba1ff6) (2026-11-29)
 
 ### ⚠ BREAKING CHANGES
 
-* Install and import the scoped packages: `@articollab/core`, `@articollab/sync`, `@articollab/react`, `@articollab/prosemirror`, and `@articollab/tiptap`. See [Upgrading from 0.11 to 0.12](docs/upgrading.md#upgrading-from-011-to-012) for the import mapping. Wire and checkpoint formats stay the same.
+* Install and import the scoped packages: `@articollab/core`, `@articollab/sync`, `@articollab/react`, `@articollab/prosemirror`, and `@articollab/tiptap`. See [Upgrading from 0.11 to 0.12](https://github.com/EastSun5566/articollab/blob/v0.26.1/docs/upgrading.md#upgrading-from-011-to-012) for the import mapping. Wire and checkpoint formats stay the same.
 
 ### Features
 
@@ -401,7 +401,7 @@ Upgrade all readers before enabling Text embeds. Older readers, including 0.12.0
 
 ### Upgrading
 
-Existing 0.10 snapshots and checkpoints can be restored with the same schema and document lineage. See [Upgrading from 0.10 to 0.11](docs/upgrading.md#upgrading-from-010-to-011) for switching to a server store and exporting a checkpoint before rolling back.
+Existing 0.10 snapshots and checkpoints can be restored with the same schema and document lineage. See [Upgrading from 0.10 to 0.11](https://github.com/EastSun5566/articollab/blob/v0.26.1/docs/upgrading.md#upgrading-from-010-to-011) for switching to a server store and exporting a checkpoint before rolling back.
 
 ## [0.11.0-beta.0](https://github.com/EastSun5566/articollab/compare/v0.10.0...v0.11.0-beta.0) (2026-11-28)
 
@@ -426,7 +426,7 @@ Existing 0.10 snapshots and checkpoints can be restored with the same schema and
 * **options:** Rename `historyLimit` to `maxHistory` in `createServer()` and `bodyLimit` to `maxBodySize` in `createSyncHandler()`.
 * **errors:** Numeric options, indices and counts now throw `TypeError` for non-numbers and `RangeError` for out-of-range or non-integer numbers.
 * **wire and checkpoints:** Upgrade all readers before using Counters or Text formatting in a shared document. 0.9 rejects `counter/add`, `counterMap/add`, `counterMap/delete`, `text/mark`, `text/block` and Text snapshots containing `marks` or `blocks`.
-* **schema migrations:** Changing a Value to a Counter requires a data migration. Old `value/set` operations can remain in retry records after pending work is confirmed and history is empty. See [Upgrading from 0.9 to 0.10](docs/upgrading.md#upgrading-from-09-to-010).
+* **schema migrations:** Changing a Value to a Counter requires a data migration. Old `value/set` operations can remain in retry records after pending work is confirmed and history is empty. See [Upgrading from 0.9 to 0.10](https://github.com/EastSun5566/articollab/blob/v0.26.1/docs/upgrading.md#upgrading-from-09-to-010).
 
 ### Features
 
@@ -456,7 +456,7 @@ Existing 0.10 snapshots and checkpoints can be restored with the same schema and
 * **options:** Rename `historyLimit` to `maxHistory` in `createServer()` and `bodyLimit` to `maxBodySize` in `createSyncHandler()`.
 * **errors:** Numeric options, indices and counts now throw `TypeError` for non-numbers and `RangeError` for out-of-range or non-integer numbers.
 * **wire and checkpoints:** Upgrade all readers before using Counters or Text formatting in a shared document. 0.9 rejects `counter/add`, `counterMap/add`, `counterMap/delete`, `text/mark`, `text/block` and Text snapshots containing `marks` or `blocks`.
-* **schema migrations:** Changing a Value to a Counter requires a data migration. Old `value/set` operations can remain in retry records after pending work is confirmed and history is empty. See [Upgrading from 0.9 to 0.10](docs/upgrading.md#upgrading-from-09-to-010).
+* **schema migrations:** Changing a Value to a Counter requires a data migration. Old `value/set` operations can remain in retry records after pending work is confirmed and history is empty. See [Upgrading from 0.9 to 0.10](https://github.com/EastSun5566/articollab/blob/v0.26.1/docs/upgrading.md#upgrading-from-09-to-010).
 
 ### Features
 

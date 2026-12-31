@@ -89,7 +89,7 @@ Pass the same undo manager as `history` to `textSync`. Then text confirmed from 
 
 When a transaction only reorders whole paragraphs, as dropping a dragged paragraph or list item does, the plugin writes it as [`moveBlocks()`](collections.md#move-paragraphs) instead of a deletion and an insertion. In the same batch it writes what else changed, such as the list attribute of a paragraph dropped into a list. Undo moves the paragraphs back in one step. With [`followMoves`](concurrency.md#keep-typing-in-a-moved-paragraph) on the server, what other writers type in them meanwhile follows them.
 
-Of the paragraphs that changed places, the ones the selection is in afterwards are the ones moved, as after a drop; without a selection in them, the shorter part. Writers need a 0.17 server: see [Upgrading](upgrading.md#moving-paragraphs).
+Of the paragraphs that changed places, the ones the selection is in afterwards are the ones moved, as after a drop; without a selection in them, the shorter part.
 
 ## Input methods
 

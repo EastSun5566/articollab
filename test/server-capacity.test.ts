@@ -148,7 +148,7 @@ describe("server client capacity", () => {
     }
     const corrupt = { ...checkpoint, snapshot: { ...checkpoint.snapshot, serverSeq: 0 } };
     assert.throws(() => createServer(Board, { checkpoint: corrupt, maxClients: 0 }), WireDecodeError);
-    assert.deepEqual(Object.keys(checkpoint).sort(), ["clients", "history", "historyBaseSeqs", "lastClientNumber", "snapshot"]);
+    assert.deepEqual(Object.keys(checkpoint).sort(), ["clients", "format", "history", "lastClientNumber", "snapshot"]);
   });
 
   it("preserves unregistered mixed work until the intended session is explicitly opened", () => {

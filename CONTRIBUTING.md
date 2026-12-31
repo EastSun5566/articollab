@@ -53,7 +53,7 @@ The CI summary lists added, removed and changed public declarations on pull requ
 
 The report is advisory. It compares declarations directly, so a change inside a referenced helper type can go unnoticed. Review the effect on callers even when the report is empty.
 
-For a protocol or storage change, test how the current build handles pending edits and rejects unsupported input. If a change intentionally breaks an old case, update the test to cover the new behavior. Check that a failed restore leaves the original draft available for recovery.
+For a protocol or storage change, test how the current build handles pending edits and rejects unsupported input. If a change intentionally breaks an old case, update the test to cover the new behavior. Check that a failed restore leaves the original draft available for recovery. When what checkpoints or log entries hold changes, raise `SAVED_DATA_FORMAT`: `test/saved-format.test.ts` fails until you do.
 
 After building, run `node --test test/sync-releases.test.ts test/sync-actions.test.ts`. The published 0.25 pair checks that mismatched clients and servers refuse registration in both directions over HTTP and WebSocket. The action tests check that pending work survives a refusal and is sent once after reconnecting to a matching server. Keep these cases focused on specific regressions.
 
@@ -268,15 +268,4 @@ To open the pull request again, delete its `chore/templates-articollab-<version>
 
 ```sh
 gh workflow run templates.yml --ref main -f version=<version>
-```
-
-### Test saved data
-
-`test/saved-data.test.ts` checks snapshots, checkpoints, server logs and pending edits using examples from published releases. Keep one example per distinct case. For example, 0.19 adds refusal reasons and 0.21 adds pending actions. A version bump alone needs no new file.
-
-To reproduce a new case, generate a fixture with the published package and add its version to the test. Keep existing fixtures and their schemas unchanged.
-
-```sh
-npm install --prefix /tmp/articollab-saved @articollab/core@<version>
-node scripts/saved-data.ts /tmp/articollab-saved/node_modules/@articollab/core
 ```

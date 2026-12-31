@@ -124,7 +124,7 @@ const withMoves = createServer(Draft, {
 
 `textInsideDeletions` and `lostReplacements` take a move for a move: what a move deleted and copied is not deleted text, and its copy is not typed text.
 
-The server needs to keep what each commit copies, so it records it with each commit in memory, in [log entries and checkpoints](reference.md#server-checkpoints), and leaves it out of the commits it sends: clients before 0.17 never see it. Upgrade servers first: a server before 0.17 rejects a batch from `moveBlocks()`, and a checkpoint or log that holds copies.
+The server needs to keep what each commit copies, so it records it with each commit in memory, in [log entries and checkpoints](reference.md#server-checkpoints), and leaves it out of the commits it sends.
 
 What it does not cover:
 
@@ -155,13 +155,12 @@ const cards = createServer(Cards, {
 - **The set changes nothing.** A form saved again sets the value its writer saw; the set is dropped and the other writers' changes stay. That includes another writer's delete: saving again does not put the key back.
 - **Otherwise the set stays as it is**: values that are not objects, a key its writer saw absent, a key another writer deleted meanwhile, which the set puts back, and a merged value the payload schema rejects.
 
-The server needs the value each key had before each commit, so it keeps it with each commit in memory and [checkpoints](reference.md#server-checkpoints); log entries do not change. Upgrade servers first: a server before 0.17 rejects a checkpoint that holds them.
+The server needs the value each key had before each commit, so it keeps it with each commit in memory and [checkpoints](reference.md#server-checkpoints). Log entries do not hold it: a server restored from a log finds it again.
 
 What it does not cover:
 
 - Fields merge at the top level only. Two writers changing different parts of one nested object or array: the later wins.
 - [Undo](transactions.md#undo-and-redo) of a set still restores the whole value the writer had before, other writers' later changes to it included.
-- Sets concurrent with history restored from a checkpoint before 0.17 stay as they are: the server knows the values only for the commits it makes or replays from a log.
 
 ### What they guarantee
 

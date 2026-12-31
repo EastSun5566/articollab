@@ -6,6 +6,7 @@ import { ListState } from "../packages/core/dist/list.js";
 import { TextState } from "../packages/core/dist/text.js";
 
 import {
+  SAVED_DATA_FORMAT,
   createClient,
   createServer,
   decodeClientBatch,
@@ -2419,6 +2420,7 @@ describe("server checkpoint", () => {
     const checkpoint = server.checkpoint();
 
     assert.deepEqual(checkpoint, {
+      format: SAVED_DATA_FORMAT,
       snapshot: { serverSeq: 0, data: { count: 0 } },
       history: [],
       lastClientNumber: 0, clients: [],
@@ -2434,6 +2436,7 @@ describe("server checkpoint", () => {
       operations: [{ type: "value/set", path: "count", value: 1 }],
     });
     assert.deepEqual(checkpoint, {
+      format: SAVED_DATA_FORMAT,
       snapshot: { serverSeq: 0, data: { count: 0 } },
       history: [],
       lastClientNumber: 0, clients: [],
@@ -2460,11 +2463,11 @@ describe("server checkpoint", () => {
 
     const checkpoint = server.checkpoint();
     assert.deepEqual(checkpoint, {
+      format: SAVED_DATA_FORMAT,
       snapshot: { serverSeq: 2, data: { count: 1 } },
-      historyBaseSeqs: [[1, 0], [2, 0]],
       history: [
-        replay("client-1", 1, 1, 1).commit,
-        { serverSeq: 2, source: { clientId: "client-2", seq: 1 }, operations: [] },
+        { commit: replay("client-1", 1, 1, 1).commit, baseSeq: 0 },
+        { commit: { serverSeq: 2, source: { clientId: "client-2", seq: 1 }, operations: [] }, baseSeq: 0 },
       ],
       lastClientNumber: 2, clients: [
         replay("client-1", 1, 1, 1),
@@ -2545,6 +2548,7 @@ describe("server checkpoint", () => {
     assert.throws(
       () =>
         restore({
+          format: SAVED_DATA_FORMAT,
           snapshot: { serverSeq: 0, data: { count: 0 } },
           history: [],
           lastClientNumber: 0, clients: [{ clientId: "client-1", replay: null }],
@@ -2554,6 +2558,7 @@ describe("server checkpoint", () => {
     assert.throws(
       () =>
         restore({
+          format: SAVED_DATA_FORMAT,
           snapshot: { serverSeq: 2, data: { count: 0 } },
           history: [],
           lastClientNumber: 4, clients: [
@@ -2566,6 +2571,7 @@ describe("server checkpoint", () => {
     assert.throws(
       () =>
         restore({
+          format: SAVED_DATA_FORMAT,
           snapshot: { serverSeq: 0, data: { count: 0 } },
           history: [],
           lastClientNumber: 4, clients: [replay("client-1", 0, 1)].map((savedReplay) => ({ clientId: savedReplay.batch.clientId, replay: savedReplay })),
@@ -2577,6 +2583,7 @@ describe("server checkpoint", () => {
       () =>
         createServer(Items, {
           checkpoint: {
+            format: SAVED_DATA_FORMAT,
             snapshot: {
               serverSeq: 1,
               data: {

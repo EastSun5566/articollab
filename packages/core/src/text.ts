@@ -99,8 +99,8 @@ export interface TextCopyRange {
 }
 
 /**
- * What one committed insertion copies, as the server keeps it: its commit carries the insertion
- * without `copyOf`, so writers before 0.17 can read it.
+ * What one committed insertion copies, as the server keeps it beside the commit: only its rules
+ * read it, so other writers receive the insertion without `copyOf`.
  */
 export interface TextCopy {
   readonly path: string;

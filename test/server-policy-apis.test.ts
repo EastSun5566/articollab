@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  SAVED_DATA_FORMAT,
   createClient, createServer, defineDocument, list, map, PayloadValidationError, text,
   type ClientBatch, type DocumentOperation, type ServerLogEntry, type ServerResolver, type StandardSchemaV1,
 } from "@articollab/core";
@@ -196,9 +197,9 @@ describe("server.write()", () => {
     server.write(() => {});
     assert.throws(() => server.write(() => { throw new Error("edit failed"); }), /edit failed/);
     assert.deepEqual(entries, [
-      { type: "write", clientId: "client-1", commit },
-      { type: "write", clientId: "client-2", commit: null },
-      { type: "write", clientId: "client-3", commit: null },
+      { format: SAVED_DATA_FORMAT, type: "write", clientId: "client-1", commit },
+      { format: SAVED_DATA_FORMAT, type: "write", clientId: "client-2", commit: null },
+      { format: SAVED_DATA_FORMAT, type: "write", clientId: "client-3", commit: null },
     ]);
     const restored = createServer(Doc, { log: entries });
     assert.deepEqual(restored.checkpoint(), server.checkpoint());

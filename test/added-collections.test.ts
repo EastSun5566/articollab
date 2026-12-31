@@ -113,7 +113,7 @@ describe("a collection added to a saved document", () => {
     const without = (checkpoint: { readonly snapshot: { readonly data: object } }, path: string): unknown => ({
       ...checkpoint, snapshot: { ...checkpoint.snapshot, data: Object.fromEntries(Object.entries(checkpoint.snapshot.data).filter(([key]) => key !== path)) },
     });
-    assert.throws(() => decodeServerCheckpoint(After, without(server.checkpoint(), "cards")), fails("/history/2/operations/0/path"));
+    assert.throws(() => decodeServerCheckpoint(After, without(server.checkpoint(), "cards")), fails("/history/2/commit/operations/0/path"));
     const offline = createClient(After, { clientId: server.openClient(), snapshot: server.snapshot(), onBatch() {} });
     offline.state.items.insert(0, "one");
     assert.throws(() => decodeClientCheckpoint(After, without(offline.checkpoint(), "items")), fails("/pendingBatches/0/operations/0/path"));

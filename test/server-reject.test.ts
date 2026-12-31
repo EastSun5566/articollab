@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { describe, it } from "node:test";
 
 import {
+  SAVED_DATA_FORMAT,
   createClient, createServer, decodeClientBatch, decodeClientCheckpoint, decodeServerCheckpoint,
   type BatchAction, type ClientBatch, type DocumentOperation, type ServerReceipt,
 } from "@articollab/core";
@@ -229,6 +230,7 @@ describe("explicit server rejection", () => {
     const max = Number.MAX_SAFE_INTEGER;
     const previous = countBatch("client-1", max - 1, 0);
     const server = createServer(Board, { checkpoint: {
+      format: SAVED_DATA_FORMAT,
       snapshot: { ...createServer(Board).snapshot(), serverSeq: max - 1 }, history: [],
       lastClientNumber: 4, clients: [{ batch: previous, commit: {
         serverSeq: max - 1, source: { clientId: "client-1", seq: max - 1 }, operations: [],

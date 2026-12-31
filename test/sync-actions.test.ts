@@ -167,7 +167,7 @@ describe("actions over sync", () => {
         assert.equal(sync.status, "failed");
         assert.equal(server.snapshot().serverSeq, 1);
         assert.ok(isRecord(saved));
-        assert.equal(saved.format, 3);
+        assert.ok(JSON.stringify(saved).includes("addNumbered"));
         sync.close();
 
         release.old = false;
@@ -175,7 +175,6 @@ describe("actions over sync", () => {
         assert.equal(await restored.sync(), true);
         assert.deepEqual(restored.doc.state.cards.toObject(), { "#1": { name: "kept" } });
         assert.deepEqual(server.commitsSince(1)!.length, 1);
-        assert.equal(Object.hasOwn(restored.doc.checkpoint(), "format"), false, "nothing pending needs the new format");
       });
 
       it("finishes an undo made offline, once the edit that no longer fits is cancelled", { timeout: 10_000 }, async (t) => {
@@ -222,10 +221,9 @@ describe("actions in saved data", () => {
     return { server, log, doc };
   }
 
-  it("saves a pending action as format 3, and the restored writer sends it again", () => {
+  it("saves a pending action, and the restored writer sends it again", () => {
     const { server, doc } = pending();
     const saved = json(doc.checkpoint());
-    assert.equal(saved.format, 3);
     assert.deepEqual(saved.pendingBatches[0]?.action, { name: "addNumbered", args: { title: "offline" } });
     const checkpoint = decodeClientCheckpoint(Board, saved);
     assert.deepEqual(json(checkpoint), saved);
@@ -238,7 +236,6 @@ describe("actions in saved data", () => {
     server.receive(decodeClientBatch(Board, json(restored.checkpoint().pendingBatches[0])));
     for (const commit of server.commitsSince(0)!) restored.receive(commit);
     assert.deepEqual(restored.state.cards.toObject(), { "#1": { name: "online" }, "#2": { name: "offline" } });
-    assert.equal(Object.hasOwn(restored.checkpoint(), "format"), false);
   });
 
   it("restores a pending action that no longer fits, with the edits after it", () => {
@@ -263,14 +260,11 @@ describe("actions in saved data", () => {
     assert.deepEqual(restored.state.order.toArray(), ["#1", "later"]);
   });
 
-  it("saves no action on the server, whose data keeps its format", () => {
+  it("saves no action on the server", () => {
     const { server, log, doc } = pending();
     server.receive(doc.checkpoint().pendingBatches[0]!);
     assert.equal(log.at(-1)?.type, "batch");
-    for (const value of [server.checkpoint(), ...log]) {
-      assert.equal(Object.hasOwn(value, "format"), false);
-      assert.equal(JSON.stringify(value).includes("addNumbered"), false);
-    }
+    for (const value of [server.checkpoint(), ...log]) assert.equal(JSON.stringify(value).includes("addNumbered"), false);
     const entry = json(log.at(-1)!) as unknown as { batch: Record<string, JsonValue> }; // oxlint-disable-line typescript/no-unsafe-type-assertion -- A batch entry, as asserted.
     entry.batch.action = { name: "addNumbered", args: {} };
     assert.throws(() => decodeServerLogEntry(Board, entry), { name: "WireDecodeError", path: "/batch/action" });

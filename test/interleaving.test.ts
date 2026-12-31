@@ -188,7 +188,7 @@ function setup(maxHistory = 1000) {
     const checkpoint = server.checkpoint();
     assert.equal(checkpoint.snapshot.serverSeq, commits.length);
     assert.deepEqual(checkpoint.snapshot, snapshots.at(-1));
-    assert.deepEqual(checkpoint.history, maxHistory === 0 ? [] : commits.slice(-maxHistory));
+    assert.deepEqual(checkpoint.history.map(({ commit }) => commit), maxHistory === 0 ? [] : commits.slice(-maxHistory));
     assert.equal(checkpoint.clients.length, clients.length);
     for (const entry of checkpoint.clients) assert.deepEqual(entry.replay, latest.get(entry.clientId) ?? null);
     assert.equal([...latest.values()].reduce((sum, entry) => sum + entry.batch.seq, 0), commits.length);

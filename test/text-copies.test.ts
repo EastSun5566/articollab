@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  SAVED_DATA_FORMAT,
+  type ServerDocument,
   createClient, createServer, decodeClientBatch, decodeServerCheckpoint, decodeServerLogEntry, defineDocument, text,
   WireDecodeError,
   type ClientBatch, type DocumentOperation, type ServerLogEntry,
@@ -75,7 +77,10 @@ describe("copyOf on the wire", () => {
 });
 
 describe("Copies on the server", () => {
-  it("are kept out of commits, so writers before 0.17 can read them", () => {
+  const copiesOf = (server: ServerDocument<Shape>) =>
+    server.checkpoint().history.flatMap(({ commit, copies }) => copies === undefined ? [] : [[commit.serverSeq, copies] as const]);
+
+  it("are kept out of commits: only the server reads them", () => {
     const { server, sent, writer } = moved();
     assert.ok(sent.operations.some((operation) => "copyOf" in operation));
     const reader = createClient(Doc, { clientId: "reader", snapshot: { ...server.snapshot(), serverSeq: 0 }, onBatch() {} });
@@ -98,7 +103,7 @@ describe("Copies on the server", () => {
     assert.deepEqual(last.type === "batch" ? last.copies : undefined, expected);
     assert.ok(log.slice(0, -1).every((entry) => !("copies" in entry)));
     const saved = server.checkpoint();
-    assert.deepEqual(saved.historyCopies, [[3, expected]]);
+    assert.deepEqual(copiesOf(server), [[3, expected]]);
 
     const fromJson = JSON.parse(JSON.stringify(saved)) as unknown;
     assert.deepEqual(createServer(Doc, { checkpoint: decodeServerCheckpoint(Doc, fromJson) }).checkpoint(), saved);
@@ -115,49 +120,41 @@ describe("Copies on the server", () => {
     const [entry] = log;
     assert.equal(entry?.type, "write");
     assert.equal(entry?.type === "write" ? entry.copies?.length : 0, 1);
-    assert.deepEqual(server.checkpoint().historyCopies?.map(([serverSeq]) => serverSeq), [2]);
+    assert.deepEqual(copiesOf(server).map(([serverSeq]) => serverSeq), [2]);
     assert.ok(server.commitsSince(1)!.every((commit) => commit.operations.every((operation) => !("copyOf" in operation))));
   });
 
   it("are kept only for retained history", () => {
     const { server } = moved();
     const saved = server.checkpoint();
-    assert.equal(createServer(Doc, { checkpoint: { ...saved, history: saved.history.slice(-1) } }).checkpoint().historyCopies?.length, 1);
-    assert.equal("historyCopies" in createServer(Doc, { checkpoint: { ...saved, history: [] } }).checkpoint(), false);
-    assert.equal("historyCopies" in createServer(Doc, { checkpoint: saved, maxHistory: 0 }).checkpoint(), false);
+    assert.equal(copiesOf(createServer(Doc, { checkpoint: { ...saved, history: saved.history.slice(-1) } })).length, 1);
+    assert.equal(copiesOf(createServer(Doc, { checkpoint: saved, maxHistory: 0 })).length, 0);
     const short = createServer(Doc, { maxHistory: 1, checkpoint: saved });
     short.write((state) => { state.title.insert(0, "t"); });
-    assert.equal("historyCopies" in short.checkpoint(), false);
+    assert.equal(copiesOf(short).length, 0);
   });
 
   it("refuse invalid copies in checkpoints and log entries", () => {
     const { server, log } = moved();
     const saved = server.checkpoint();
-    const [serverSeq, copies] = saved.historyCopies![0]!;
-    const copy = copies[0]!;
-    const invalid = [
-      ["/historyCopies", [[serverSeq, copies], [serverSeq, copies]]],
-      ["/historyCopies/0", [[serverSeq]]],
-      ["/historyCopies/0/0", [[0, copies]]],
-      ["/historyCopies/0/1", [[serverSeq, []]]],
-      ["/historyCopies/0/1/0/path", [[serverSeq, [{ ...copy, path: "nope" }]]]],
-      ["/historyCopies/0/1/0/id", [[serverSeq, [{ ...copy, id: id(0, "elsewhere") }]]]],
-      ["/historyCopies/0/1/1/id", [[serverSeq, [copy, copy]]]],
-      ["/historyCopies/0/1/0/copyOf/0/count", [[serverSeq, [{ ...copy, copyOf: [{ offset: 0, start: id(0), count: 99 }] }]]]],
-      ["/historyCopies/0/1/0/extra", [[serverSeq, [{ ...copy, extra: 1 }]]]],
-    ] as const;
-    for (const [path, historyCopies] of invalid) {
-      assert.throws(() => decodeServerCheckpoint(Doc, { ...saved, historyCopies }),
-        (error: unknown) => error instanceof WireDecodeError && error.path.startsWith(path), path);
+    const last = saved.history.at(-1)!, copy = last.copies![0]!, at = `/history/${saved.history.length - 1}/copies`;
+    for (const [path, copies] of [
+      [at, []],
+      [`${at}/0/path`, [{ ...copy, path: "nope" }]],
+      [`${at}/0/id`, [{ ...copy, id: id(0, "elsewhere") }]],
+      [`${at}/1/id`, [copy, copy]],
+      [`${at}/0/copyOf/0/count`, [{ ...copy, copyOf: [{ offset: 0, start: id(0), count: 99 }] }]],
+      [`${at}/0/extra`, [{ ...copy, extra: 1 }]],
+    ] as const) {
+      assert.throws(() => decodeServerCheckpoint(Doc, { ...saved, history: [...saved.history.slice(0, -1), { ...last, copies }] }),
+        (error: unknown) => error instanceof WireDecodeError && error.path === path, path);
     }
-    // A pair for a commit no longer in history is checked for form only, then ignored.
-    assert.doesNotThrow(() => decodeServerCheckpoint(Doc, { ...saved, history: [], historyCopies: [[serverSeq, [{ ...copy, id: id(0, "gone") }]]] }));
 
     const entry = log.at(-1)!;
     assert.throws(() => decodeServerLogEntry(Doc, { ...entry, copies: [] }), WireDecodeError);
     assert.throws(() => decodeServerLogEntry(Doc, { ...entry, copies: [{ ...copy, id: id(0, "elsewhere") }] }), WireDecodeError);
-    assert.throws(() => decodeServerLogEntry(Doc, { type: "write", clientId: "client-2", commit: null, copies: [copy] }),
+    assert.throws(() => decodeServerLogEntry(Doc, { format: SAVED_DATA_FORMAT, type: "write", clientId: "client-2", commit: null, copies: [copy] }),
       (error: unknown) => error instanceof WireDecodeError && error.path === "/copies" && error.message.endsWith("Text copies need a commit"));
-    assert.throws(() => decodeServerLogEntry(Doc, { type: "open", clientId: "client-2", copies: [copy] }), WireDecodeError);
+    assert.throws(() => decodeServerLogEntry(Doc, { format: SAVED_DATA_FORMAT, type: "open", clientId: "client-2", copies: [copy] }), WireDecodeError);
   });
 });

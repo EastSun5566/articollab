@@ -168,7 +168,7 @@ const sync = await connectSync(Board, { transport, store });
 
 On a mismatch the example releases the lock and leaves the draft in the store. Let the user recover or export it before starting a new writer. If the new schema cannot read the checkpoint at all, `decodeClientCheckpoint` throws `WireDecodeError`.
 
-A `WireDecodeError` with `code: "newer_format"` means a newer Articollab release saved the checkpoint, perhaps in another tab. Keep it until the app has a reader that understands it.
+A `WireDecodeError` with `code: "newer_format"` means a newer Articollab release saved the checkpoint, perhaps in another tab. With `code: "older_format"`, an older release saved it. Keep the draft in both cases: ask the user to reload for a newer one, and [recover an older one](upgrading.md#upgrading-from-026-to-027) with the release that saved it.
 
 If the checkpoint is readable and the user chooses to cancel the old batches, a server with `allowRejections` supports [`rejectPending()`](#cancel-a-range-of-pending-work) from a client that has not sent them yet.
 
