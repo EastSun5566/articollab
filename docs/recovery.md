@@ -139,6 +139,8 @@ Other clients still need these commits through normal ordered delivery or catch-
 
 ## Deploying a new schema
 
+Snapshots and checkpoints must contain every collection in the schema. A missing collection could mean the data is incomplete, even if no recent edit mentions it. For example, adding a `title` to a document that only had a `body` makes the old snapshot fail with `WireDecodeError`. Keep the original data and open it with the schema that wrote it. Raising the schema version does not change saved data.
+
 Raise the schema's [version](reference.md#schema-versions) when edits made by older code are no longer safe, for example when old code would write Map values without a field the new code needs:
 
 ```ts
@@ -171,27 +173,6 @@ On a mismatch the example releases the lock and leaves the draft in the store. L
 A `WireDecodeError` with `code: "newer_format"` means a newer Articollab release saved the checkpoint, perhaps in another tab. Keep it until the app has a reader that understands it.
 
 If the checkpoint is readable and the user chooses to cancel the old batches, a server with `allowRejections` supports [`rejectPending()`](#cancel-a-range-of-pending-work) from a client that has not sent them yet.
-
-### Add a collection
-
-Adding a collection to `defineDocument()` needs no version and no migration. Say your documents hold a `body`, and the app gains a title and [tables](tables.md):
-
-```ts
-const Note = defineDocument({
-  body: text({ embeds: { table: {} } }),
-  title: value("Untitled"),
-  ...tables.collections,
-});
-```
-
-A document stored before opens with the title `"Untitled"` and no tables. So does a page that kept an unsent draft: it sends the draft as usual.
-
-- **Deploy the server first.** A new page that connects to an older server stops with an error that names the missing collection. Open pages that run the old code keep working until someone changes the new collection; they then stop in `"failed"` with their unsent edits kept, and need a reload.
-- **Keep the first value.** After the deploy, do not change the initial value of an added `value()` or `counter()`: a page that was away since before the deploy would start from another value than the server.
-- **Older versions still restore.** [Restoring a version](sync.md#versions-and-restore) saved before leaves the added collection as it is.
-- **The old code cannot open the document any more** once the server has saved it. Keep a [backup](upgrading.md#restore-the-previous-deployment) to be able to go back.
-
-Removing or renaming a collection, or changing its kind, is not supported: the document no longer opens. To replace one, add a collection under a new name and copy the content with [`server.write()`](server-wire.md#write-from-the-server).
 
 ## Permanently retiring a writer
 

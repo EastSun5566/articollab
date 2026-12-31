@@ -464,6 +464,17 @@ describe("wire decoding", () => {
     assert.deepEqual(restored.snapshot().data.items.values, []);
   });
 
+  it("refuses missing snapshot data even after the last edit to that collection left history", () => {
+    const server = createServer(Board, { maxHistory: 1 });
+    server.write(({ meta }) => { meta.value = { status: "sent", nested: { enabled: true }, tags: [] }; });
+    server.write(({ body }) => { body.insert(0, "Later"); });
+    const saved = server.checkpoint();
+    const { meta: _meta, ...data } = saved.snapshot.data;
+    const snapshot = { ...saved.snapshot, data };
+    assertWireError(() => decodeSnapshot(Board, snapshot), "/data/meta");
+    assertWireError(() => decodeServerCheckpoint(Board, { ...saved, snapshot }), "/snapshot/data/meta");
+  });
+
   it("rejects missing, extra, sparse, unknown, and wrong-kind fields", () => {
     assertWireError(
       () => decodeClientBatch(Board, { seq: 1, baseSeq: 0, operations: [] }),

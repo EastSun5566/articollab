@@ -1,6 +1,6 @@
 import type { ElementId } from "articulated";
 import { copyJsonValue, jsonArray, jsonEquals, jsonPointer, jsonRecord, type JsonPathSegment } from "./json.ts";
-import { decodedCollectionStates, initialStates, replayPending, saveSnapshot } from "./state.ts";
+import { decodedCollectionStates, initialStates, replayPending } from "./state.ts";
 import { PendingReplayError } from "./conflict.ts";
 import { localBunchSeq, localBunchSeqReader } from "./namespace.ts";
 import { clientNumber } from "./client-id.ts";
@@ -992,30 +992,6 @@ function decodeCommitReason(input: unknown, path: readonly PathSegment[]): Commi
   });
 }
 
-/**
- * The document paths that saved snapshot data lacks: collections the schema gained since. Data with
- * none of the schema's paths is no older version of the document, so it fails instead.
- */
-function addedPaths(schemaPaths: readonly string[], data: WireRecord, path: readonly PathSegment[]): readonly string[] {
-  const added = schemaPaths.filter((documentPath) => !Object.hasOwn(data, documentPath));
-  if (added.length > 0 && added.length === schemaPaths.length) fail([...path, added[0]!], "field is required");
-  return added;
-}
-
-/** The collections of the schema that a decoded checkpoint's own snapshot lacked. */
-function addedSince(schema: DocumentSchema<SchemaShape>, checkpoint: WireRecord): ReadonlySet<string> {
-  const { data } = checkpoint.snapshot as { readonly data: object }; // oxlint-disable-line typescript/no-unsafe-type-assertion -- decodeSnapshotAt accepted it.
-  return new Set(Object.keys(schema.definition).filter((path) => !Object.hasOwn(data, path)));
-}
-
-/** A checkpoint whose snapshot lacks a collection holds no change to it, or the snapshot is incomplete. */
-function requireUnchanged(added: ReadonlySet<string>, operations: readonly { readonly path: string }[], path: readonly PathSegment[]): void {
-  if (added.size === 0) return;
-  for (const [index, operation] of operations.entries()) {
-    if (added.has(operation.path)) fail([...path, "operations", index, "path"], "names a collection that the snapshot lacks");
-  }
-}
-
 function decodeSnapshotAt<S extends SchemaShape>(
   schema: DocumentSchema<S>,
   input: unknown,
@@ -1034,10 +1010,7 @@ function decodeSnapshotAt<S extends SchemaShape>(
   const dataPath = [...path, "data"];
   const dataRecord = decodeRecord(record.data, dataPath, "Snapshot data");
   const schemaPaths = Object.keys(schema.definition);
-  requireFields(dataRecord, dataPath, [], schemaPaths);
-  // A collection the schema gained since the snapshot was saved starts as in a new document.
-  const added = addedPaths(schemaPaths, dataRecord, dataPath);
-  const source: WireRecord = added.length === 0 ? dataRecord : { ...saveSnapshot<S>(initialStates(schema, undefined), 0).data, ...dataRecord };
+  requireExactFields(dataRecord, dataPath, schemaPaths);
 
   const data = Object.freeze(
     Object.fromEntries(
@@ -1045,7 +1018,7 @@ function decodeSnapshotAt<S extends SchemaShape>(
         documentPath,
         decodeSnapshotCollection(
           schema.definition[documentPath]!,
-          source[documentPath],
+          dataRecord[documentPath],
           [...dataPath, documentPath]
         ),
       ])
@@ -1058,10 +1031,7 @@ function decodeSnapshotAt<S extends SchemaShape>(
   });
 }
 
-/**
- * Decodes a parsed document snapshot before hydrating a client. A snapshot saved before the schema
- * gained a collection has that collection as in a new document.
- */
+/** Decodes a parsed document snapshot before hydrating a client. */
 export function decodeSnapshot<S extends SchemaShape>(
   schema: DocumentSchema<S>,
   input: unknown
@@ -1124,15 +1094,13 @@ export function decodeClientCheckpoint<S extends SchemaShape>(
   const allocationRecord = decodeRecord(
     record.lastBunchSeqs, ["lastBunchSeqs"], "Bunch sequences"
   );
-  const added = addedSince(schema, record);
-  requireFields(allocationRecord, ["lastBunchSeqs"], allocationPaths.filter((path) => !added.has(path)), allocationPaths);
-  for (const [index, batch] of pendingBatches.entries()) requireUnchanged(added, batch.operations, ["pendingBatches", index]);
+  requireExactFields(allocationRecord, ["lastBunchSeqs"], allocationPaths);
   const allocations = Object.freeze(
     Object.fromEntries(
       allocationPaths.map((path) => [
         path,
         decodeSafeInteger(
-          added.has(path) ? allocationRecord[path] ?? 0 : allocationRecord[path],
+          allocationRecord[path],
           ["lastBunchSeqs", path],
           "Last bunch sequence",
           0
@@ -1416,11 +1384,6 @@ export function decodeServerCheckpoint<S extends SchemaShape>(
         before += entry.replay.batch.seq;
       }
     }
-  }
-  const added = addedSince(schema, record);
-  for (const [index, commit] of history.entries()) requireUnchanged(added, commit.operations, ["history", index]);
-  for (const [index, { replay }] of clients.entries()) {
-    if (replay !== null) requireUnchanged(added, replay.commit.operations, ["clients", index, "replay", "commit"]);
   }
   const decoded: ServerCheckpoint<S> = Object.freeze({
     ...formatField(history, clients),
