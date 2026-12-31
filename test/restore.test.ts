@@ -197,7 +197,7 @@ describe("restoreSnapshot", () => {
     const Other = defineDocument({ count: value(0) });
     const other = createServer(Other).snapshot();
     assert.throws(() => { restoreSnapshot(a, other); }, WireDecodeError);
-    assert.throws(() => { restoreFrom(a, createClient(Other, { clientId: "o", snapshot: other, onBatch() {} })); }, TypeError);
+    assert.throws(() => { restoreFrom(a, createClient(Other, { clientId: "o", snapshot: other, onBatch() {} }), other); }, TypeError);
     assert.throws(() => { restoreSnapshot({ state: {} } as unknown as typeof a, createServer(Board).snapshot()); }, TypeError); // oxlint-disable-line typescript/no-unsafe-type-assertion -- Not a client on purpose.
   });
 

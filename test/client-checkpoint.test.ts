@@ -638,16 +638,16 @@ describe("client checkpoint decoding", () => {
     const again = decodeClientCheckpoint(Same, checkpoint);
     assert.notEqual(again, checkpoint);
     assert.deepEqual(again, checkpoint);
-    const Wider = defineDocument({ count: value(0), items: list<string>(), body: text(), title: value("") });
-    assert.throws(() => decodeClientCheckpoint(Wider, checkpoint), WireDecodeError);
-    assert.throws(() => createClient(Wider, {
+    const Other = defineDocument({ count: value(0), items: list<string>(), title: value("") });
+    assert.throws(() => decodeClientCheckpoint(Other, checkpoint), WireDecodeError);
+    assert.throws(() => createClient(Other, {
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A checkpoint decoded for another schema must be checked again at runtime.
-      clientId: "client-1", checkpoint: checkpoint as unknown as ClientCheckpoint<typeof Wider.definition>, onBatch: () => {},
+      clientId: "client-1", checkpoint: checkpoint as unknown as ClientCheckpoint<typeof Other.definition>, onBatch: () => {},
     }), WireDecodeError);
 
     const saved = decodeServerCheckpoint(Board, JSON.parse(JSON.stringify(server.checkpoint())));
     assert.equal(decodeServerCheckpoint(Board, saved), saved);
-    assert.throws(() => decodeServerCheckpoint(Wider, saved), WireDecodeError);
+    assert.throws(() => decodeServerCheckpoint(Other, saved), WireDecodeError);
     assert.throws(() => decodeClientCheckpoint(Board, saved), WireDecodeError);
     assert.throws(() => decodeServerCheckpoint(Board, checkpoint), WireDecodeError);
   });

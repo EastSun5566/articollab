@@ -131,7 +131,7 @@ The entrypoint also exports these types, grouped by role rather than implementat
 
 #### Schemas
 
-- Schema paths are fixed, nonempty strings from `defineDocument()`. There are no nested collections and no schema migration; a [version](#schema-versions) turns away writers on another schema.
+- Schema paths are fixed, nonempty strings from `defineDocument()`. There are no nested collections and no schema migration, but a stored document can [gain a collection](recovery.md#add-a-collection); a [version](#schema-versions) turns away writers on another schema.
 - `value(0)` infers `Value<number>`, not a literal zero.
 - TypeScript types do not check incoming JSON at runtime; payload schemas do.
 
@@ -852,7 +852,8 @@ An operation that is well formed but cannot apply to the current state is a coll
 | Counter, `counterMap()` | see [Counter](#counter-and-countermap) |
 
 - ID ranges keep tombstones.
-- Snapshot paths must match the schema, the watermark must be a non-negative safe integer, and List and Text visible counts must match their payloads.
+- `decodeSnapshot()` and the checkpoint decoders refuse a path the schema does not have. A path the data lacks starts as in a new document, unless the data has no path of the schema, or has a pending edit or a commit in its history that changes the missing one. `createClient({ snapshot })` takes a decoded snapshot, with every path. A sync client also refuses a server whose document lacks one.
+- The watermark must be a non-negative safe integer, and List and Text visible counts must match their payloads.
 - Your application must hand over from snapshot to later commits without a gap.
 
 **Text snapshot boundaries:** `surrogateBoundaries?: readonly number[]` keeps adjacent surrogate halves that are separate Text elements apart.
