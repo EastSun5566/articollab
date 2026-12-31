@@ -192,12 +192,23 @@ describe("restoreSnapshot", () => {
     assert.equal(a.state.title.value, "Kept");
   });
 
+  it("leaves local work untouched when a version is missing a collection", () => {
+    const { a, server, outbox } = network();
+    const { title: _title, ...data } = server.snapshot().data;
+    a.state.title.value = "Named";
+    a.state.body.insert(0, "Draft");
+    const before = a.checkpoint();
+    assert.throws(() => restoreSnapshot(a, { serverSeq: 0, data }), WireDecodeError);
+    assert.deepEqual(a.checkpoint(), before);
+    assert.equal(outbox.length, 2);
+  });
+
   it("refuses a snapshot of another schema and an object that is not a client", () => {
     const { a } = network();
     const Other = defineDocument({ count: value(0) });
     const other = createServer(Other).snapshot();
     assert.throws(() => { restoreSnapshot(a, other); }, WireDecodeError);
-    assert.throws(() => { restoreFrom(a, createClient(Other, { clientId: "o", snapshot: other, onBatch() {} }), other); }, TypeError);
+    assert.throws(() => { restoreFrom(a, createClient(Other, { clientId: "o", snapshot: other, onBatch() {} })); }, TypeError);
     assert.throws(() => { restoreSnapshot({ state: {} } as unknown as typeof a, createServer(Board).snapshot()); }, TypeError); // oxlint-disable-line typescript/no-unsafe-type-assertion -- Not a client on purpose.
   });
 
