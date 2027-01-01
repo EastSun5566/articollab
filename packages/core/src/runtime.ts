@@ -2204,8 +2204,14 @@ export class ServerDocument<S extends SchemaShape> {
       if (!operations.some((operation) => operation.path === path && "copyOf" in operation) &&
         !this.retainedAfter(batch.baseSeq, watermark).commits.some(({ copies }) => copies?.some((copy) => copy.path === path))) continue;
       checkOperationPayloads(this.definition, operations);
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Only Texts hold cells.
-      followed = this.concurrentWith(batch, watermark, this.authoritativeStates)?.followMoves(path as unknown as TextPath<S>, followed) ?? followed;
+      try {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Only Texts hold cells.
+        followed = this.concurrentWith(batch, watermark, this.authoritativeStates)?.followMoves(path as unknown as TextPath<S>, followed) ?? followed;
+      } catch (error) {
+        // They do not apply: as sent, they are refused or fail where those of any other batch do.
+        if (!(error instanceof CollectionConflictError || error instanceof InvertedMarkError)) throw error;
+        return operations;
+      }
     }
     return followed === operations ? operations : freezeOperations<DocumentOperation<S>>(followed);
   }

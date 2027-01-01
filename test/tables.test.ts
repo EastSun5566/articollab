@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  createClient, createServer, createUndoManager, defineActions, defineDocument, restoreSnapshot, text,
+  CollectionConflictError, createClient, createServer, createUndoManager, defineActions, defineDocument, restoreSnapshot, text,
   type ClientBatch, type DocumentOperation, type JsonValue, type PayloadSchema, type ServerDocument, type ServerResolver,
 } from "@articollab/core";
 import { defineTables } from "@articollab/core/tables";
@@ -366,6 +366,32 @@ describe("a table with several writers", () => {
       assert.equal(changed, 1);
       assert.equal(connect(server).table.text("1", "a"), "onetwo");
     }
+  });
+
+  it("handles a join that does not apply as it does other batches", () => {
+    let refuse = false;
+    const server = createNote(["1"], ["a"], ({ batch }) => (refuse ? [] : batch.operations)), ann = connect(server), bob = connect(server);
+    ann.table.setText("1", "a", "two");
+    bob.table.setText("1", "a", "one");
+    sync(ann, bob);
+    const { serverSeq } = server.snapshot(), clientId = server.openClient();
+    ann.table.setText("1", "a", "onetwo");
+    ann.send();
+    const from = { bunchId: JSON.stringify([clientId, "tableCells", 1]), counter: 0 };
+    const join = (seq: number): ClientBatch<DocumentOperation<Shape>> => ({
+      clientId, seq, baseSeq: serverSeq, operations: [
+        { type: "text/insert", path: "tableCells", before: null, id: from, value: "x" },
+        // No one ever made the element it deletes.
+        { type: "text/delete", path: "tableCells", ranges: [{ start: { ...from, counter: 9 }, count: 1 }] },
+        { type: "text/insert", path: "tableCells", before: null, id: { ...from, counter: 1 }, value: "y", copyOf: [{ offset: 0, start: { ...from, counter: 9 }, count: 1 }] },
+      ],
+    });
+    assert.throws(() => server.receive(join(1)), CollectionConflictError);
+    assert.deepEqual(server.receive({ ...join(1), action: { name: "removed", args: null } }).commit.operations, []);
+    refuse = true;
+    assert.deepEqual(server.receive(join(2)).commit.operations, [], "the resolver can still refuse it");
+    sync(ann, bob);
+    assert.deepEqual(bob.table.toArray(), [["onetwo"]]);
   });
 
   it("keeps a new cell whole that is sent after a join whose line break another writer deleted", () => {
