@@ -4,7 +4,7 @@ export { isJsonObject, jsonEquals, validateJsonValue } from "./json.ts";
 export { integerOption } from "./options.ts";
 export { checkPayload } from "./payload.ts";
 export { checkUser } from "./schema.ts";
-export { restoreFrom } from "./restore.ts";
+export { loadVersion, restoreFrom } from "./restore.ts";
 export { shownInCell, isTableId, startCellRun } from "./table-helpers.ts";
 export { CELL } from "./schema.ts";
 export { collectionSchema, textVersion } from "./versions.ts";

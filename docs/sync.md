@@ -255,7 +255,7 @@ With a host, call `host.restore(id, snapshot)` for a document. If the document [
 - **Checked by `resolve`.** The server's policy checks the restore like any writer's batch, so a policy that drops or rewrites operations applies to it too.
 - **Concurrent edits merge.** It runs in the write queue. Edits that writers send meanwhile, or that an offline writer sends later, merge with it.
 - **Identity.** Text and List elements that both the document and the version hold keep their identity, so cursors and selections in unchanged text stay in place. Elements deleted since the version are inserted again as new elements.
-- **Same schema.** A snapshot of another schema rejects with `WireDecodeError`. Restore a version with the schema it was saved with.
+- **Same schema.** A snapshot of another schema rejects with `WireDecodeError`. One from before you [added a collection](recovery.md#add-a-collection) restores the rest and leaves that collection as it is.
 
 To restore from a client instead, call [`restoreSnapshot(doc, snapshot)`](reference.md#restore-a-snapshot): it makes the same edits as one batch of that writer. The [rich text example](https://github.com/EastSun5566/articollab/blob/main/examples/README.md#save-and-restore-versions) saves, previews and restores versions.
 

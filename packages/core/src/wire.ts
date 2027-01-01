@@ -1,6 +1,6 @@
 import type { ElementId } from "articulated";
 import { copyJsonValue, jsonArray, jsonEquals, jsonPointer, jsonRecord, type JsonPathSegment } from "./json.ts";
-import { decodedCollectionStates, initialStates, replayPending } from "./state.ts";
+import { decodedCollectionStates, initialStates, replayPending, saveSnapshot } from "./state.ts";
 import { PendingReplayError } from "./conflict.ts";
 import { localBunchSeq, localBunchSeqReader } from "./namespace.ts";
 import { clientNumber } from "./client-id.ts";
@@ -12,11 +12,12 @@ import {
   type ListSnapshotData,
   type SavedIdRange,
 } from "./list.ts";
-import type {
-  CollectionSchema,
-  DocumentSchema,
-  JsonValue,
-  SchemaShape,
+import {
+  savedSchema,
+  type CollectionSchema,
+  type DocumentSchema,
+  type JsonValue,
+  type SchemaShape,
 } from "./schema.ts";
 import { isMapOperation, MapState, mapUpdateFieldConflict, updateChecksOrChanges, type MapSnapshotData } from "./map.ts";
 import { CounterMapState, type CounterMapSnapshotData } from "./counter.ts";
@@ -1017,7 +1018,12 @@ function decodeSnapshotAt<S extends SchemaShape>(
   });
 }
 
-/** Decodes a parsed document snapshot before hydrating a client. */
+/** A snapshot decoded with `savedSchema()`, with the collections it lacks as in a new document. */
+function withAdded<S extends SchemaShape>(schema: DocumentSchema<S>, { serverSeq, data }: DocumentSnapshot<S>): DocumentSnapshot<S> {
+  return Object.freeze({ serverSeq, data: Object.freeze({ ...saveSnapshot<S>(initialStates(schema, undefined), 0).data, ...data }) });
+}
+
+/** Decodes a parsed document snapshot before hydrating a client. It must hold every collection. */
 export function decodeSnapshot<S extends SchemaShape>(
   schema: DocumentSchema<S>,
   input: unknown
@@ -1042,6 +1048,18 @@ export function decodeClientCheckpoint<S extends SchemaShape>(
   if (typeof input === "object" && input !== null && decodedClientCheckpoints.get(input) === schema) return input as ClientCheckpoint<S>;
   const record = decodeRecord(input, [], "Client checkpoint");
   checkFormat(record);
+  const saved = savedSchema(schema, record.snapshot);
+  if (saved !== schema) {
+    const checkpoint = decodeClientCheckpoint(saved, input);
+    const none = Object.entries(schema.definition).flatMap(([path, { kind }]) => kind === "list" || kind === "text" ? [[path, 0]] : []);
+    const completed: ClientCheckpoint<S> = Object.freeze({
+      ...checkpoint, snapshot: withAdded(schema, checkpoint.snapshot),
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- One counter for each List and Text of the schema.
+      lastBunchSeqs: Object.freeze({ ...Object.fromEntries(none), ...checkpoint.lastBunchSeqs }) as ClientCheckpoint<S>["lastBunchSeqs"],
+    });
+    decodedClientCheckpoints.set(completed, schema);
+    return completed;
+  }
   requireExactFields(record, [], ["format", "clientId", "snapshot", "lastLocalSeq", "pendingBatches", "lastBunchSeqs"]);
   const clientId = decodeString(record.clientId, ["clientId"], "Client id", true);
   const snapshot = decodeSnapshotAt(schema, record.snapshot, ["snapshot"]);
@@ -1264,6 +1282,13 @@ export function decodeServerCheckpoint<S extends SchemaShape>(
   if (typeof input === "object" && input !== null && decodedServerCheckpoints.get(input) === schema) return input as ServerCheckpoint<S>;
   const record = decodeRecord(input, [], "Server checkpoint");
   checkFormat(record);
+  const saved = savedSchema(schema, record.snapshot);
+  if (saved !== schema) {
+    const checkpoint = decodeServerCheckpoint(saved, input);
+    const completed: ServerCheckpoint<S> = Object.freeze({ ...checkpoint, snapshot: withAdded(schema, checkpoint.snapshot) });
+    decodedServerCheckpoints.set(completed, schema);
+    return completed;
+  }
   requireExactFields(record, [], ["format", "snapshot", "lastClientNumber", "clients", "history"]);
   const snapshot = decodeSnapshotAt(schema, record.snapshot, ["snapshot"]);
   const lastClientNumber = decodeSafeInteger(

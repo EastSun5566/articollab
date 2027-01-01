@@ -5,7 +5,7 @@ import { RuntimeList } from "./list.ts";
 import { RuntimeMap } from "./map.ts";
 import { attributeValue, type TextAttributes } from "./marks.ts";
 import { clientSchemas, createClient, type ClientDocument, type Value } from "./runtime.ts";
-import type { JsonValue, SchemaShape } from "./schema.ts";
+import { savedSchema, type DocumentSchema, type JsonValue, type SchemaShape } from "./schema.ts";
 import { RuntimeText } from "./text.ts";
 import { decodeSnapshot } from "./wire.ts";
 
@@ -195,29 +195,41 @@ function restoreText(text: RuntimeText, target: RuntimeText): void {
  * they are inserted again as new elements. Does nothing when the state already reads as `snapshot`.
  *
  * `snapshot` is what `server.snapshot()` returns, as an object or after a JSON round trip. It is
- * checked against `doc`'s schema and throws `WireDecodeError` if it does not match.
+ * checked against `doc`'s schema and throws `WireDecodeError` if it does not match. A collection that
+ * the schema names in `added` and the snapshot lacks stays as it is.
  */
 export function restoreSnapshot<S extends SchemaShape>(doc: ClientDocument<S>, snapshot: unknown): void {
   const schema = clientSchemas.get(doc);
   if (schema === undefined) throw new TypeError("restoreSnapshot needs a ClientDocument");
-  restoreFrom(doc, createClient(schema, { clientId: "restore", snapshot: decodeSnapshot(schema, snapshot), onBatch() {} }));
+  restoreFrom(doc, loadVersion(schema, snapshot));
 }
 
 /**
- * Internal, for sync adapters: `restoreSnapshot` with the snapshot already loaded as a client of the
- * same schema, so that one version can be restored more than once without decoding it again.
+ * Internal, for sync adapters: a saved version as a client to restore from, without the collections
+ * added to the schema since. It throws `WireDecodeError` as `restoreSnapshot` does.
+ */
+export function loadVersion<S extends SchemaShape>(schema: DocumentSchema<S>, snapshot: unknown): ClientDocument<S> {
+  const saved = savedSchema(schema, snapshot);
+  return createClient(saved, { clientId: "restore", snapshot: decodeSnapshot(saved, snapshot), onBatch() {} });
+}
+
+/**
+ * Internal, for sync adapters: `restoreSnapshot` with the snapshot already loaded by `loadVersion`,
+ * so that one version can be restored more than once without decoding it again.
  */
 export function restoreFrom<S extends SchemaShape, T extends SchemaShape>(doc: ClientDocument<S>, target: ClientDocument<T>): void {
-  const schema = clientSchemas.get(doc);
-  if (schema === undefined || clientSchemas.get(target) !== schema) throw new TypeError("restoreFrom needs two clients of one schema");
+  const definition = clientSchemas.get(doc)?.definition, saved = clientSchemas.get(target)?.definition;
+  if (definition === undefined || saved === undefined || Object.entries(saved).some(([path, descriptor]) => definition[path] !== descriptor)) {
+    throw new TypeError("restoreFrom needs two clients of one schema");
+  }
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Every document path holds one runtime collection.
   const collections = doc.state as unknown as Readonly<Record<string, Collection>>;
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The same schema, so the same collection at each path.
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The same descriptors, so the same kind of collection at each path it holds.
   const wanted = target.state as unknown as Readonly<Record<string, Collection>>;
   doc.transact(() => {
-    for (const path of Object.keys(schema.definition)) {
+    for (const path of Object.keys(saved)) {
       const current = collections[path]!, goal = wanted[path]!;
-      // Both documents have the same schema, so `goal` is the same kind of collection as `current`.
+      // Both have the same descriptor, so `goal` is the same kind of collection as `current`.
       if (current instanceof RuntimeList) {
         if (goal instanceof RuntimeList) restoreList(current, goal);
       } else if (current instanceof RuntimeText) {

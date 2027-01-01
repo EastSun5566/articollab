@@ -16,7 +16,7 @@ Import from `"@articollab/core"`, [`defineTables()`](#tables) from `"@articollab
 
 | API | Purpose |
 | --- | --- |
-| `defineDocument(definition, options?)`, `value(initialValue)`, `list<T>()`, `text(options?)`, `map<T>()`, `counter(initialValue = 0)`, `counterMap()` | Fixed typed schema; property keys are wire paths. `options.version` gives it a [version](#schema-versions), and `options.user` says [what a user is](#the-user). List, Text, Map and `counterMap()` start empty. `text({ marks, blocks, embeds })` lists the marks, paragraph attributes and embedded objects a Text accepts. |
+| `defineDocument(definition, options?)`, `value(initialValue)`, `list<T>()`, `text(options?)`, `map<T>()`, `counter(initialValue = 0)`, `counterMap()` | Fixed typed schema; property keys are wire paths. `options.version` gives it a [version](#schema-versions), `options.user` says [what a user is](#the-user), and `options.added` names [added collections](#added-collections). List, Text, Map and `counterMap()` start empty. `text({ marks, blocks, embeds })` lists the marks, paragraph attributes and embedded objects a Text accepts. |
 | `SchemaVersionError` | Thrown by `server.receive()` for a batch made under another [schema version](#schema-versions). |
 | `value(initialValue, schema)`, `list(schema)`, `map(schema)`, `PayloadValidationError` | Validate every written payload with a Standard Schema, locally and on the server; the payload type comes from the schema. |
 | `createClient(schema, options)` | Requires nonempty `clientId` and `onBatch`; optional `snapshot` or `checkpoint`, never both, and `user`, for the page's run of [actions](#the-user). |
@@ -131,7 +131,7 @@ The entrypoint also exports these types, grouped by role rather than implementat
 
 #### Schemas
 
-- Schema paths are fixed, nonempty strings from `defineDocument()`. There are no nested collections and no schema migration; a [version](#schema-versions) turns away writers on another schema.
+- Schema paths are fixed, nonempty strings from `defineDocument()`. There are no nested collections. A schema can gain [added collections](#added-collections), without any other migration; a [version](#schema-versions) turns away writers on another schema.
 - `value(0)` infers `Value<number>`, not a literal zero.
 - TypeScript types do not check incoming JSON at runtime; payload schemas do.
 
@@ -144,6 +144,16 @@ The entrypoint also exports these types, grouped by role rather than implementat
 - A retry of the batch the server processed last still returns its original result. `server.reject()` does not check the version, so trusted code can cancel such a batch.
 - Readers are not checked: an older client can still receive commits, and is stopped at its first edit.
 - Upgrade the server first: the older server refuses batches with a version as invalid. See [Deploying a new schema](recovery.md#deploying-a-new-schema).
+
+#### Added collections
+
+`defineDocument(definition, { added })` names the collections that data saved before may lack. A name that is not in the definition throws `TypeError`.
+
+- `decodeClientCheckpoint` and `decodeServerCheckpoint` return a named collection that the snapshot lacks as in a new document. So do `createClient`, `createServer` and the sync adapter, which decode what they restore. Saved again, the data holds it.
+- They throw `WireDecodeError` when the rest of that data names the collection: an operation in history, in a retry entry or in a pending batch, or a counter in `lastBunchSeqs`.
+- `restoreSnapshot`, `handler.restore` and `host.restore` leave the document's collection as it is.
+- `decodeSnapshot` refuses a snapshot that lacks any collection, named or not. So a client refuses what a server on the older schema sends.
+- `added` is not sent or saved. See [Add a collection](recovery.md#add-a-collection).
 
 #### The user
 
