@@ -107,6 +107,14 @@ describe("a collection named in added", () => {
     assert.throws(() => decodeSnapshot(After, { serverSeq: 1, data: untitled }), fails("/data/title"));
   });
 
+  it("may be every collection of the document", () => {
+    const All = defineDocument({ title: value("Untitled") }, { added: ["title"] });
+    const doc = createClient(All, { clientId: "a", onBatch() {} });
+    doc.state.title.value = "Named";
+    restoreSnapshot(doc, { serverSeq: 0, data: {} });
+    assert.equal(doc.state.title.value, "Named");
+  });
+
   it("opens from a server store, and is saved with its changes", async (t) => {
     const directory = await mkdtemp(join(tmpdir(), "articollab-added-"));
     t.after(() => rm(directory, { recursive: true, force: true }));

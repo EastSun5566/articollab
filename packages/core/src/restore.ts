@@ -218,8 +218,8 @@ export function loadVersion<S extends SchemaShape>(schema: DocumentSchema<S>, sn
  * so that one version can be restored more than once without decoding it again.
  */
 export function restoreFrom<S extends SchemaShape, T extends SchemaShape>(doc: ClientDocument<S>, target: ClientDocument<T>): void {
-  const definition = clientSchemas.get(doc)?.definition, saved = Object.entries(clientSchemas.get(target)?.definition ?? {});
-  if (definition === undefined || saved.length === 0 || saved.some(([path, descriptor]) => definition[path] !== descriptor)) {
+  const definition = clientSchemas.get(doc)?.definition, saved = clientSchemas.get(target)?.definition;
+  if (definition === undefined || saved === undefined || Object.entries(saved).some(([path, descriptor]) => definition[path] !== descriptor)) {
     throw new TypeError("restoreFrom needs two clients of one schema");
   }
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Every document path holds one runtime collection.
@@ -227,7 +227,7 @@ export function restoreFrom<S extends SchemaShape, T extends SchemaShape>(doc: C
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The same descriptors, so the same kind of collection at each path it holds.
   const wanted = target.state as unknown as Readonly<Record<string, Collection>>;
   doc.transact(() => {
-    for (const [path] of saved) {
+    for (const path of Object.keys(saved)) {
       const current = collections[path]!, goal = wanted[path]!;
       // Both have the same descriptor, so `goal` is the same kind of collection as `current`.
       if (current instanceof RuntimeList) {
