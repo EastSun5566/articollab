@@ -53,11 +53,16 @@ The size follows the number of separate edits, not the number of deleted charact
 
 **Finding a Map's values by a field.** Going through a Map to find the cards of a column or the files of a folder takes longer as the Map grows, and a tree does it once per folder. Use an [index](collections.md#group-and-order-the-keys): with 10,000 cards in three columns, moving a card and reading its column again takes about 0.2 ms. The first read of an index takes about 15 ms.
 
-**Text with many scattered deletions.** A Text keeps every deleted character's ID, so later edits can be placed correctly. When deletions are scattered, typing slows down. In the table above, at 8,192 characters, typing is about 100 times slower when every other character was deleted than when one block was deleted, and the gap grows with the document. This happens with long, heavily edited documents. Splitting one very long Text into several, such as one per section, keeps each part smaller.
+**Text with many scattered deletions.** A Text keeps every deleted character's ID, so later edits can be placed correctly. When deletions are scattered, typing slows down, until the server [drops the deleted IDs](sync.md#clean-documents-edited-for-years). In the table above, at 8,192 characters, typing is about 100 times slower when every other character was deleted than when one block was deleted, and the gap grows with the document. This happens with long, heavily edited documents. Splitting one very long Text into several, such as one per section, keeps each part smaller.
 
 **Restoring a checkpoint.** Pass the object `decodeClientCheckpoint` or `decodeServerCheckpoint` returned straight to `createClient` or `createServer`. They then skip checking it again. A copy of it, even an identical one, is checked again, which doubles the time. Articollab 0.17.1 and earlier check every checkpoint twice, which makes restoring take about twice as long and briefly holds two copies of its state in memory.
 
-**Documents edited for years.** Ordinary writing rarely needs anything: rewriting the page above 40 times over adds about 20 ms to opening it. Compress snapshots when you send them, which makes them about 16 times smaller. If a document still gets too large, split it into several documents, such as one per chapter, and open only the ones on screen. Articollab does not remove old IDs, because an edit made offline may still be placed next to them.
+**Documents edited for years.** Ordinary writing rarely needs anything: rewriting the page above 40 times over adds about 20 ms to opening it. Compress snapshots when you send them, which makes them about 16 times smaller. If a document still gets too large, let the server [drop the deleted IDs](sync.md#clean-documents-edited-for-years), or split it into several documents, such as one per chapter, and open only the ones on screen. Dropping them halved a page typed with ordinary corrections, and cut one edited at random places to a fifth:
+
+| 20,000 edits | Checkpoint without history | Open it in a server |
+| --- | ---: | ---: |
+| Typing with corrections | 326 KB → 167 KB | 5.9 ms → 3.2 ms |
+| At random places, with 2,000 characters left | 770 KB → 145 KB | 15 ms → 2.9 ms |
 
 **Saved size.** Checkpoints are JSON with repeated field names, and gzip makes them about 19 times smaller. Restoring takes about the same time either way, because decoding takes most of it. Compress checkpoints in your store if storage or transfer size matters.
 

@@ -23,7 +23,7 @@ import {
   checkUser,
 } from "@articollab/core/adapter";
 import {
-  READ_ONLY, READ_ONLY_MESSAGE, SCHEMA_VERSION, SCHEMA_VERSION_MESSAGE, WATERMARK_AHEAD, WATERMARK_AHEAD_MESSAGE,
+  HISTORY_GAP, HISTORY_GAP_MESSAGE, READ_ONLY, READ_ONLY_MESSAGE, SCHEMA_VERSION, SCHEMA_VERSION_MESSAGE, WATERMARK_AHEAD, WATERMARK_AHEAD_MESSAGE,
 } from "./errors.ts";
 import { bodyTooLarge, DEFAULT_MAX_BODY_SIZE, readBody } from "./http-body.ts";
 import { protocolRefusal } from "./protocol.ts";
@@ -286,7 +286,7 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
     return closing === undefined ? serialize(work) : Promise.resolve(failure(503, CLOSED));
   }
   /** Writes waiting for their group to run. */
-  let writes: { readonly kind: "submit" | "reject"; readonly batch: ClientBatch<DocumentOperation<S>>; readonly user: unknown; readonly resolve: (reply: Reply) => void }[] = [];
+  let writes: { readonly kind: "submit" | "reject"; readonly batch: ClientBatch<DocumentOperation<S>>; readonly user: unknown; readonly watermark: number | undefined; readonly resolve: (reply: Reply) => void }[] = [];
   /**
    * Applies every write that arrived before this group started, then saves once and pushes: writes
    * that arrive while a save runs share the next one. Runs in the queue, so reads see only saved commits.
@@ -299,8 +299,13 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
       // A retry can replay a commit made earlier in this group. Both requests depend on this save.
       const beforeGroup = readServerSequence(server);
       const unsaved: number[] = [];
-      for (const { kind, batch, user } of group) {
+      for (const { kind, batch, user, watermark } of group) {
         if (failed) { replies.push(failure(503, STORAGE_FAILED)); continue; }
+        // Made before a cleaning, for example: the writer rebases, and sends it again as it is then.
+        if (watermark !== undefined && server.commitsSince(watermark) === null) {
+          replies.push({ status: 409, body: { error: HISTORY_GAP_MESSAGE, code: HISTORY_GAP } });
+          continue;
+        }
         try {
           const { commit } = kind === "reject" ? server.reject(batch) : server.receive(batch, { user });
           if (commit.serverSeq > beforeGroup) unsaved.push(replies.length);
@@ -478,7 +483,7 @@ export function createSyncHandler<S extends SchemaShape, U = unknown>(
       const { user } = writer;
       if (closing !== undefined) return failure(503, CLOSED);
       return new Promise<Reply>((resolve) => {
-        writes.push({ kind, batch, user, resolve });
+        writes.push({ kind, batch, user, watermark, resolve });
         // The first write of a group queues it; the rest join until it starts.
         if (writes.length === 1) void serialize(applyWrites);
       });

@@ -425,7 +425,7 @@ function* idsInRange(
 
 /** Internal persistent state for one Text collection. */
 export class TextState {
-  private readonly idList: IdList;
+  readonly idList: IdList;
   private readonly valueStore: TextValues;
   /** Formatting marks in application order. */
   readonly marks: readonly TextMark[];

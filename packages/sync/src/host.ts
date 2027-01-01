@@ -1,5 +1,5 @@
 import {
-  createServer, type DocumentOperation, type DocumentSchema, type SchemaShape, type ServerCommit, type ServerDocument,
+  createServer, type Cursor, type CursorRange, type DocumentOperation, type DocumentSchema, type SchemaShape, type ServerCommit, type ServerDocument,
 } from "@articollab/core";
 import { integerOption } from "@articollab/core/adapter";
 
@@ -47,12 +47,20 @@ export interface SyncHostOptions<S extends SchemaShape, U = undefined>
   /** Milliseconds a document stays open with no request, event stream or socket. Default 60000. */
   readonly idleTimeout?: number;
   /**
+   * Whether to clean a document nobody has used for `idleTimeout`, before unloading it, with
+   * `server.clean()`: once at least 1000 ranges of deleted IDs would go. Pass a function that returns
+   * the cursors and ranges your app keeps outside the document, such as comments in a database, or
+   * `true` when it keeps none. The document is not available until the function resolves; if it
+   * throws, the document is not cleaned. Default false.
+   */
+  readonly clean?: boolean | ((id: string) => Iterable<Cursor | CursorRange> | Promise<Iterable<Cursor | CursorRange>>);
+  /**
    * Documents loaded at once, counting those still closing. At the limit, opening another waits for a
    * closing one, or unloads the least recently used idle one first. Default 1000.
    */
   readonly maxDocuments?: number;
   /**
-   * Reports document open, close, save, writer registration and batch failures.
+   * Reports document open, clean, close, save, writer registration and batch failures.
    * Unexpected errors in HTTP requests, socket messages and write groups also go here.
    * Save errors carry the original failure in `cause`. A document held at a known address is handled as routing.
    */
@@ -113,6 +121,8 @@ export interface SyncHost<S extends SchemaShape> {
 const DOCUMENT_ID = /^[A-Za-z0-9._~-]{1,200}$/;
 const MAX_WAITING_MESSAGES = 64;
 const MAX_WAITING_BYTES = 4 * 1024 * 1024;
+/** About 85 KB of a checkpoint. Each page that comes back after a cleaning downloads the document. */
+const CLEAN_RANGES = 1000;
 const HOST_CLOSING = "The host is closing";
 const encoder = new TextEncoder();
 
@@ -169,10 +179,11 @@ type Refusal = "unknown" | "full" | "closing";
  */
 export function createSyncHost<S extends SchemaShape, U = unknown>(schema: DocumentSchema<S, U>, options: SyncHostOptions<S, U>): SyncHost<S> {
   const {
-    open, authorizeDocument, authorize, registered, documentId = defaultDocumentId, onError, forward,
+    open, authorizeDocument, authorize, registered, documentId = defaultDocumentId, onError, forward, clean = false,
     idleTimeout: idleOption = 60_000, maxDocuments: maxOption = 1000, ...handlerOptions
   } = options;
   if (typeof open !== "function") throw new TypeError("open must be a function");
+  if (typeof clean !== "boolean" && typeof clean !== "function") throw new TypeError("clean must be a boolean or a function");
   const idleTimeout = integerOption(idleOption, "idleTimeout", 0);
   const maxDocuments = integerOption(maxOption, "maxDocuments", 1);
   const maxBodySize = handlerOptions.maxBodySize ?? DEFAULT_MAX_BODY_SIZE;
@@ -190,7 +201,11 @@ export function createSyncHost<S extends SchemaShape, U = unknown>(schema: Docum
 
   const idle = (entry: Entry<S>) => entry.state === "open" && entry.holds === 0 && entry.busy === 0;
 
-  function unload(entry: Entry<S>): Promise<void> {
+  /**
+   * With `unused`, because nobody uses the document, it is cleaned first. Not after a failed save, nor
+   * when the host closes: its pages are still there, and would all download their documents.
+   */
+  function unload(entry: Entry<S>, unused = false): Promise<void> {
     if (entry.closed !== undefined) return entry.closed;
     entry.state = "closing";
     clearTimeout(entry.timer);
@@ -198,6 +213,10 @@ export function createSyncHost<S extends SchemaShape, U = unknown>(schema: Docum
       const loaded = entry.loaded ?? await entry.ready.catch(() => undefined);
       if (loaded !== undefined) {
         await loaded.handler.close();
+        if (unused && clean !== false) {
+          try { loaded.document.server.clean({ keep: clean === true ? [] : await clean(entry.id), minRanges: CLEAN_RANGES }); }
+          catch (error) { report(error, entry.id); }
+        }
         try { await loaded.document.close(); } catch (error) { report(error, entry.id); }
       }
     })().finally(() => { if (entries.get(entry.id) === entry) entries.delete(entry.id); });
@@ -211,7 +230,7 @@ export function createSyncHost<S extends SchemaShape, U = unknown>(schema: Docum
     entry.lastUsed = Date.now();
     if (!idle(entry)) return;
     if (closing !== undefined) { void unload(entry); return; }
-    entry.timer = setTimeout(() => { if (idle(entry)) void unload(entry); }, idleTimeout);
+    entry.timer = setTimeout(() => { if (idle(entry)) void unload(entry, true); }, idleTimeout);
     if (typeof entry.timer === "object" && "unref" in entry.timer) entry.timer.unref();
   }
 
@@ -227,7 +246,7 @@ export function createSyncHost<S extends SchemaShape, U = unknown>(schema: Docum
         else if (idle(entry) && (oldest === undefined || entry.lastUsed < oldest.lastUsed)) oldest = entry;
       }
       if (closingEntry !== undefined) await closingEntry.closed;
-      else if (oldest !== undefined) await unload(oldest);
+      else if (oldest !== undefined) await unload(oldest, closing === undefined);
       else return false;
     }
     return true;
@@ -476,7 +495,7 @@ export function createSyncHost<S extends SchemaShape, U = unknown>(schema: Docum
       // A socket's close callback can call back into the host during unload.
       closing = shutdown.promise;
       for (const shut of [...openingSockets]) shut(1001, HOST_CLOSING);
-      void Promise.all([...entries.values()].map(unload)).then(() => shutdown.resolve(), shutdown.reject);
+      void Promise.all([...entries.values()].map((entry) => unload(entry))).then(() => shutdown.resolve(), shutdown.reject);
       return closing;
     },
   });

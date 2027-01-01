@@ -149,6 +149,7 @@ export {
 } from "./runtime.ts";
 
 export { type Cursor, type CursorRange } from "./cursor.ts";
+export { type CleanOptions } from "./clean.ts";
 export type { ConcurrentChanges, LostReplacement, MapValueBefore } from "./concurrent.ts";
 
 export {

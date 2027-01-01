@@ -73,8 +73,8 @@ async function socketReply(port: number, query: string, message: Record<string, 
 }
 
 describe("sync protocol versions", () => {
-  it("names protocol 4 on every request of both transports", { timeout: 10_000 }, async (t) => {
-    assert.equal(SYNC_PROTOCOL, 4);
+  it("names protocol 5 on every request of both transports", { timeout: 10_000 }, async (t) => {
+    assert.equal(SYNC_PROTOCOL, 5);
     const { seen, transports } = await host(t);
     for (const kind of ["http", "socket"]) {
       const sync = await connectSync(Board, { transport: transports[kind]!(), pollInterval: 0 });
@@ -85,9 +85,9 @@ describe("sync protocol versions", () => {
     for (const route of ["clients?", "batches?", "commits?", "events?"]) {
       assert.ok(seen.requests.some((request) => request.startsWith(route)), route);
     }
-    for (const request of seen.requests) assert.match(request, /^(clients\?|(batches|commits|events)\?since=\d+&)articollab-protocol=4$/, request);
+    for (const request of seen.requests) assert.match(request, /^(clients\?|(batches|commits|events)\?since=\d+&)articollab-protocol=5$/, request);
     // The rest of the socket URL is kept as written, so a signed token in it still verifies.
-    assert.deepEqual(seen.sockets, ["/sync/socket?token=a%20b+c&articollab-protocol=4"]);
+    assert.deepEqual(seen.sockets, ["/sync/socket?token=a%20b+c&articollab-protocol=5"]);
   });
 
   it("adds the protocol to any WebSocket URL without changing the rest", async () => {
@@ -103,15 +103,15 @@ describe("sync protocol versions", () => {
       await assert.rejects(createWebSocketTransport({ url: () => url, WebSocket: Recorder }).register());
     }
     assert.deepEqual(opened, [
-      "ws://h/s?articollab-protocol=4", "ws://h/s?articollab-protocol=4", "ws://h/s?a=1&articollab-protocol=4",
-      "ws://h/s?a=%2B&articollab-protocol=4#f", "/relative/socket?articollab-protocol=4", "/relative?x=y&articollab-protocol=4#f",
+      "ws://h/s?articollab-protocol=5", "ws://h/s?articollab-protocol=5", "ws://h/s?a=1&articollab-protocol=5",
+      "ws://h/s?a=%2B&articollab-protocol=5#f", "/relative/socket?articollab-protocol=5", "/relative?x=y&articollab-protocol=5#f",
     ]);
   });
 
   for (const kind of ["http", "socket"]) {
     it(`refuses a new client of a protocol the server does not serve, over ${kind}`, { timeout: 10_000 }, async (t) => {
       const { speak, transports } = await host(t);
-      speak.version = "5";
+      speak.version = "6";
       await assert.rejects(connectSync(Board, { transport: transports[kind]!(), pollInterval: 0, push: false }), (error) => {
         assert.ok(error instanceof SyncRequestError);
         assert.deepEqual([error.status, error.code, error.retryable], [409, "protocol_version", false]);
@@ -129,7 +129,7 @@ describe("sync protocol versions", () => {
       sync.doc.state.items.push("sent");
       assert.equal(await sync.sync(), true);
       // The server is replaced by one that no longer serves this client's protocol.
-      speak.version = "5";
+      speak.version = "6";
       restart();
       sync.doc.state.items.push("kept");
       // Over a socket, the request that finds it closed is retried, on a new socket.
@@ -149,8 +149,8 @@ describe("sync protocol versions", () => {
     const { handle, port, server } = await host(t);
     const before = server.checkpoint();
     const refusal = { error: "The client speaks a sync protocol version the server does not serve", code: "protocol_version",
-      protocol: { oldest: 4, newest: 4 } };
-    for (const version of ["", "1", "2", "3", "5"]) {
+      protocol: { oldest: 5, newest: 5 } };
+    for (const version of ["", "1", "2", "3", "4", "6"]) {
       const query = version ? `?articollab-protocol=${version}` : "";
       for (const path of ["clients", "batches", "no-such-route"]) {
         const response = await handle(new Request(`http://sync.test/api/${path}${query}`, { method: "POST", body: "{}" }));
@@ -167,15 +167,15 @@ describe("sync protocol versions", () => {
     const invalid: [string, Record<string, string>][] = [
       ["", { "Articollab-Protocol": "abc" }], ["", { "Articollab-Protocol": "0" }], ["", { "Articollab-Protocol": "1.0" }],
       ["", { "Articollab-Protocol": "01" }], ["", { "Articollab-Protocol": "1, 2" }],
-      ["?articollab-protocol=1&articollab-protocol=2", {}], ["?articollab-protocol=4", { "Articollab-Protocol": "3" }],
-      ["?articollab-protocol=3", { "Articollab-Protocol": "4" }], ["?articollab-protocol=4&articollab-protocol=3", {}],
+      ["?articollab-protocol=1&articollab-protocol=2", {}], ["?articollab-protocol=5", { "Articollab-Protocol": "3" }],
+      ["?articollab-protocol=3", { "Articollab-Protocol": "5" }], ["?articollab-protocol=5&articollab-protocol=3", {}],
     ];
     for (const [query, headers] of invalid) {
       const response = await handle(new Request(`http://sync.test/api/commits${query ? `${query}&` : "?"}since=0`, { headers }));
       assert.equal(response.status, 400, `${query} ${JSON.stringify(headers)}`);
     }
     // The same version in both places is one version.
-    const both = await handle(new Request("http://sync.test/api/commits?articollab-protocol=4&since=0", { headers: { "Articollab-Protocol": "4" } }));
+    const both = await handle(new Request("http://sync.test/api/commits?articollab-protocol=5&since=0", { headers: { "Articollab-Protocol": "5" } }));
     assert.equal(both.status, 200);
     // Fetch joins a repeated header with ", ": the same version sent twice is still one version.
     const repeated = (...values: string[]) => {
@@ -183,7 +183,7 @@ describe("sync protocol versions", () => {
       for (const value of values) headers.append("Articollab-Protocol", value);
       return handle(new Request("http://sync.test/api/commits?since=0", { headers }));
     };
-    assert.equal((await repeated("4", "4")).status, 200);
+    assert.equal((await repeated("5", "5")).status, 200);
     assert.equal((await repeated("1", "2")).status, 400);
     assert.equal((await repeated("1", "")).status, 400);
     const reply = await socketReply(port, "?articollab-protocol=x", { id: 2, type: "register" });

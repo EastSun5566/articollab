@@ -206,7 +206,7 @@ A page keeps unsent actions with the rest of its pending work and sends them whe
 
 Decide how to handle actions from old pages when you deploy.
 
-- **Add one.** Enable it once every server knows how to run it. Check that clients and servers use the [same sync protocol](upgrading.md#sync-protocol-4-after-025).
+- **Add one.** Enable it once every server knows how to run it. Check that clients and servers use the [same sync protocol](upgrading.md#sync-protocol-5-after-026).
 - **Change the arguments.** If the new action should still run for old pages, accept their arguments too, for example with an optional field.
 - **Remove or rename one.** When the name is unknown or the argument schema refuses the arguments, the server treats the page's operations as a plain edit. They can still be accepted.
 

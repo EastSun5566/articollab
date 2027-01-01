@@ -129,12 +129,12 @@ describe("actions over sync", () => {
         assert.equal(await first.sync(), true);
         const as = kind === "http" ? "batches" : "submit";
         assert.deepEqual(sent, [
-          { as, protocol: "4", action: { name: "addNumbered", args: { title: "milk" } } },
-          { as, protocol: "4", action: { name: "addNumbered", args: { title: "bread" } } },
-          { as, protocol: "4", action: undefined },
+          { as, protocol: "5", action: { name: "addNumbered", args: { title: "milk" } } },
+          { as, protocol: "5", action: { name: "addNumbered", args: { title: "bread" } } },
+          { as, protocol: "5", action: undefined },
         ]);
         // The first action reuses the socket that is open.
-        assert.deepEqual(upgrades, kind === "http" ? [] : ["4", "4"]);
+        assert.deepEqual(upgrades, kind === "http" ? [] : ["5", "5"]);
         assert.equal(server.snapshot().serverSeq, 3);
       });
 
@@ -204,7 +204,7 @@ describe("actions over sync", () => {
         sync.doc.act(actions.addNumbered, { title: "never mind" });
         assert.equal(await sync.rejectPending(), true);
         assert.deepEqual(sync.doc.state.order.toArray(), []);
-        assert.deepEqual(sent, [{ as: kind === "http" ? "rejections" : "reject", protocol: "4", action: undefined }]);
+        assert.deepEqual(sent, [{ as: kind === "http" ? "rejections" : "reject", protocol: "5", action: undefined }]);
         assert.deepEqual(server.commitsSince(0)!.map((commit) => commit.operations), [[]]);
       });
     });

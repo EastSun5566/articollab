@@ -17,6 +17,8 @@ The receipt contains the commit and local routing metadata. Send the **commit**,
 
 Fresh writers need an ID from `server.openClient()`. Persist that session before handing out the ID if you need crash recovery. Opening a session is not authentication.
 
+If you call [`server.clean()`](reference.md#cleaning), check first that `commitsSince()` is not `null` for the last commit the writer had received. Otherwise the writer has to [rebase](recovery.md#coming-back-after-a-long-time-offline) before it sends the batch. The sync adapter does this.
+
 To let the server work out an edit itself, such as the next free ticket number, use an [action](actions.md).
 
 ## Accept, transform or reject

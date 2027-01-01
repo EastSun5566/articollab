@@ -1,4 +1,5 @@
 import { equalsId, type ElementId } from "articulated";
+import { anchorsIn, cleanStates, moveBatches, type CleanOptions } from "./clean.ts";
 import { concurrentChanges, type ConcurrentChanges, type MapValueBefore, type TextPath } from "./concurrent.ts";
 
 import {
@@ -329,6 +330,8 @@ export interface DocumentSnapshot<
 > {
   readonly serverSeq: number;
   readonly data: DocumentSnapshotData<S>;
+  /** The server sequence of the last `server.clean()`; absent when there was none. */
+  readonly cleanedSeq?: number;
 }
 
 export interface ServerCheckpoint<
@@ -359,7 +362,8 @@ export interface ServerHistoryEntry<TOperation extends Operation = Operation> {
 
 /**
  * One change to a server, for a store that records them instead of saving whole checkpoints: a
- * writer session opened or closed, a new batch processed with its commit, or a server write.
+ * writer session opened or closed, a new batch processed with its commit, a server write, or a
+ * cleaning, with the IDs its caller asked to keep.
  * `copies`, when present, are what the commit's insertions copy, kept out of the commit.
  */
 export type ServerLogEntry<S extends SchemaShape = SchemaShape> =
@@ -378,6 +382,12 @@ export type ServerLogEntry<S extends SchemaShape = SchemaShape> =
     readonly batch: ClientBatch<DocumentOperation<S>>;
     readonly commit: ServerCommit<DocumentOperation<S>>;
     readonly copies?: readonly TextCopy[];
+  }
+  | {
+    readonly format: number;
+    readonly type: "clean";
+    readonly serverSeq: number;
+    readonly keep: readonly Readonly<ElementId>[];
   };
 
 export interface ClientCheckpoint<S extends SchemaShape = SchemaShape> {
@@ -995,6 +1005,7 @@ export class ClientDocument<S extends SchemaShape> {
   private nextSeq = 1;
   private lastServerSeq = 0;
   private checkpointSnapshot: DocumentSnapshot<S> | undefined;
+  private cleanedSeq: number;
   private transactionDepth = 0;
   private operations: Operation[] = [];
   /** The action whose edits the next commit takes. */
@@ -1063,6 +1074,7 @@ export class ClientDocument<S extends SchemaShape> {
     this.rulesOnly = server?.readOnly ?? false;
     this.authoritativeStates = server === undefined ? initialStates(schema, snapshot) : new Map(server.states);
     this.lastServerSeq = server?.serverSeq ?? snapshot?.serverSeq ?? 0;
+    this.cleanedSeq = snapshot?.cleanedSeq ?? 0;
     this.nextSeq = checkpoint === undefined ? 1 : checkpoint.lastLocalSeq + 1;
     if (checkpoint !== undefined) {
       for (const batch of checkpoint.pendingBatches) {
@@ -1194,7 +1206,7 @@ export class ClientDocument<S extends SchemaShape> {
     return Object.freeze({
       format: SAVED_DATA_FORMAT,
       clientId: this.clientId,
-      snapshot: this.checkpointSnapshot ??= saveSnapshot<S>(this.authoritativeStates, this.lastServerSeq),
+      snapshot: this.checkpointSnapshot ??= saveSnapshot<S>(this.authoritativeStates, this.lastServerSeq, this.cleanedSeq),
       lastLocalSeq: this.nextSeq - 1,
       pendingBatches: Object.freeze([...this.pendingBatches]),
       lastBunchSeqs,
@@ -1423,9 +1435,11 @@ export class ClientDocument<S extends SchemaShape> {
    * Starts again from a newer snapshot, for when the server's history no longer reaches this
    * writer's watermark. The server processed this writer's batches up to `processedSeq`, as its
    * session's `lastSeq` says: those are already in the snapshot and are dropped; the later ones are
-   * replayed on top, as after any commit. The dropped batches' `settled` promises resolve with
-   * `status: "unknown"`: their commits are gone. Visible changes reach observers and `change`
-   * listeners, with `origin: "rebase"`.
+   * replayed on top, as after any commit. After `server.clean()`, an edit next to an element the
+   * server no longer has moves right before the nearest one on its right that it does have, and one
+   * that changes such an element is left out of its batch. The dropped batches' `settled` promises
+   * resolve with `status: "unknown"`: their commits are gone. Visible changes reach observers and
+   * `change` listeners, with `origin: "rebase"`.
    */
   rebase(snapshot: DocumentSnapshot<S>, processedSeq: number): void {
     if (this.transactionDepth !== 0) throw new Error("Cannot rebase during a transaction");
@@ -1444,7 +1458,11 @@ export class ClientDocument<S extends SchemaShape> {
     const schema = clientSchemas.get(this)!;
     // Validates the snapshot before anything changes.
     const nextAuthoritativeStates = initialStates(schema, snapshot);
-    const remainingBatches = this.pendingBatches.filter((batch) => batch.seq > processedSeq);
+    const cleanedSeq = snapshot.cleanedSeq ?? 0;
+    let remainingBatches = this.pendingBatches.filter((batch) => batch.seq > processedSeq);
+    if (cleanedSeq > this.lastServerSeq) {
+      remainingBatches = moveBatches(remainingBatches, nextAuthoritativeStates, this.currentStates(), freezeOperations);
+    }
     const { states: nextOptimisticStates, conflict, hidden } = replayPending(nextAuthoritativeStates, remainingBatches);
     const previous = this.currentReplayConflict;
     const sameConflict = previous === null || conflict === null
@@ -1468,8 +1486,10 @@ export class ClientDocument<S extends SchemaShape> {
         dropped: Object.freeze([] as const), added: Object.freeze([] as const), discarded: Object.freeze([] as const),
       } as const)]);
     }
+    this.pendingBatches.splice(0, this.pendingBatches.length, ...remainingBatches);
     this.authoritativeStates = nextAuthoritativeStates;
     this.lastServerSeq = snapshot.serverSeq;
+    this.cleanedSeq = cleanedSeq;
     this.checkpointSnapshot = undefined;
     this.currentReplayConflict = sameConflict ? previous : conflict;
     this.hiddenBatches = hidden;
@@ -1950,6 +1970,7 @@ export class ServerDocument<S extends SchemaShape> {
   private readonly definition: Readonly<S>;
   private readonly version: number | undefined;
   private nextServerSeq = 1;
+  private cleanedSeq: number;
   private receiving = false;
 
   static {
@@ -1985,6 +2006,7 @@ export class ServerDocument<S extends SchemaShape> {
     this.clients = new Map(restored?.clients.map(({ clientId, replay }) => [clientId, replay]));
     this.lastClientNumber = restored?.lastClientNumber ?? 0;
     this.nextServerSeq = (restored?.snapshot.serverSeq ?? 0) + 1;
+    this.cleanedSeq = restored?.snapshot.cleanedSeq ?? 0;
     this.history = maxHistory === 0 ? [] : (restored?.history ?? []).slice(-maxHistory);
     this.resolve = options.resolve;
     this.checks = checkEntries(this.definition, options.checks);
@@ -2006,6 +2028,9 @@ export class ServerDocument<S extends SchemaShape> {
         if (entry.clientId !== `client-${this.lastClientNumber + 1}`) throw new Error(`${at} opens ${entry.clientId} out of order`);
         this.clients.set(entry.clientId, null);
         this.lastClientNumber++;
+      } else if (entry.type === "clean") {
+        if (entry.serverSeq !== this.nextServerSeq) throw new Error(`${at} has server sequence ${entry.serverSeq}, not ${this.nextServerSeq}`);
+        if (!this.applyClean(entry.keep, 1)) throw new Error(`${at} cleans nothing`);
       } else if (entry.type === "close") {
         if (!this.clients.delete(entry.clientId)) throw new Error(`${at} closes ${entry.clientId}, which is not open`);
       } else {
@@ -2038,8 +2063,8 @@ export class ServerDocument<S extends SchemaShape> {
 
   /**
    * Subscribes to each change this server makes: a session opened or closed, a new batch processed,
-   * or a writer ID allocated by `write()`, with its commit if any. Listeners run synchronously once
-   * the change is made; a throw propagates and does not undo it.
+   * a writer ID allocated by `write()`, with its commit if any, or a cleaning. Listeners run
+   * synchronously once the change is made; a throw propagates and does not undo it.
    */
   on(event: "entry", listener: (entry: ServerLogEntry<S>) => void): () => void {
     if (event !== "entry") throw new TypeError(`Unknown server event: ${String(event)}`);
@@ -2055,7 +2080,7 @@ export class ServerDocument<S extends SchemaShape> {
 
   /** Returns the current authoritative state and its server sequence. */
   snapshot(): DocumentSnapshot<S> {
-    return saveSnapshot<S>(this.authoritativeStates, this.nextServerSeq - 1);
+    return saveSnapshot<S>(this.authoritativeStates, this.nextServerSeq - 1, this.cleanedSeq);
   }
 
   /** Opens a writer session. Disconnecting does not close it. */
@@ -2139,6 +2164,36 @@ export class ServerDocument<S extends SchemaShape> {
     if (!this.clients.delete(clientId)) return;
     for (const listener of [...this.closeListeners]) listener(clientId);
     this.record(Object.freeze({ format: SAVED_DATA_FORMAT, type: "close", clientId }));
+  }
+
+  /**
+   * Drops the IDs of deleted Text and List elements, which otherwise stay forever, and the history.
+   * What the document shows does not change. It takes a server sequence of its own, so every writer
+   * has a gap in its history: it gets the new snapshot and moves its pending edits with `rebase()`.
+   * Before `receive()`, check that `commitsSince()` still covers what the writer has seen, as
+   * `createSyncHandler()` does: a batch it made before the cleaning can no longer fit.
+   *
+   * IDs that a cursor in the document's values names stay. Name those stored elsewhere in `keep`.
+   * Returns false, having changed nothing, when fewer than `minRanges` ranges of IDs would go.
+   */
+  clean(options: CleanOptions = {}): boolean {
+    if (this.receiving) throw new Error("Cannot call server.clean() reentrantly");
+    const minRanges = integerOption(options.minRanges ?? 1, "minRanges", 1);
+    const keep = Object.freeze([...anchorsIn([...options.keep ?? []])].map(({ bunchId, counter }) => Object.freeze({ bunchId, counter })));
+    const serverSeq = this.nextServerSeq;
+    if (!this.applyClean(keep, minRanges)) return false;
+    this.record(Object.freeze({ format: SAVED_DATA_FORMAT, type: "clean", serverSeq, keep }));
+    return true;
+  }
+
+  private applyClean(keep: readonly Readonly<ElementId>[], minRanges: number): boolean {
+    const { states, removed } = cleanStates(this.authoritativeStates, keep);
+    if (removed < minRanges) return false;
+    this.authoritativeStates = states;
+    this.history = [];
+    this.historyStart = 0;
+    this.cleanedSeq = this.nextServerSeq++;
+    return true;
   }
 
   /** Lists open writer sessions in opening order, without copying state or history. */
@@ -2437,7 +2492,7 @@ export class ServerDocument<S extends SchemaShape> {
         // A resolver must see valid input. Its output is checked separately before it is applied.
         checkOperationPayloads(this.definition, incomingOperations);
         const states = this.authoritativeStates;
-        const watermark = this.nextServerSeq - 1;
+        const watermark = this.nextServerSeq - 1, { cleanedSeq } = this;
         let snapshot: DocumentSnapshot<S> | undefined;
         let state: DocumentState<S> | undefined;
         let concurrent: ConcurrentChanges<S> | null | undefined;
@@ -2448,7 +2503,7 @@ export class ServerDocument<S extends SchemaShape> {
           user,
           // Both capture pre-batch state even if the context is read after later commits.
           get snapshot(): DocumentSnapshot<S> {
-            return snapshot ??= saveSnapshot<S>(states, watermark);
+            return snapshot ??= saveSnapshot<S>(states, watermark, cleanedSeq);
           },
           get state(): DocumentState<S> {
             return state ??= readOnlyState(schema, states, watermark);

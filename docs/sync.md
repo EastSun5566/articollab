@@ -4,7 +4,7 @@ Connect a writer to a server over HTTP or WebSocket. The sync client sends edits
 
 ## Install
 
-Use the same version on both ends. This guide uses protocol 4 and `flushLocal()`, introduced in 0.26.0.
+Use the same version on both ends. This guide uses protocol 5 and the `clean` option, introduced in 0.27.0.
 
 ```sh
 pnpm add --save-exact @articollab/core@0.26.1 @articollab/sync@0.26.1
@@ -31,13 +31,13 @@ export const handleSync = createSyncHandler(Board, server, {
 });
 ```
 
-The built-in transports add `articollab-protocol=4` to every request and WebSocket upgrade. The table omits it for readability. For example, a raw HTTP client can send `GET /sync/commits?since=42&articollab-protocol=4`.
+The built-in transports add `articollab-protocol=5` to every request and WebSocket upgrade. The table omits it for readability. For example, a raw HTTP client can send `GET /sync/commits?since=42&articollab-protocol=5`.
 
 | Route | Method | Purpose |
 | --- | --- | --- |
 | `clients` | POST `{}` | Open a writer session; `201 { clientId, snapshot }`, with `readOnly: true` for one that may only read |
 | `batches` | POST batch | Submit the next batch and receive 204. The commit confirms it when delivered. |
-| `batches?since=n` | POST batch | Submit and ask for every saved commit after `n`, including this batch’s result. |
+| `batches?since=n` | POST batch | Submit and ask for every saved commit after `n`, including this batch’s result. If the server no longer has those commits, it does not process the batch and answers `409 history_gap`: resume first. |
 | `commits?since=n` | GET | `{ commits, readOnly }` with every commit after `n`, or `commits: null` for a gap |
 | `events?since=n` | GET | An `access` event followed by saved commits after `n`. See [Live updates](#live-updates). |
 | `resume` | POST `{ clientId }` | Get a fresh snapshot and the last batch processed for this writer |
@@ -162,6 +162,32 @@ const sync = await connectSync(Board, { transport: createHttpTransport({ url: "h
 `host.documents` lists the open documents. `host.close()` unloads them all.
 
 With Postgres, give every document's store the same [pool](#persist-the-server). A few connections then serve however many documents are open, and a host that stalls past its lease stops writing documents another host has taken over. To run several hosts, see [Run several servers](#run-several-servers).
+
+### Clean documents edited for years
+
+A List or Text keeps the ID of every deleted element, so that an edit made offline still finds its place. Over years of editing, those IDs can outgrow the content. With `clean: true`, the host drops them before it unloads an idle document:
+
+```ts
+createSyncHost(Board, { open, clean: true });
+```
+
+It does so once at least 1,000 separate ranges of deleted IDs would go, which make up about 85 KB of a checkpoint. Most documents never get there.
+
+Someone who was offline meanwhile keeps their edits. Say the text is `ABC`. Ann goes offline and types `x` after `B`, Bo deletes `B`, and the server drops its ID. When Ann returns, her page no longer finds `B`, so it puts `x` right before `C`, the next character that is still there: `AxC`.
+
+Know this before you turn it on:
+
+- **Comments.** The host keeps the IDs of cursors and ranges stored in the document, such as [comment ranges](comments.md#start-a-thread) in a Map. It cannot see those in your own database. Return them from a function, or they stop resolving:
+
+  ```ts
+  createSyncHost(Board, { open, clean: (id) => database.commentRanges(id) });
+  ```
+
+- **Undo.** A page that was open before the cleaning cannot undo deletions from before it. Its other steps still work.
+- **Long offline edits.** Text lands next to what is left around it. If several people edited the same place, its order can differ from what it would be without the cleaning. If someone moved or joined the same paragraphs meanwhile, the text can appear twice, as after any gap in the history.
+- **Edits without an answer.** If a page lost the connection before it heard what became of an edit, that edit settles as [`unknown`](recovery.md#coming-back-after-a-long-time-offline).
+
+Without a host, call [`server.clean()`](reference.md#cleaning) yourself, then `handler.notify()`. Pages that are connected download the document again.
 
 ## Run several servers
 
@@ -605,7 +631,7 @@ If `sync.error` is a `SyncRequestError` with `code: "watermark_ahead"`, the clie
 
 If `sync.error` is a `SyncRequestError` with `code: "schema_version"`, this writer's code is on another [schema version](reference.md#schema-versions) than the server's. Ask the user to reload; see [Deploying a new schema](recovery.md#deploying-a-new-schema).
 
-If `sync.error` is a `SyncRequestError` with `code: "protocol_version"`, check that both ends use [protocol 4](upgrading.md#sync-protocol-4-after-025) and that proxies preserve `articollab-protocol=4`. An unsupported or missing version stops sync and keeps pending work. Reopen the saved checkpoint with matching builds. A new client gets the error from `connectSync()` itself.
+If `sync.error` is a `SyncRequestError` with `code: "protocol_version"`, check that both ends use [protocol 5](upgrading.md#sync-protocol-5-after-026) and that proxies preserve `articollab-protocol=5`. An unsupported or missing version stops sync and keeps pending work. Reopen the saved checkpoint with matching builds. A new client gets the error from `connectSync()` itself.
 
 A checkpoint saved by a release with another format, in `store` or `checkpoint`, makes `connectSync()` reject with `WireDecodeError` before it contacts the server. It leaves the checkpoint in the store. With `code: "newer_format"`, ask the user to reload once the app is updated. With `code: "older_format"`, keep the draft for the release that saved it. See [Saved-data formats](reference.md#saved-data-formats).
 

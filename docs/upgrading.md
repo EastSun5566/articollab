@@ -37,7 +37,7 @@ The backup excludes later edits. Compare the two copies and reconcile those edit
 
 ## Upgrading from 0.26 to 0.27
 
-Server checkpoints, server logs and client drafts have a new format. 0.27 refuses those of 0.26 with `WireDecodeError` and `code: "older_format"`, and leaves them where they are. Snapshots, such as [saved versions](sync.md#versions-and-restore), and the sync protocol are unchanged.
+Server checkpoints, server logs and client drafts have a new format. 0.27 refuses those of 0.26 with `WireDecodeError` and `code: "older_format"`, and leaves them where they are. Snapshots, such as [saved versions](sync.md#versions-and-restore), still open. Deploy clients and servers together: the [sync protocol](#sync-protocol-5-after-026) is new too.
 
 **Before the deploy**, let open pages send their edits. A draft that is still unsent stays on the device, but only a 0.26 build can open it.
 
@@ -57,6 +57,16 @@ await close();
 The document keeps its content and element IDs, so saved cursors and comments still point at the same place. It starts without open sessions or history: every page has to connect as a new writer. Keep `lastClientNumber`. Without it, new writers would reuse the IDs of earlier ones.
 
 If you handle checkpoints yourself, `historyBaseSeqs`, `historyCopies` and `historyMapBefore` are gone. Each `history` entry is now [`{ commit, baseSeq, copies?, mapBefore? }`](reference.md#server-checkpoints).
+
+### Sync protocol 5 after 0.26
+
+HTTP requests and WebSocket upgrades must name protocol 5. A 0.26 client and a 0.27 server refuse each other with `409 protocol_version`, and the client stops with its pending edits intact. The built-in transports set `articollab-protocol=5`.
+
+- A batch can have no operations. Process it like any other.
+- WebSocket `submit` messages can have `since`, as `POST batches?since=n` has. Send the last server sequence the writer applied. The handler refuses a batch whose writer has a gap in the history with `409 history_gap`, and the writer resumes before sending it again.
+- If you wrap a `SyncTransport`, pass the second argument of `submit` on.
+
+If you read server log entries yourself, there is a new type, [`clean`](reference.md#server-log).
 
 ## Upgrading from 0.25 to 0.26
 

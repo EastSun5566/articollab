@@ -20,7 +20,7 @@ import {
   isJsonObject,
   integerOption,
 } from "@articollab/core/adapter";
-import { READ_ONLY, SyncRequestError, WATERMARK_AHEAD } from "./errors.ts";
+import { HISTORY_GAP, READ_ONLY, SyncRequestError, WATERMARK_AHEAD } from "./errors.ts";
 import { createPresence, type PresenceController, type SyncPresenceOptions, type SyncPresence } from "./presence.ts";
 import type { CheckpointStore } from "./store.ts";
 
@@ -32,7 +32,11 @@ import type { CheckpointStore } from "./store.ts";
 export interface SyncTransport {
   /** Opens a new writer session and returns its ID with an encoded snapshot, and `readOnly` for one that may not edit. */
   register(): Promise<{ readonly clientId: string; readonly snapshot: unknown; readonly readOnly?: boolean }>;
-  /** May return catch-up after the supplied server sequence. Without a reply the client calls commitsSince. */
+  /**
+   * Passes `watermark`, the last server sequence the writer has applied, on to the server, which
+   * refuses a batch with `"history_gap"` when it no longer has the commits after it. May return
+   * those commits. Without a reply the client calls commitsSince.
+   */
   submit(batch: ClientBatch, watermark?: number): Promise<void | { readonly commits: unknown; readonly readOnly: boolean }>;
   reject(batch: ClientBatch): Promise<void>;
   /**
@@ -642,7 +646,15 @@ async function start<S extends SchemaShape>(
         else reply = await transport.submit(batch, watermark);
       } catch (cause) {
         usable();
-        if (!(cause instanceof SyncRequestError) || cause.code !== READ_ONLY) throw cause;
+        const code = cause instanceof SyncRequestError ? cause.code : undefined;
+        if (code === HISTORY_GAP) {
+          // The batch was not processed: it goes again, as it is after the rebase.
+          if (await resume()) continue;
+          clearTimer();
+          setStatus("gap");
+          return false;
+        }
+        if (code !== READ_ONLY) throw cause;
         // Unless the server said otherwise since it refused: then the batch is sent again.
         if (heard === accessHeard) setAccess(true);
         continue;
