@@ -201,10 +201,12 @@ export function createSyncHost<S extends SchemaShape, U = unknown>(schema: Docum
 
   const idle = (entry: Entry<S>) => entry.state === "open" && entry.holds === 0 && entry.busy === 0;
 
-  function unload(entry: Entry<S>): Promise<void> {
+  /**
+   * With `unused`, because nobody uses the document, it is cleaned first. Not after a failed save, nor
+   * when the host closes: its pages are still there, and would all download their documents.
+   */
+  function unload(entry: Entry<S>, unused = false): Promise<void> {
     if (entry.closed !== undefined) return entry.closed;
-    // While the host shuts down its pages are still there, and would all download their documents.
-    const unused = closing === undefined && idle(entry);
     entry.state = "closing";
     clearTimeout(entry.timer);
     entry.closed = (async () => {
@@ -228,7 +230,7 @@ export function createSyncHost<S extends SchemaShape, U = unknown>(schema: Docum
     entry.lastUsed = Date.now();
     if (!idle(entry)) return;
     if (closing !== undefined) { void unload(entry); return; }
-    entry.timer = setTimeout(() => { if (idle(entry)) void unload(entry); }, idleTimeout);
+    entry.timer = setTimeout(() => { if (idle(entry)) void unload(entry, true); }, idleTimeout);
     if (typeof entry.timer === "object" && "unref" in entry.timer) entry.timer.unref();
   }
 
@@ -244,7 +246,7 @@ export function createSyncHost<S extends SchemaShape, U = unknown>(schema: Docum
         else if (idle(entry) && (oldest === undefined || entry.lastUsed < oldest.lastUsed)) oldest = entry;
       }
       if (closingEntry !== undefined) await closingEntry.closed;
-      else if (oldest !== undefined) await unload(oldest);
+      else if (oldest !== undefined) await unload(oldest, closing === undefined);
       else return false;
     }
     return true;
@@ -493,7 +495,7 @@ export function createSyncHost<S extends SchemaShape, U = unknown>(schema: Docum
       // A socket's close callback can call back into the host during unload.
       closing = shutdown.promise;
       for (const shut of [...openingSockets]) shut(1001, HOST_CLOSING);
-      void Promise.all([...entries.values()].map(unload)).then(() => shutdown.resolve(), shutdown.reject);
+      void Promise.all([...entries.values()].map((entry) => unload(entry))).then(() => shutdown.resolve(), shutdown.reject);
       return closing;
     },
   });

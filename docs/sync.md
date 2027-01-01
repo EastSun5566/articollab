@@ -184,7 +184,7 @@ Know this before you turn it on:
   ```
 
 - **Undo.** A page that was open before the cleaning cannot undo deletions from before it. Its other steps still work.
-- **Long offline edits.** Text lands next to what is left around it. If several people edited the same place, its order can differ from what it would be without the cleaning.
+- **Long offline edits.** Text lands next to what is left around it. If several people edited the same place, its order can differ from what it would be without the cleaning. If someone moved or joined the same paragraphs meanwhile, the text can appear twice, as after any gap in the history.
 - **Edits without an answer.** If a page lost the connection before it heard what became of an edit, that edit settles as [`unknown`](recovery.md#coming-back-after-a-long-time-offline).
 
 Without a host, call [`server.clean()`](reference.md#cleaning) yourself, then `handler.notify()`. Pages that are connected download the document again.

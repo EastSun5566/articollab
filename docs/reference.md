@@ -356,6 +356,7 @@ const Note = defineDocument({ body: text({ embeds: { table: {} } }), ...tables.c
 - The text of a deleted row or column stays in the document, and undo brings it back. Nothing removes it yet.
 - Concurrent `setText()` calls on one cell in plain edits keep what both inserted. In an action, the last one the server runs replaces the text.
 - Two writers who fill an empty cell at the same time each make a paragraph. In `tableCells`, an empty paragraph without a cell ID separates independently started groups of paragraphs. It never appears in the table.
+- Joining such paragraphs, with `setText()` or in an editor, moves the text of the second one into the first, with `copyOf` as [`moveBlocks()`](#text-paragraphs) marks it. The server follows these moves in `tableCells` before its resolver runs, without a policy: a second join of the same text is taken back, and what others type in the text, or right before it, goes along in either order. A batch this changes is a [`transform`](#mutations-transactions-and-events) for its writer. When the history since its `baseSeq` is gone, by `maxHistory` or a [cleaning](#cleaning), the batch applies as sent: the text can then appear twice. `concurrent.followMoves("tableCells", …)` changes nothing more.
 - Moving a row or column that another writer deleted first rejects the batch, as for a Map `update()`.
 - If two writers each delete one of the last two columns, no column is left. A [check](server-wire.md#check-the-result) can refuse the second delete.
 - An undo manager with `paths` needs both `tables` and `tableCells`. For what undo keeps in a cell, see [Undoing](#undoing).
@@ -406,7 +407,7 @@ const Note = defineDocument({ body: text({ embeds: { table: {} } }), ...tables.c
 
 #### `transform` events
 
-`doc.on("transform", listener)` reports this writer's batches whose acknowledged commit differs from what it sent: a resolver transformed them, or `reject()`, `rejectPending()`, `rejectConflicting()` or a resolver returning `[]` left them without effect.
+`doc.on("transform", listener)` reports this writer's batches whose acknowledged commit differs from what it sent: a resolver transformed them, the server followed a join in a [table cell](#tables), or `reject()`, `rejectPending()`, `rejectConflicting()` or a resolver returning `[]` left them without effect.
 
 - When `receive()` applies an acknowledgement whose operations are not JSON-equal to the batch's, in order, each listener gets `{ batch, commit, dropped, added }` once, with the commit's [`reason`](#reasons) when it has one.
 - Comparison is by JSON value, ignoring object key order, so a decoded copy of an unchanged batch is not reported. A peer's commit never is.
@@ -887,7 +888,7 @@ An operation that is well formed but cannot apply to the current state is a coll
 - Each `history` entry is `{ commit, baseSeq, copies?, mapBefore? }`: a commit, and what [`concurrent`](#concurrent-changes) needs to know about it. Other writers receive only the commit.
 - `baseSeq` is the batch's, below the commit's `serverSeq`.
 - `mapBefore` is there when the commit or its batch set, updated or deleted Map keys, for `mergeMapSets()`. It is a non-empty `[{ path, key, value?, sent? }]` that names every Map key the commit changes, each once: the key's value before the commit, without `value` when it was absent, and as `sent` the batch's own operations on the key, in order, where they differ from the commit's. The values are JSON; restore does not check them against the payload schema. Log entries do not hold them: restoring from a log finds them again.
-- `copies` is there when `moveBlocks()` or `followMoves()` made the commit: a non-empty `[{ path, id, copyOf }]`, naming its own `text/insert` and `text/embed` operations at Text paths, each at most once.
+- `copies` is there when `moveBlocks()`, `followMoves()` or a join in a table cell made the commit: a non-empty `[{ path, id, copyOf }]`, naming its own `text/insert` and `text/embed` operations at Text paths, each at most once.
 - Each open client entry is `{ clientId, replay }`. `replay` is `null` until the first successful batch, then `{ batch, commit }`.
 - `lastClientNumber` is a non-negative safe integer. Entries must be unique canonical issued IDs no greater than it. Closed sessions are absent.
 - Restore keeps authoritative state, allocation progress, open sessions, retries and history. Callbacks, history capacity and `maxClients` are not saved.

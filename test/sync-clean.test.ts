@@ -214,13 +214,32 @@ describe("createSyncHost with clean", () => {
     assert.deepEqual((await h.deleted()).map(({ bunchId, startCounter }) => ({ bunchId, counter: startCounter })), [h.comment.from.anchor]);
   });
 
-  it("does not clean when it cannot tell what to keep, or while the host closes", { timeout: 10_000 }, async (t) => {
+  it("does not clean when it cannot tell what to keep, when a save failed, or while the host closes", { timeout: 10_000 }, async (t) => {
     const failure = new Error("No database");
     const failing = await setup(t, 1000, { clean() { throw failure; } });
     await failing.unloaded();
     assert.deepEqual(failing.errors, [failure]);
     assert.equal((await failing.deleted()).length, 1000);
     let asked = 0;
+    // Its storage fails, which unloads it at once.
+    const { store } = memory(), broken = new Error("The disk failed");
+    let fails = false;
+    const unsaved = await setup(t, 1000, {
+      idleTimeout: 60_000, clean() { asked++; return []; },
+      open: () => {
+        const inner = store();
+        return openServer(Note, { ...inner, append: (entries) => (fails ? Promise.reject(broken) : inner.append(entries)) });
+      },
+    });
+    const page = await connect(transportTo.socket(unsaved.host));
+    fails = true;
+    page.doc.state.body.insert(0, "x");
+    await page.sync();
+    page.close();
+    await unsaved.unloaded();
+    assert.equal(asked, 0);
+    assert.ok(unsaved.errors.some((error) => error instanceof Error && error.cause === broken));
+    fails = false;
     const closing = await setup(t, 1000, { idleTimeout: 60_000, clean() { asked++; return []; } });
     await closing.host.close();
     assert.equal(asked, 0);

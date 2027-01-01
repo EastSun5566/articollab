@@ -96,6 +96,59 @@ describe("tables in the editor", () => {
     shows("top [two+one next]", a, b);
   });
 
+  /** Two writers who each started paragraphs in one cell: "one", and "two" with others after it. */
+  function startedByTwo(...others: readonly string[]) {
+    const [a, b] = two([["", "next"]]);
+    a.at(0, 0).type("two");
+    for (const other of others) { a.run(splitBlock); a.type(other); }
+    b.at(0, 0).type("one");
+    net.sync();
+    net.sync();
+    /** Puts the caret `offset` characters into the second paragraph. */
+    const inSecond = (writer: Writer, offset: number) => {
+      const start = cellBefore(writer.state.doc, 0, 0) + 1 + "one".length + 2 + 1;
+      writer.view.dispatch(writer.state.tr.setSelection(TextSelection.create(writer.state.doc, start + offset)));
+      return writer;
+    };
+    return { a, b, inSecond, join: (writer: Writer) => inSecond(writer, 0).run(joinBackward) };
+  }
+
+  it("joins the first of several paragraphs without leaving an empty one", () => {
+    for (const others of [[], ["more"], ["more", "last"]]) {
+      const { a, b, join } = startedByTwo(...others), rest = others.map((other) => `¶${other}`).join("");
+      shows(`top [one¶two${rest} next]`, a, b);
+      join(b);
+      assert.equal(b.shown, `top [onetwo${rest} next]`);
+      assert.equal(caret(b), "one|two");
+      shows(`top [onetwo${rest} next]`, a, b);
+      b.history.undo();
+      shows(`top [one¶two${rest} next]`, a, b);
+      net.destroy();
+    }
+  });
+
+  it("joins paragraphs once when two writers do, and keeps what one types meanwhile in its place", () => {
+    const cases: readonly [want: string, edit: (made: ReturnType<typeof startedByTwo>, writer: Writer) => void][] = [
+      ["onetwo", ({ join }, writer) => { join(writer); }],
+      ["one!two", ({ inSecond }, writer) => { inSecond(writer, 0).type("!"); }],
+      ["onet!wo", ({ inSecond }, writer) => { inSecond(writer, 1).type("!"); }],
+      ["onetwo!", ({ inSecond }, writer) => { inSecond(writer, 3).type("!"); }],
+      ["one!two", (_, writer) => { writer.at(0, 0).type("!"); }],
+      ["onet¶wo", ({ inSecond }, writer) => { inSecond(writer, 1).run(splitBlock); }],
+      ["one¶two", ({ inSecond }, writer) => { inSecond(writer, 0).run(splitBlock); }],
+    ];
+    for (const [want, edit] of cases) {
+      for (const joinFirst of [true, false]) {
+        const made = startedByTwo("more"), { a, b } = made;
+        made.join(joinFirst ? a : b);
+        edit(made, joinFirst ? b : a);
+        shows(`top [${want}¶more next]`, a, b);
+        net.destroy();
+      }
+    }
+    net = network();
+  });
+
   it("keeps a later heading when setText joins paragraphs started by two writers", () => {
     const [a, b] = two([[""]]);
     a.at(0, 0).run(toggleMark(tableSchema.marks.strong!));
