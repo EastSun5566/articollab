@@ -360,7 +360,7 @@ describe("Text editor on the sync adapter", { timeout: 30_000 }, () => {
   it("refuses a malformed cursor on the host", async (t) => {
     const f = await fixture(t), a = await f.connect();
     const clientId = a.sync.doc.checkpoint().clientId;
-    const response = await fetch(f.host.url + "/sync/presence?articollab-protocol=4", { method: "POST", headers: { "Content-Type": "application/json" },
+    const response = await fetch(f.host.url + "/sync/presence?articollab-protocol=5", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ clientId, state: { selection: { from: { anchor: null, bind: "up" }, to: { anchor: null, bind: "left" } } } }) });
     assert.equal(response.status, 400);
     await response.text();
@@ -388,10 +388,10 @@ describe("Text editor on the sync adapter", { timeout: 30_000 }, () => {
       assert.ok((await asset.text()).length > 0);
     }
     for (const route of ["/src/index.ts", "/server.ts", "/presence-relay.ts", "/presence", "/sync-ui.js", "/browser-http-smoke/smoke.js", "/text-editor/actions.js", "/text-editor/presence.js", "/text-editor/binding.js", "/package.json",
-      "/pnpm-lock.yaml", "/node_modules/@codemirror/view/dist/index.js", "/dist/core/index.js.map", "/dist/core/index.d.ts", "/sync/unknown?articollab-protocol=4"]) {
+      "/pnpm-lock.yaml", "/node_modules/@codemirror/view/dist/index.js", "/dist/core/index.js.map", "/dist/core/index.d.ts", "/sync/unknown?articollab-protocol=5"]) {
       const asset = await fetch(f.host.url + route); assert.equal(asset.status, 404, route); await asset.text();
     }
-    const commits = await fetch(f.host.url + "/sync/commits?since=0&articollab-protocol=4");
+    const commits = await fetch(f.host.url + "/sync/commits?since=0&articollab-protocol=5");
     assert.equal(commits.status, 200); assert.deepEqual(await commits.json(), { commits: [], readOnly: false });
     const wrong = await fetch(f.host.url + "/text-editor/editor.js", { method: "POST", body: "ignored" });
     assert.equal(wrong.status, 405); await wrong.text();

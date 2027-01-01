@@ -20,6 +20,8 @@ const Board = defineDocument({ items: list<string>() });
 type Client = SyncClient<typeof Board.definition>;
 /** The server refuses to add this item. */
 const REFUSED = "refused";
+/** A writer removes this item, which was there at the start. */
+const REMOVED = "removed";
 const string: PayloadSchema<string> = {
   "~standard": { version: 1, vendor: "test", validate: (value) => typeof value === "string" ? { value } : { issues: [{ message: "expected a string" }] } },
 };
@@ -161,18 +163,23 @@ interface Edit {
   readonly claims?: true;
   /** It is no edit: the writer's access changes. */
   readonly readOnly?: boolean;
+  /** It is no edit either: the host cleans the document. */
+  readonly cleans?: true;
 }
 interface Scenario {
   readonly edits: readonly Edit[];
   /** How many commits the host keeps. */
   readonly maxHistory?: number;
+  /** The items at the start. */
+  readonly items?: readonly string[];
 }
 
 type Connection = "HTTP" | "HTTP and events" | "WebSocket";
 
 /** The checkpoints of a server and its two writers before a run. */
-function beginning() {
+function beginning({ items = [] }: Scenario) {
   const server = createServer(Board);
+  server.write((state) => { for (const item of items) state.items.push(item); });
   const clients = [server.openClient(), server.openClient()];
   return {
     server: JSON.stringify(server.checkpoint()),
@@ -468,6 +475,13 @@ class World {
     const [edit] = this.#edits;
     if (edit === undefined) return undefined;
     const writer = this.#writers[edit.by]!, client = writer.page?.client, name = `${writer.name} ${edit.name}`;
+    if (edit.cleans) return { name: "the host cleans the document", run: () => {
+      this.#edits.shift();
+      const host = this.#host;
+      host.handle.use("board", (server) => server.clean()).catch((cause: unknown) => {
+        if (!host.dead && !this.#failed.has("host")) this.#problems.push(new Error("The cleaning failed", { cause }));
+      });
+    } };
     const { readOnly } = edit;
     if (readOnly !== undefined) return { name, run: () => {
       this.#edits.shift();
@@ -563,7 +577,7 @@ class World {
   end(): void {
     const { values } = this.#disk.server.snapshot().data.items;
     const added = this.#writers.flatMap((writer) => writer.added);
-    assert.deepEqual(values.filter((item) => !isClaim(item)).sort(), added.sort(), "every edit is there once");
+    assert.deepEqual(values.filter((item) => !isClaim(item) && item !== REMOVED).sort(), added.sort(), "every edit is there once");
     if (this.#writers.some(({ claims }) => claims.length > 0)) assert.ok(values.some(isClaim), "someone gets it");
     for (const { added: own } of this.#writers) assert.deepEqual(values.filter((item) => own.includes(item)), own, "in the order in which its writer made them");
   }
@@ -572,7 +586,7 @@ class World {
 
 /** Every run of `scenario` that departs from the usual order at most `departures` times. */
 async function check(connection: Connection, scenario: Scenario, departures: number): Promise<number> {
-  const start = beginning();
+  const start = beginning(scenario);
   let runs = 0;
   for (const choices of everyRun()) {
     runs++;
@@ -622,6 +636,12 @@ const scenarios: Readonly<Record<string, Scenario>> = {
   ] },
   "actions that only one can win": { edits: claims },
   "a short history": { edits: claims, maxHistory: 1 },
+  // B adds its item after the one that A removes.
+  "a cleaning": { items: [REMOVED], edits: [
+    add(1, "b1"),
+    { by: 0, name: "removes an item", run: (items) => { items.delete(0); } },
+    { by: 0, name: "cleans", cleans: true },
+  ] },
 };
 
 let schedule: Schedule;

@@ -168,7 +168,7 @@ export function createWebSocketTransport(options: WebSocketTransportOptions): Sy
 
   return {
     async register() { return readRegistration(expect(await request({ type: "register" }), 201).body); },
-    async submit(batch: ClientBatch) { expect(await request({ type: "submit", batch }), 204); },
+    async submit(batch: ClientBatch, since?: number) { expect(await request({ type: "submit", batch, since }), 204); },
     async reject(batch: ClientBatch) { expect(await request({ type: "reject", batch }), 204); },
     async commitsSince(watermark: number) { return expect(await request({ type: "commits", since: watermark }), 200).body; },
     async resume(clientId: string) { return readResume(expect(await request({ type: "resume", clientId }), 200).body); },

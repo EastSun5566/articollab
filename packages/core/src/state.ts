@@ -333,7 +333,8 @@ export function initialStates<S extends SchemaShape>(
 /** Saves authoritative state, never pending optimistic values. */
 export function saveSnapshot<S extends SchemaShape>(
   states: ReadonlyMap<string, CollectionState>,
-  serverSeq: number
+  serverSeq: number,
+  cleanedSeq = 0
 ): DocumentSnapshot<S> {
   const data = Object.freeze(
     Object.fromEntries(
@@ -343,5 +344,5 @@ export function saveSnapshot<S extends SchemaShape>(
       ])
     )
   ) as DocumentSnapshotData<S>; // oxlint-disable-line typescript/no-unsafe-type-assertion -- Each state was created for the corresponding schema descriptor before serialization.
-  return Object.freeze({ serverSeq, data });
+  return Object.freeze({ serverSeq, data, ...(cleanedSeq === 0 ? {} : { cleanedSeq }) });
 }

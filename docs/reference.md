@@ -29,6 +29,7 @@ Import from `"@articollab/core"`, [`defineTables()`](#tables) from `"@articollab
 | `doc.track(callback)`, `doc.settled(batch)` | Like `transact`, and also return the batch and a promise of its outcome; or that promise for any pending batch. |
 | `defineActions(schema, definitions)` | Names edits that the page and the server both run, each `{ args, run }`; see [Actions](#actions). |
 | `doc.act(action, args)` | Runs an action as one batch and returns the batch and a promise of its outcome. |
+| `server.clean({ keep?, minRanges? })` | Drops the IDs of deleted List and Text elements, and the history; see [Cleaning](#cleaning). |
 | `doc.rebase(snapshot, processedSeq)` | Starts again from a newer snapshot after a history gap, replaying the pending batches the server has not processed; see [Rebase after a history gap](#rebase-after-a-history-gap). |
 | `createUndoManager(doc, options?)` | Undo and redo for this writer's own changes; optional `captureTimeout` (default 500 ms), `maxSteps` (default 1000) and `paths`. |
 | `restoreSnapshot(doc, snapshot)` | Edits the document so that it reads as a snapshot, in one batch; see [Restore a snapshot](#restore-a-snapshot). |
@@ -95,6 +96,7 @@ The entrypoint also exports these types, grouped by role rather than implementat
 | `MapChange`, `MapChangeEvent` | Visible Map sets and deletes, with previous values, from an opt-in subscription. |
 | `CounterMapChange`, `CounterMapChangeEvent` | Visible `counterMap()` changes, with 0 for an absent key, from an opt-in subscription. |
 | `Cursor` | A stable Text or List gap position: `{ anchor, bind }`. |
+| `CleanOptions` | What [`server.clean()`](#cleaning) takes. |
 | `DocumentSnapshotData`, `DocumentSnapshot`, `ListSnapshotData`, `ListMoveEntry`, `TextSnapshotData`, `MapSnapshotData`, `CounterMapSnapshotData`, `SavedIdRange` | Typed snapshot payloads, including List/Text tombstones. |
 | `ClientCheckpoint`, `ServerCheckpoint`, `ServerHistoryEntry` | Complete client/server restore data, and one commit of the server's history in it. |
 
@@ -192,7 +194,7 @@ The entrypoint also exports these types, grouped by role rather than implementat
 #### Stable IDs in List and Text
 
 - Operations name stable IDs, not indices. The wire field `before` is the insertion anchor before the new element (`null` means the start).
-- Deleted known IDs stay as tombstones and can still anchor pending insertions.
+- Deleted known IDs stay as tombstones and can still anchor pending insertions, until the server [cleans](#cleaning) the document.
 - Text insertion allocates consecutive IDs; deletion compresses consecutive targets into ranges.
 - Deleting a known tombstone is a no-op on the server. Unknown targets and colliding insertion IDs are errors.
 
@@ -677,7 +679,7 @@ An operation that is well formed but cannot apply to the current state is a coll
 
 - Pending batches with `seq <= processedSeq` are dropped: the snapshot holds their effect. Their `settled` promises resolve with `status: "unknown"`, before any `change` listener runs.
 - Undo skips actions and counter contributions with unknown results. A snapshot alone cannot say whose votes it holds. Other known contributions in the same group stay undoable.
-- The rest are replayed on top of the snapshot, as after any commit, and can set a replay conflict. Local sequences and ID allocation continue; the session is the same.
+- The rest are replayed on top of the snapshot, as after any commit, and can set a replay conflict. If the server [cleaned](#cleaning) the document since, they first move off the IDs that are gone. Local sequences and ID allocation continue; the session is the same.
 - Collections are compared in full. Observers get the visible difference, elements both states hold keep their identity, and `change` listeners get `{ origin: "rebase", serverSeq }` when anything visible or the replay conflict changed.
 - It throws, changing nothing:
   - inside a transaction or while listeners are being notified;
@@ -851,7 +853,7 @@ An operation that is well formed but cannot apply to the current state is a coll
 
 #### Snapshots
 
-`server.snapshot()` is `{ serverSeq, data }`, for a fresh client of the same schema.
+`server.snapshot()` is `{ serverSeq, data }`, for a fresh client of the same schema. After a [cleaning](#cleaning) it also has `cleanedSeq`, the server sequence of the last one.
 
 | Collection | Snapshot data |
 | --- | --- |
@@ -905,6 +907,7 @@ An operation that is well formed but cannot apply to the current state is a coll
 | `{ type: "close", clientId }` | `closeClient()` closes an open session |
 | `{ type: "batch", batch, commit }` | `receive()` or `reject()` processes a new batch, accepted, transformed or rejected |
 | `{ type: "write", clientId, commit }` | `write()` allocates a writer ID. `commit` is `null` when no batch was committed |
+| `{ type: "clean", serverSeq, keep }` | `clean()` drops IDs. `keep` lists the element IDs named by its `keep` option |
 
 A `batch` or `write` entry whose commit has copies also has `copies`, as in a [history entry](#server-checkpoints). Each entry also has the [`format`](#saved-data-formats) that saved it.
 
@@ -915,6 +918,7 @@ A `batch` or `write` entry whose commit has copies also has `copies`, as in a [h
   - `close` must name an open session;
   - `batch` must name an open session, with the next batch sequence and the next server sequence. Its commit's operations are applied without the resolver, namespace or payload checks, like a checkpoint's state, and update the retry entry and history.
   - `write` must name the next client ID. If it has a commit, the commit must name that client ID, batch sequence 1 and the next server sequence. Its operations are applied and its commit is added to history, just as for `batch`, without opening a session.
+  - `clean` must have the next server sequence and drop something.
 - Once every entry is applied, the sessions still open must fit `maxClients`, as for a checkpoint.
 - Every entry is decoded with `decodeServerLogEntry` first. An entry that does not follow from the state before it throws, as does a collection conflict; no server is created.
 - The result equals the server that recorded the entries: its checkpoint, catch-up and retries.
@@ -925,6 +929,30 @@ A `batch` or `write` entry whose commit has copies also has `copies`, as in a [h
 - Accepted, rejected and transformed batches enter history; retries and failed processing do not.
 - `commitsSince(watermark)` returns a frozen, complete ascending suffix, `[]` when current, or `null` when a gap cannot be filled. Invalid or future watermarks throw.
 - Raising the capacity cannot bring back evicted commits, and evicting history does not remove last-batch retry entries.
+
+#### Cleaning
+
+`server.clean({ keep?, minRanges? })` drops the IDs of deleted List and Text elements from the document, and every commit from the history. What the document shows does not change.
+
+- It takes the next server sequence, without a commit. `commitsSince()` then returns `null` for every earlier watermark, so each writer has to [rebase](#rebase-after-a-history-gap), even one that had every commit.
+- These IDs stay:
+  - those a cursor or range names, inside a value of the document, a mark, a paragraph attribute or an embed. A cursor is any object with a valid `anchor` and `bind`, at any depth.
+  - those a cursor or range in `keep` names;
+  - the original ID of each moved List element.
+- The ends of marks among deleted elements move to the gap before the next element that stays. Marks that then cover nothing are dropped.
+- It returns `false` and changes nothing when fewer than `minRanges` deleted ranges of `idList` would go. The default is 1.
+- It throws from inside a resolver, check or action.
+- Writer sessions and retry entries stay.
+
+When a writer rebases onto a snapshot whose `cleanedSeq` is after its own watermark, its pending batches change before they are replayed:
+
+- An insertion or move after an element that is gone goes right before the nearest element on its right that is still there, or to the end.
+- Deleting, setting, moving or formatting a paragraph at an element that is gone is left out. So is a mark that covers nothing any more.
+- Cursors inside values and action arguments move the same way: one bound to the left like an insertion, one bound to the right to the nearest element on its right.
+- A batch can end up without operations. Send it anyway: sequences must stay consecutive.
+- Undo steps from before the rebase cannot bring back elements that are gone, or move them.
+
+Do not process a batch the writer made before it knew of the cleaning. Before `receive()`, check that `commitsSince(watermark)` is not `null` for the last server sequence the writer had applied when it sent the batch. `baseSeq` is not that number: pending batches keep theirs through a rebase. `createSyncHandler()` does this, and answers 409 with the code `"history_gap"`. Cancelling such a batch with `reject()` is safe.
 
 #### Safe restore
 
@@ -941,7 +969,7 @@ A `batch` or `write` entry whose commit has copies also has `copies`, as in a [h
 - Their decoders check `format` before anything else. Another format throws `WireDecodeError` with `path: "/format"`, that `format`, and `code: "newer_format"` or `code: "older_format"`. `createClient`, `createServer` and `connectSync` decode what they restore, so they throw the same. Data without the field, as releases before format 4 could save, is `"older_format"`.
 - Neither code means corrupt data. Keep it: the release that saved it can still open it.
 - A `format` that is not a positive integer throws `WireDecodeError` without a `code`.
-- A snapshot is `{ serverSeq, data }`, without a `format`, also inside a checkpoint.
+- A snapshot is `{ serverSeq, data, cleanedSeq? }`, without a `format`, also inside a checkpoint.
 
 ### Wire validation and error boundaries
 
@@ -968,8 +996,8 @@ Import from `"@articollab/sync"`. It uses Core's document and adapter interfaces
 | `client.flushLocal()` | Wait for the configured `store` or `save` to save local edits through this call. Returns a `Promise<void>`. |
 | `client.rejectConflicting()` | Cancel, of the pending batches that exist when called, those that cannot apply, and submit the others. Resolves like `sync()`. |
 | `client.restartFromSnapshot()`, `client.on("status" \| "push" \| "readOnly", listener)`, `client.close()` | Recover from a gap without pending work, observe status, push-channel or access changes, stop polling, retries and push and close the store and transport. |
-| `createHttpTransport({ url, fetch?, headers? })` | A `SyncTransport` for the handler's routes under `url`. Every request URL includes `articollab-protocol=4`. |
-| `SYNC_PROTOCOL` | The one wire version served by this release, `4`. Custom clients of the HTTP and WebSocket handlers must send it in the `articollab-protocol` query parameter or the `Articollab-Protocol` header. |
+| `createHttpTransport({ url, fetch?, headers? })` | A `SyncTransport` for the handler's routes under `url`. Every request URL includes `articollab-protocol=5`. |
+| `SYNC_PROTOCOL` | The one wire version served by this release, `5`. Custom clients of the HTTP and WebSocket handlers must send it in the `articollab-protocol` query parameter or the `Articollab-Protocol` header. |
 | `createWebSocketTransport({ url, WebSocket? })` | A `SyncTransport` over one socket to `url`, served by `handler.accept`. |
 | `createSyncHandler(schema, server, { authorize?, registered?, saveCheckpoint?, persist?, allowRejections?, maxBodySize?, heartbeatInterval?, reauthorizeInterval?, maxEventStreams?, maxSockets?, presence? })` | A `SyncHandler`: a Fetch API handler for `clients`, `batches`, `commits`, `events` and, when enabled, `rejections` and `presence`. |
 | `handler.accept(socket, request)` | Serves one WebSocket with the same server, queue and presence as the routes; returns a `SyncConnection`. |
@@ -977,9 +1005,9 @@ Import from `"@articollab/sync"`. It uses Core's document and adapter interfaces
 | `handler.reauthorize()` | Asks `authorize` again about every open event stream and socket subscription; see [When permissions change](sync.md#when-permissions-change). |
 | `handler.restore(snapshot, { user? })` | Restores the document to a snapshot as a new commit, saved and pushed; see [Versions and restore](sync.md#versions-and-restore). |
 | `handler.close()` | Ends event streams and sockets, answers later requests with 503 and resolves once accepted writes are saved. |
-| `createSyncHost(schema, { open, authorizeDocument?, authorize?, registered?, documentId?, idleTimeout?, maxDocuments?, onError?, forward?, … })` | A `SyncHost`: one handler for every document of a schema, each opened on first use and unloaded when idle; see [Sync host](#sync-host). It takes the handler's options except `saveCheckpoint` and `persist`. |
+| `createSyncHost(schema, { open, authorizeDocument?, authorize?, registered?, documentId?, idleTimeout?, clean?, maxDocuments?, onError?, forward?, … })` | A `SyncHost`: one handler for every document of a schema, each opened on first use and unloaded when idle; see [Sync host](#sync-host). It takes the handler's options except `saveCheckpoint` and `persist`. |
 | `host.accept(socket, request)`, `host.use(id, work)`, `host.restore(id, snapshot, { user? })`, `host.reauthorize(id?)`, `host.holderOf(request)`, `host.documents`, `host.close()` | Serve a WebSocket for the document its URL names, run a server-side change, restore a document to a snapshot, ask again who may use one document or all, find the host that holds a request's document, list the open documents, unload them all. |
-| `SyncRequestError` | A sync request answered with an unexpected status, with `status` and `retryable`. Its `code` is `"watermark_ahead"` when the server reports that the requested watermark is newer than its current sequence, `"schema_version"` when it refused a batch made under another [schema version](#schema-versions), `"protocol_version"` when it does not serve the client's sync protocol, `"read_only"` when it refused an edit of a writer who may only read, and `undefined` otherwise. The sync client retries HTTP 408, 429 and 5xx, as well as network failures during a pass. |
+| `SyncRequestError` | A sync request answered with an unexpected status, with `status` and `retryable`. Its `code` is `"watermark_ahead"` when the server reports that the requested watermark is newer than its current sequence, `"schema_version"` when it refused a batch made under another [schema version](#schema-versions), `"protocol_version"` when it does not serve the client's sync protocol, `"history_gap"` when it no longer has every commit the writer missed, `"read_only"` when it refused an edit of a writer who may only read, and `undefined` otherwise. The sync client retries HTTP 408, 429 and 5xx, as well as network failures during a pass. |
 | `openServer(schema, store, options?)`, `persistServer(server, store, options?)` | Restore a server from a `ServerStore` and keep the store up to date, or keep it up to date for a server you created; see [Server persistence](#server-persistence). |
 | `openFileServerStore(directory, { locks? })`, `openPostgresServerStore({ client \| pool, document, table?, leaseTtl?, address? })` | Open a `ServerStore` in a directory, or in Postgres, after taking its lock or lease; one held elsewhere throws `CheckpointLockedError`. |
 | `toNodeListener(handler)` | A `node:http` request listener for a Fetch API handler, such as a `SyncHandler` or `SyncHost`. It streams the response, waits while the connection is backed up, aborts the request's `signal` when the client disconnects and sends every `Set-Cookie` header. A response sent before the whole request arrives closes the connection. A handler that throws answers 500, or ends the connection once the response has started. |
@@ -1056,7 +1084,7 @@ A `ServerStore` holds one server's latest checkpoint and the log entries after i
 - `persistServer(server, store, { compactEvery?, compactBytes? })` records the server's entries from then on; `store` must already hold a checkpoint they follow. `compactEvery` is a positive integer, default 1000. `compactBytes` is a positive integer, default 16 MiB (16,777,216).
 - `flush()` appends the entries recorded since the last flush, one flush at a time. It also compacts with `server.checkpoint()` once both of these hold:
   - none is waiting;
-  - the store holds, after its checkpoint, `compactEvery` entries or `compactBytes` bytes of them as UTF-8 JSON.
+  - the store holds, after its checkpoint, `compactEvery` entries or `compactBytes` bytes of them as UTF-8 JSON, or the flush appended a [cleaning](#cleaning).
 - After a failed append or compaction, every flush rejects with that error: the server has changes the store lacks, so open it again from the store.
 - `close()` stops recording, finishes the last flush and waits for the store to close. It closes the store even if the flush fails. If both fail, it rejects with the flush error. Later flushes reject, and repeated closes share the same result.
 - `openServer(schema, store, options)` loads the store and passes its checkpoint and entries to `createServer` with `options`. An empty store gets a new server's checkpoint first. Entries already past `compactEvery`, or `compactBytes`, are compacted at the first flush. If it rejects, the caller still owns the store.
@@ -1108,6 +1136,7 @@ With `pool`, any connections:
 
 - A document is opening, open or closing. Requests that arrive while it opens wait for that one `open`. A request for a closing document waits for it to close, then opens it again.
 - A document is busy while a request reaches its handler, an event stream or socket is open on it, or `use()` runs. After `idleTimeout` milliseconds idle (default 60000, `0` for at once) it is unloaded: `handler.close()`, then the document's `close()`. A failed close goes to `onError`.
+- With `clean`, an idle document is [cleaned](#cleaning) between the two, with `minRanges: 1000`. `clean` is `true`, or a function from the document ID to the cursors and ranges to `keep`, which can return a promise. The document stays closing until that resolves. If it throws or rejects, the error goes to `onError` and the document closes without a cleaning. `host.close()` and a failed save clean nothing.
 - At most `maxDocuments` documents (default 1000) are opening, open or closing at once. At the limit, opening another waits for a closing one to finish, or unloads the least recently used idle one and waits for that. When every one is opening or busy, the host answers 503 `{ error: "Too many open documents" }` with `Retry-After: 1`.
 - When a save fails, the host reports an error with the original storage failure in its `cause` and unloads the document at once.
 - `onError(error, id)` also receives the original error when the handler cannot open a writer, record its registration, or apply a batch, or when an unexpected error interrupts an HTTP request, a socket message or a group of writes. HTTP responses and socket replies use fixed error messages.
@@ -1142,7 +1171,8 @@ If `open` throws a `CheckpointLockedError` with a `holder`, the host treats that
 #### Passes
 
 - A pass saves the checkpoint if it changed and catches up. It then saves, submits the earliest pending batch and catches up until that batch is acknowledged.
-- `SyncTransport.submit(batch, watermark?)` can return `{ commits, readOnly }` for the supplied watermark. If it resolves without a value, the client calls `commitsSince`. The client confirms a batch only after applying its commit or resuming from a checkpoint that covers it.
+- `SyncTransport.submit(batch, watermark?)` passes the client's watermark on to the server, and can return `{ commits, readOnly }` for it. If it resolves without a value, the client calls `commitsSince`. The client confirms a batch only after applying its commit or resuming from a checkpoint that covers it.
+- When the server refuses the batch with the code `"history_gap"`, the client resumes as below and sends it again, as the rebase left it.
 - Catch-up decodes every commit and checks that server sequences are consecutive before applying any.
 - Overlapping calls share one pass. Work created after its final pending check starts another pass.
 - On a `null` catch-up result, the client tries to resume unless `resume` is `false` or the transport lacks `resume(clientId)`:
@@ -1196,7 +1226,7 @@ If `open` throws a `CheckpointLockedError` with a `holder`, the host treats that
 
 - The handler checks JSON content types and uses `decodeClientBatch` for submissions and rejections.
 - It opens sessions, receives batches and, with `allowRejections`, rejects them, one at a time. When the server changed, it calls `saveCheckpoint` before answering.
-- `POST batches` returns 204 on success. With `?since=n`, it checks the watermark before writing. After a successful save it asks for `catchUp` access and can return 200 with `{ commits, readOnly }`. The commits start at `n + 1`, or are `null` for a history gap. A refused read leaves the successful write at 204. A refused write never returns commits.
+- `POST batches` returns 204 on success. With `?since=n`, the last server sequence the writer applied, the handler checks the watermark before writing. If the history no longer covers it, as after a [cleaning](#cleaning), it does not process the batch and answers 409 with `{ error, code: "history_gap" }`: the writer has to resume first. Without `since` it cannot tell. After a successful save it asks for `catchUp` access and can return 200 with `{ commits, readOnly }`. The commits start at `n + 1`, or are `null` for a history gap. A refused read leaves the successful write at 204. A refused write never returns commits.
 - The handler can save several batches together:
   - Batches that arrive while an earlier write or save runs join one group.
   - The group applies each batch in arrival order and then, if any changed the server, saves once and pushes.
@@ -1206,7 +1236,7 @@ If `open` throws a `CheckpointLockedError` with a `holder`, the host treats that
 - Catch-up and event streams read commits only between queued writes and their saves, so no commit is served or pushed before it is saved.
 - Requests with malformed catch-up or subscription watermarks return 400. A valid watermark ahead of the server returns 409 with `{ error, code: "watermark_ahead" }` over HTTP and WebSocket. The client enters `"failed"` and keeps pending work. See [how to diagnose this](sync.md#status-and-failures).
 - A batch made under another [schema version](#schema-versions) returns 409 with `{ error, code: "schema_version" }` over HTTP and WebSocket. The client enters `"failed"` and keeps pending work; see [Deploying a new schema](recovery.md#deploying-a-new-schema).
-- Every HTTP request and WebSocket upgrade must name protocol `4`. For example, use `GET commits?since=0&articollab-protocol=4`. A missing or unsupported version returns 409 with `{ error, code: "protocol_version", protocol: { oldest: 4, newest: 4 } }` before routing. Each message on a mismatched socket gets the same refusal. Conflicting values or malformed versions return 400. A version must be a positive decimal integer with at most nine digits and no leading zeros.
+- Every HTTP request and WebSocket upgrade must name protocol `5`. For example, use `GET commits?since=0&articollab-protocol=5`. A missing or unsupported version returns 409 with `{ error, code: "protocol_version", protocol: { oldest: 5, newest: 5 } }` before routing. Each message on a mismatched socket gets the same refusal. Conflicting values or malformed versions return 400. A version must be a positive decimal integer with at most nine digits and no leading zeros.
 - `authorize` receives the request and `{ action, clientId? }`. Returning `false` answers 403 except for the optional read on a successful batch POST described above. `true` allows it, and so does `{ user }`, which also says who sent the request. Return that for a document that [declares a user](#the-user): `createSyncHandler()` throws `TypeError` without `authorize`, and a request whose user the schema refuses, or an answer of `true` where the schema does not accept `undefined`, is answered with 500, whatever its action. The actions are `register`, `submit`, `reject`, `catchUp`, `presence` and `resume`. For `resume`, `clientId` names the session to resume.
 - `{ readOnly: true }`, with `user` where the document declares one, lets the writer read only. A batch is answered with 403 and `{ error, code: "read_only" }`; the other actions are allowed, `reject` included, as it only cancels the writer's own unsent edits. Registration answers `readOnly: true`.
 - `reauthorize()` asks `authorize` again, as `catchUp` with the request that opened it, about each open event stream and socket subscription, and so does a timer of each one every `reauthorizeInterval` milliseconds (default 300000, `0` for never). `false` closes a stream, or a socket with 1008. Otherwise the client is sent its access. If `authorize` throws, the connection stays open; `reauthorize()` then rejects with that error as its `cause`, after asking about the others. When answers arrive out of order, the one to the latest question counts.
@@ -1255,7 +1285,7 @@ Messages are JSON objects. Each request has a non-negative integer `id`. Its rep
 | Request | Route | Success |
 | --- | --- | --- |
 | `{ id, type: "register" }` | `POST clients` | 201, `{ clientId, snapshot }` |
-| `{ id, type: "submit", batch }` | `POST batches` for plain edits and actions | 204 |
+| `{ id, type: "submit", batch, since? }` | `POST batches?since=n` for plain edits and actions | 204 |
 | `{ id, type: "reject", batch }` | `POST rejections` | 204; 404 unless `allowRejections` |
 | `{ id, type: "commits", since }` | `GET commits` | 200, `{ commits, readOnly }` with `commits: null` for a gap |
 | `{ id, type: "presence", clientId, state }` | `POST presence` | 204; 404 unless `presence` |
@@ -1264,6 +1294,7 @@ Messages are JSON objects. Each request has a non-negative integer `id`. Its rep
 | `{ id, type: "unsubscribe" }` | — | 204 |
 
 - Other fields answer 400; other types answer 404.
+- `submit` never returns commits. Its `since` only guards against a gap, as in the route.
 - `maxSockets` limits open WebSockets per handler, including sockets without a subscription. Use `0` to refuse WebSockets and keep serving HTTP. A Sync Host applies this limit separately to each loaded document, and across sockets still waiting for a document. Set a message size limit at the WebSocket server too, such as `maxPayload` with `ws`, to bound data read before Articollab receives it.
 - A socket has at most one subscription. The latest `subscribe` replaces it, and a `subscribe` replaced before it opened answers 204.
 - A subscription counts against `maxEventStreams`. After the reply, its first push is `{ type: "access", readOnly }`. The handler sends it again after each successful access check.
@@ -1281,7 +1312,7 @@ Messages are JSON objects. Each request has a non-negative integer `id`. Its rep
 
 #### Client
 
-- `createWebSocketTransport({ url, WebSocket? })` opens a socket on first use, with the global `WebSocket` unless you pass one. It adds `articollab-protocol=4` to the query and preserves the rest of the URL as written.
+- `createWebSocketTransport({ url, WebSocket? })` opens a socket on first use, with the global `WebSocket` unless you pass one. It adds `articollab-protocol=5` to the query and preserves the rest of the URL as written.
 - `url` is a `string`, a `URL` or a function returning either, read before each connection. A fixed URL that is not valid throws `TypeError`.
 - When the socket closes, waiting requests reject as retryable and the subscription ends. The next request opens a new socket. If a host refuses that one with `authorizeDocument`, closing it with 1008 `"Forbidden"` before any answer, they reject with `SyncRequestError` and status 403, which stops the client.
 - A status other than the expected one throws `SyncRequestError`. An invalid message from the server fails the client.

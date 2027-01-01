@@ -81,8 +81,8 @@ export interface OpenServerOptions<S extends SchemaShape, U = unknown>
 
 /**
  * Records `server`'s changes and writes them to `store` on each `flush()`. Every `compactEvery`
- * entries or `compactBytes` bytes of them, a flush also replaces the store's checkpoint, so a
- * restore replays few entries. `store`
+ * entries or `compactBytes` bytes of them, and after `server.clean()`, a flush also replaces the
+ * store's checkpoint, so a restore replays few entries. `store`
  * must already hold a checkpoint of this server that its later entries follow; `openServer()`
  * ensures this.
  */
@@ -109,6 +109,8 @@ function persist<S extends SchemaShape>(
   async function write(): Promise<void> {
     if (failed) throw failure;
     try {
+      // A cleaning makes the checkpoint smaller, and replaying it costs more than an ordinary entry.
+      const cleaned = pending.some(({ type }) => type === "clean");
       if (pending.length > 0) {
         const entries = pending;
         pending = [];
@@ -117,7 +119,7 @@ function persist<S extends SchemaShape>(
         for (const entry of entries) bytes += entryBytes(entry);
       }
       // Only while nothing is pending does the checkpoint include exactly the appended entries.
-      if ((appended >= compactEvery || bytes >= compactBytes) && pending.length === 0) {
+      if ((cleaned || appended >= compactEvery || bytes >= compactBytes) && pending.length === 0) {
         const checkpoint: ServerCheckpoint<S> = server.checkpoint();
         appended = 0;
         bytes = 0;

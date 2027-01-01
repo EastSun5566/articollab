@@ -179,6 +179,7 @@ function restoreEverywhere(seed: number, steps: number): void {
     } else if (action === 9 && writer.last !== undefined) {
       server.receive(writer.last); // A retry records nothing.
     } else if (action === 10) {
+      if (pick(4) === 0) server.clean();
       saved.push({ checkpoint: stored(server.checkpoint()), at: log.length });
     } else {
       const commits = server.commitsSince(doc.checkpoint().snapshot.serverSeq);

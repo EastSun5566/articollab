@@ -294,7 +294,7 @@ describe("createSyncHandler", () => {
     assert.equal(sync.status, "failed");
     await assert.rejects(sync.rejectPending(), (error) => error === sync.error);
     await assert.rejects(sync.restartFromSnapshot(), /requires a history gap/);
-    assert.deepEqual(requests, ["GET /api/commits?since=1&articollab-protocol=4"]);
+    assert.deepEqual(requests, ["GET /api/commits?since=1&articollab-protocol=5"]);
     assert.deepEqual(saves, [checkpoint]);
     assert.deepEqual(sync.doc.checkpoint(), checkpoint);
     assert.deepEqual(sync.doc.state.items.toArray(), ["unsent"]);

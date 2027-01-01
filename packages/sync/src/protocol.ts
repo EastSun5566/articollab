@@ -2,7 +2,7 @@ import { PROTOCOL_VERSION, PROTOCOL_VERSION_MESSAGE } from "./errors.ts";
 import type { Reply } from "./socket-handler.ts";
 
 /** HTTP requests and WebSocket connections use the same wire format, including actions. */
-export const SYNC_PROTOCOL = 4;
+export const SYNC_PROTOCOL = 5;
 export const PROTOCOL_PARAMETER = "articollab-protocol";
 
 const VERSION = /^[1-9][0-9]{0,8}$/;

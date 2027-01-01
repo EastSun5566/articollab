@@ -818,15 +818,9 @@ describe("wire decoding", () => {
   });
 
   it("distinguishes structural decoding from stateful runtime validation", () => {
-    assertWireError(
-      () =>
-        decodeClientBatch(Board, {
-          clientId: "client-1",
-          seq: 1, baseSeq: 0,
-          operations: [],
-        }),
-      "/operations"
-    );
+    // Rebasing can leave a batch without operations. It still goes, so sequences have no holes.
+    const empty = decodeClientBatch(Board, { clientId: "client-1", seq: 1, baseSeq: 0, operations: [] });
+    assert.deepEqual(empty.operations, []);
 
     const rejectedCommit = decodeServerCommit(Board, {
       serverSeq: 1,
@@ -1190,7 +1184,7 @@ describe("wire decoding", () => {
       ["/clients/0/replay/commit", withFirst({ batch: first.batch })],
       ["/clients/0/replay/extra", withFirst({ ...first, extra: true })],
       ["/clients/0/replay/batch/operations", withFirst({
-        ...first, batch: { ...first.batch, operations: [] },
+        ...first, batch: { ...first.batch, operations: null },
       })],
       ["/clients/0/replay/batch/operations/0/id/counter", withFirst({
         ...first, batch: { ...first.batch, operations: [

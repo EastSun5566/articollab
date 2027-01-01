@@ -32,7 +32,10 @@ function save() {
   server.write(({ items }) => { items.push("x"); });
   server.closeClient(server.openClient());
   doc.act(rename, null);
-  return json({ client: doc.checkpoint(), server: server.checkpoint(), entries });
+  const checkpoint = server.checkpoint();
+  server.write(({ items }) => { items.delete(0); });
+  server.clean();
+  return json({ client: doc.checkpoint(), server: checkpoint, entries });
 }
 
 const saved = save();
@@ -46,7 +49,7 @@ const entryOf = (type: string) => {
 const kinds: readonly [string, Json, (input: unknown) => unknown][] = [
   ["client checkpoint", { ...saved.client }, (input) => decodeClientCheckpoint(Saved, input)],
   ["server checkpoint", { ...saved.server }, (input) => decodeServerCheckpoint(Saved, input)],
-  ...["open", "close", "write", "batch"].map((type): [string, Json, (input: unknown) => unknown] =>
+  ...["open", "close", "write", "batch", "clean"].map((type): [string, Json, (input: unknown) => unknown] =>
     [`${type} log entry`, { ...entryOf(type) }, (input) => decodeServerLogEntry(Saved, input)]),
 ];
 
@@ -80,6 +83,7 @@ describe("saved data format", () => {
     assert.deepEqual(saved.entries.map(fields), [
       "format type clientId", "format type batch commit", "format type batch commit copies", "format type batch commit", "format type batch commit",
       "format type clientId commit", "format type clientId", "format type clientId",
+      "format type clientId commit", "format type serverSeq keep",
     ]);
     // A snapshot names none: it holds only the document.
     assert.equal(fields(server.snapshot), "serverSeq data");

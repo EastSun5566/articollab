@@ -90,6 +90,8 @@ if (commits === null) {
 
 For example, a vote count of 5 might include your vote or someone else's. An `unknown` outcome has no `commit`. Show the current count and check the user's vote record if your app keeps one. Sending a new vote automatically could count it twice.
 
+If the server [dropped deleted IDs](sync.md#clean-documents-edited-for-years) meanwhile, pending edits next to them first move to the nearest element that is still there.
+
 Elements present in both versions keep their IDs. When the view changes, observers get the difference and change listeners receive `{ origin: "rebase", serverSeq }`.
 
 Then send the remaining pending batches as usual, in the same session. The [sync adapter](sync.md#status-and-failures) does all of this on its own. A session the server closed cannot resume: preserve the checkpoint.

@@ -235,7 +235,7 @@ export function loadIdList(
  * tombstoned position and reads as known but absent.
  */
 export class ListState<T extends JsonValue> {
-  private readonly idList: IdList;
+  readonly idList: IdList;
   private readonly valuesById: HamtMap<T>;
   private readonly positionOf: HamtMap<Readonly<ElementId>>;
   private readonly logicalOf: HamtMap<Readonly<ElementId>>;

@@ -99,6 +99,7 @@ After every step it checks what the documentation promises. For example:
 - The host accepts a batch, and shows a commit to anyone, only once it is saved.
 - An edit stays in its writer's view, and `flushLocal()` and `close()` save it.
 - A client is `idle` only when the host has saved its edits.
+- An edit placed after an item that the host has since [dropped](docs/sync.md#clean-documents-edited-for-years) still arrives.
 - A writer that may only read submits nothing. Once it may edit again, it sends what waited.
 - When two writers claim the same item with an [action](docs/actions.md), one gets it, and each hears what the host decided, or `unknown` if the host no longer keeps that commit.
 - Within 400 steps every edit is there once, and everyone has them all.

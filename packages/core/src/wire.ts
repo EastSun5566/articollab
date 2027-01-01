@@ -614,13 +614,9 @@ function decodeDelta(input: unknown, path: readonly PathSegment[]): number {
 function decodeOperations<S extends SchemaShape>(
   schema: DocumentSchema<S>,
   input: unknown,
-  path: readonly PathSegment[],
-  allowEmpty: boolean
+  path: readonly PathSegment[]
 ): readonly DocumentOperation<S>[] {
   const operations = decodeDenseArray(input, path, "Operations");
-  if (!allowEmpty && operations.length === 0) {
-    fail(path, "Client batch operations must not be empty");
-  }
   return Object.freeze(
     operations.map((operation, index) =>
       decodeOperation(schema, operation, [...path, index])
@@ -926,7 +922,7 @@ function decodeClientBatchAt<S extends SchemaShape>(
     seq: decodeSafeInteger(record.seq, [...path, "seq"], "Client sequence", 1),
     baseSeq: decodeSafeInteger(record.baseSeq, [...path, "baseSeq"], "Base server sequence", 0),
     operations: decodeOperations(
-      schema, record.operations, [...path, "operations"], false
+      schema, record.operations, [...path, "operations"]
     ),
     ...(hasVersion ? { version: decodeSafeInteger(record.version, [...path, "version"], "Schema version", 1) } : {}),
     ...(Object.hasOwn(record, "action") ? { action: decodeBatchAction(record.action, [...path, "action"]) } : {}),
@@ -966,7 +962,7 @@ function decodeServerCommitAt<S extends SchemaShape>(
     ),
     source: decodeBatchRef(record.source, [...path, "source"], "Commit source"),
     operations: decodeOperations(
-      schema, record.operations, [...path, "operations"], true
+      schema, record.operations, [...path, "operations"]
     ),
     ...(record.reason === undefined ? {} : { reason: decodeCommitReason(record.reason, [...path, "reason"]) }),
   });
@@ -987,7 +983,7 @@ function decodeSnapshotAt<S extends SchemaShape>(
   path: readonly PathSegment[]
 ): DocumentSnapshot<S> {
   const record = decodeRecord(input, path, "Document snapshot");
-  requireExactFields(record, path, ["serverSeq", "data"]);
+  requireFields(record, path, ["serverSeq", "data"], ["cleanedSeq"]);
   const serverSeq = decodeSafeInteger(
     record.serverSeq,
     [...path, "serverSeq"],
@@ -1012,15 +1008,15 @@ function decodeSnapshotAt<S extends SchemaShape>(
     )
   ) as DocumentSnapshotData<S>; // oxlint-disable-line typescript/no-unsafe-type-assertion -- Every schema path and collection payload has been decoded before restoring the mapped type.
 
-  return Object.freeze({
-    serverSeq,
-    data,
-  });
+  if (record.cleanedSeq === undefined) return Object.freeze({ serverSeq, data });
+  const cleanedSeq = decodeSafeInteger(record.cleanedSeq, [...path, "cleanedSeq"], "Last cleaning", 1);
+  if (cleanedSeq > serverSeq) fail([...path, "cleanedSeq"], "must not exceed serverSeq");
+  return Object.freeze({ serverSeq, data, cleanedSeq });
 }
 
 /** A snapshot decoded with `savedSchema()`, with the collections it lacks as in a new document. */
-function withAdded<S extends SchemaShape>(schema: DocumentSchema<S>, { serverSeq, data }: DocumentSnapshot<S>): DocumentSnapshot<S> {
-  return Object.freeze({ serverSeq, data: Object.freeze({ ...saveSnapshot<S>(initialStates(schema, undefined), 0).data, ...data }) });
+function withAdded<S extends SchemaShape>(schema: DocumentSchema<S>, { data, ...rest }: DocumentSnapshot<S>): DocumentSnapshot<S> {
+  return Object.freeze({ ...rest, data: Object.freeze({ ...saveSnapshot<S>(initialStates(schema, undefined), 0).data, ...data }) });
 }
 
 /** Decodes a parsed document snapshot before hydrating a client. It must hold every collection. */
@@ -1263,7 +1259,15 @@ export function decodeServerLogEntry<S extends SchemaShape>(
     }
     return Object.freeze({ format: SAVED_DATA_FORMAT, type, clientId });
   }
-  if (type !== "batch") fail(["type"], 'type must be "open", "close", "batch" or "write"');
+  if (type === "clean") {
+    requireExactFields(record, [], ["format", "type", "serverSeq", "keep"]);
+    return Object.freeze({
+      format: SAVED_DATA_FORMAT, type,
+      serverSeq: decodeSafeInteger(record.serverSeq, ["serverSeq"], "Server sequence", 1),
+      keep: Object.freeze(decodeDenseArray(record.keep, ["keep"], "Kept elements").map((id, index) => decodeElementId(id, ["keep", index]))),
+    });
+  }
+  if (type !== "batch") fail(["type"], 'type must be "open", "close", "batch", "write" or "clean"');
   requireFields(record, [], ["format", "type", "batch", "commit"], ["copies"]);
   const batch = decodeClientBatchAt(schema, record.batch, ["batch"]);
   const commit = decodeServerCommitAt(schema, record.commit, ["commit"]);
@@ -1434,7 +1438,7 @@ function decodeMapBefore<S extends SchemaShape>(
     if (named.has(id)) fail([...valuePath, "key"], "must name each Map key once");
     named.add(id);
     const sent = value.sent === undefined ? undefined
-      : Object.freeze(decodeOperations(schema, value.sent, [...valuePath, "sent"], true).map((operation, operationIndex) => {
+      : Object.freeze(decodeOperations(schema, value.sent, [...valuePath, "sent"]).map((operation, operationIndex) => {
         if (!isMapOperation(operation) || operation.path !== descriptor.path || operation.key !== key) {
           fail([...valuePath, "sent", operationIndex], "must be a Map operation on its key");
         }

@@ -498,7 +498,7 @@ describe("client checkpoint decoding", () => {
       [{ ...checkpoint, pendingBatches: [{ ...first, clientId: "other" }, second] }, "/pendingBatches/0/clientId"],
       [{ ...checkpoint, pendingBatches: [first, { ...second, seq: 3 }] }, "/pendingBatches/1/seq"],
       [{ ...checkpoint, pendingBatches: [second, first] }, "/pendingBatches/0/seq"],
-      [{ ...checkpoint, pendingBatches: [{ ...first, operations: [] }, second] }, "/pendingBatches/0/operations"],
+      [{ ...checkpoint, pendingBatches: [{ ...first, operations: null }, second] }, "/pendingBatches/0/operations"],
       [{ ...checkpoint, lastBunchSeqs: [] }, "/lastBunchSeqs"],
       [{ ...checkpoint, lastBunchSeqs: { items: 0 } }, "/lastBunchSeqs/body"],
       [{ ...checkpoint, lastBunchSeqs: { items: 0, body: 0, count: 0 } }, "/lastBunchSeqs/count"],

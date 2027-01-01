@@ -321,10 +321,10 @@ describe("Kanban board over HTTP", { timeout: 30_000 }, () => {
       assert.equal(asset.headers.get("Content-Type"), "text/javascript; charset=utf-8");
       assert.ok((await asset.text()).length > 0);
     }
-    for (const route of ["/server.ts", "/kanban/view.js", "/kanban/policy.ts", "/kanban/server.ts", "/kanban/proposal.ts", "/package.json", "/src/index.ts", "/sync/unknown?articollab-protocol=4"]) {
+    for (const route of ["/server.ts", "/kanban/view.js", "/kanban/policy.ts", "/kanban/server.ts", "/kanban/proposal.ts", "/package.json", "/src/index.ts", "/sync/unknown?articollab-protocol=5"]) {
       const asset = await fetch(f.host.url + route); assert.equal(asset.status, 404, route); await asset.text();
     }
-    const commits = await fetch(f.host.url + "/sync/commits?since=0&articollab-protocol=4");
+    const commits = await fetch(f.host.url + "/sync/commits?since=0&articollab-protocol=5");
     assert.equal(commits.status, 200);
     const seeded: unknown = await commits.json();
     assert.ok(typeof seeded === "object" && seeded !== null && "commits" in seeded && Array.isArray(seeded.commits) && seeded.commits.length === 1, "the seed is one server write");

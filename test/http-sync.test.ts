@@ -344,7 +344,7 @@ describe("localhost HTTP sync example", { timeout: 15_000 }, () => {
       ["/batches", { method: "POST", body: "{}" }, 415],
       ["/batches", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{" }, 400],
       ["/batches", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }, 400],
-      ["/batches", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...makeBatch(), operations: [] }) }, 400],
+      ["/batches", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...makeBatch(), operations: null }) }, 400],
       ["/batches", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...makeBatch(), operations: [{ type: "value/set", path: "body", value: 1 }] }) }, 400],
     ];
     for (const since of ["", "?since=", "?since=-1", "?since=1.5", "?since=x", "?since=1e2", "?since=01",

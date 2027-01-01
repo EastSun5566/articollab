@@ -132,7 +132,7 @@ describe("several hosts", () => {
     // The sender leaves the body open. The front must answer once the byte limit is crossed.
     for (const [url, limit] of [[b.url, 16], [a.url, 128]] as const) {
       const { promise, resolve, reject } = Promise.withResolvers<{ status: number | undefined; body: string }>();
-      const request = httpRequest(url + "clients?articollab-protocol=4", { method: "POST", headers }, (reply) => {
+      const request = httpRequest(url + "clients?articollab-protocol=5", { method: "POST", headers }, (reply) => {
         reply.setEncoding("utf8");
         let received = "";
         reply.on("data", (chunk: string) => { received += chunk; });
