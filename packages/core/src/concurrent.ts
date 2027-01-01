@@ -1,6 +1,6 @@
 import type { ElementId } from "articulated";
 import type { Cursor } from "./cursor.ts";
-import type { JsonValue, MapSchema, SchemaShape, TextSchema } from "./schema.ts";
+import { CELL, type JsonValue, type MapSchema, type SchemaShape, type TextSchema } from "./schema.ts";
 import type { CollectionState } from "./state.ts";
 import type { DocumentOperation, ServerCommit, ServerHistoryEntry } from "./runtime.ts";
 import { applyOperations } from "./state.ts";
@@ -10,7 +10,7 @@ import { applyMapUpdate, isMapOperation, MapState, type MapOperation, type MapSe
 import { attributeValue } from "./marks.ts";
 import { TextState, type TextCopy, type TextCopyRange, type TextIdRange } from "./text.ts";
 
-type TextPath<S extends SchemaShape> = { [K in keyof S]: S[K] extends TextSchema ? K : never }[keyof S] & string;
+export type TextPath<S extends SchemaShape> = { [K in keyof S]: S[K] extends TextSchema ? K : never }[keyof S] & string;
 type MapPath<S extends SchemaShape> = { [K in keyof S]: S[K] extends MapSchema ? K : never }[keyof S] & string;
 
 /** Text a batch typed in place of text that a concurrent commit had already deleted. */
@@ -105,6 +105,8 @@ export interface ConcurrentSource<S extends SchemaShape> {
   readonly retained: (from: number) => { readonly from: number; readonly commits: readonly ServerHistoryEntry[] };
   /** The server sequence the batch's commit will have. */
   readonly serverSeq: number;
+  /** Whether the Text at a path holds the cells of tables, where joins move parts of a paragraph. */
+  readonly holdsCells: (path: string) => boolean;
   /** Whether the payload schema at a Map path accepts a value. */
   readonly validMapValue: (path: string, key: string, value: JsonValue) => boolean;
 }
@@ -544,6 +546,11 @@ interface Follow {
    * kept that copy until then, and what it copies may have moved since.
    */
   readonly earlier?: Map<string, ElementId>;
+  /**
+   * In cells: for the line break that starts text a join moved, which stays, the element that the
+   * text went after. What is typed right after the line break goes there too.
+   */
+  readonly heads?: Map<string, ElementId>;
 }
 
 /** Adds a commit's moves; of a writer's own commit, only the moves the server took back. */
@@ -617,6 +624,8 @@ function movedAnchor(
       if (target === null || state.has(target) || walked.size >= 8) return target;
       return movedAnchor(follow, state, target, typed, unseen, new Set([...walked, elementKey(target)]), gone) ?? target;
     }
+    const head = follow.heads?.get(key);
+    if (head !== undefined) return followElement(follow, head);
     // A visible element that did not move: the text stays.
     return state.has(id) && gone?.has(key) !== true ? undefined : false;
   };
@@ -1263,9 +1272,9 @@ function withoutRepeatedMoves(operations: TextOperations, path: string): TextOpe
 /** Operations that keep in this batch's copies what concurrent commits did to the text it moves. */
 function followIntoCopies(
   own: TextOperations, path: string, moves: CommitMoves, before: TextState, commits: readonly TextOperations[],
-  unseen: ReadonlySet<string>, copied: ReadonlySet<string>, newBunch: () => string
+  unseen: ReadonlySet<string>, copied: ReadonlySet<string>, newBunch: () => string, heads: Map<string, ElementId>
 ): DocumentOperation<SchemaShape>[] {
-  const follow: Follow = { edges: new Map(), swaps: [] };
+  const follow: Follow = { edges: new Map(), swaps: [], heads };
   addMoves(follow, moves, false);
   const ownInserted = new Set<string>(), ownDeleted = new Set<string>();
   for (const operation of own) eachElement(operation, (id) => ownInserted.add(elementKey(id)), (id) => ownDeleted.add(elementKey(id)));
@@ -1633,6 +1642,53 @@ function writerPlaced(source: ConcurrentSource<SchemaShape>, path: string, state
   return placed;
 }
 
+/**
+ * In cells: each line break that starts text which `operations` moved by joining two runs of
+ * paragraphs, by key, with the element the text went after. `gone` tells what does not stand
+ * between the two besides the deleted elements of `state`.
+ */
+function joinHeads(
+  operations: TextOperations, copies: readonly TextCopy[], path: string, state: TextState, gone: (id: ElementId) => boolean
+): Map<string, ElementId> {
+  const heads = new Map<string, ElementId>();
+  const anchors = new Map(operations.flatMap((operation) =>
+    (insertsAt(operation, path) && operation.before !== null ? [[elementKey(operation.id), operation.before] as const] : [])));
+  for (const { path: at, id, copyOf } of copies) {
+    const from = copyOf[0], anchor = anchors.get(elementKey(id));
+    if (at !== path || anchor === undefined || from === undefined || from.start === null || from.offset !== 0 || !state.knows(from.start)) continue;
+    let index = state.knownIndexOf(from.start) - 1;
+    while (index >= 0 && (!state.has(state.knownIdAt(index)) || gone(state.knownIdAt(index)))) index--;
+    if (index < 0) continue;
+    const start = state.knownIdAt(index), key = elementKey(start);
+    // The pieces of one join follow each other: the first one tells where the text went.
+    if (state.valueFor(start) === "\n" && !heads.has(key)) heads.set(key, anchor);
+  }
+  return heads;
+}
+
+/** The cell whose text stands at a known index of `state`: the one the last line break before it names. */
+function cellAt(state: TextState, index: number): JsonValue | undefined {
+  for (let at = index; at >= 0; at--) {
+    const id = state.knownIdAt(at);
+    if (state.has(id) && state.valueFor(id) === "\n") return state.blockAttributesOf(id)[CELL];
+  }
+  return undefined;
+}
+
+/** The operations with the text that a join moves after what was typed in the same cell meanwhile, right where it goes. */
+function afterTyping(operations: TextOperations, path: string, state: TextState, typing: ReadonlySet<string>): TextOperations {
+  return operations.map((operation) => {
+    if (!insertsAt(operation, path) || operation.copyOf === undefined || operation.before === null || !state.knows(operation.before)) return operation;
+    const from = state.knownIndexOf(operation.before), cell = cellAt(state, from);
+    let to = from;
+    for (; to + 1 < state.knownLength; to++) {
+      const next = state.knownIdAt(to + 1);
+      if (!typing.has(elementKey(next)) || (state.has(next) && state.valueFor(next) === "\n" && state.blockAttributesOf(next)[CELL] !== cell)) break;
+    }
+    return to === from ? operation : Object.freeze({ ...operation, before: state.knownIdAt(to) });
+  });
+}
+
 function followMoves(
   source: ConcurrentSource<SchemaShape>, path: string, sent: TextOperations, newBunch: () => string
 ): TextOperations {
@@ -1641,7 +1697,8 @@ function followMoves(
   if (!(before instanceof TextState)) throw new TypeError(`Not a Text: ${JSON.stringify(path)}`);
   const commits = source.retained(source.baseSeq).commits.filter(({ commit }) => commit.serverSeq > source.baseSeq);
   // Other writers' moves, and the server's taking back of this writer's own.
-  const follow: Follow = { edges: new Map(), swaps: [], undone: new Set(), earlier: new Map() };
+  const follow: Follow = { edges: new Map(), swaps: [], undone: new Set(), earlier: new Map(), heads: new Map() };
+  const inCells = source.holdsCells(path);
   let undone = false;
   const placed = writerPlaced(source, path, before);
   const pending = commits.some(({ commit }) => commit.source.clientId === source.clientId);
@@ -1653,6 +1710,9 @@ function followMoves(
     if (moves === undefined) continue;
     const mine = commit.source.clientId === source.clientId;
     addMoves(follow, moves, mine);
+    if (inCells && !mine) {
+      for (const [key, head] of joinHeads(commit.operations, copies ?? [], path, before, () => false)) follow.heads!.set(key, head);
+    }
     if (!mine && moves.swap !== undefined && before.knows(moves.swap.start)) {
       // The server's copies, as opposed to the writer's: typed again right after the line break
       // that took the text start's place, before the first paragraph, which is no copy.
@@ -1702,7 +1762,10 @@ function followMoves(
   }
   const starts = () => {
     const edits = new TextEdits(before, path, [], source);
-    return startsAtHome(before, path, operations, edits, writerText(source, path, before, edits, undone));
+    const found = startsAtHome(before, path, operations, edits, writerText(source, path, before, edits, undone));
+    // In cells, what goes to the text start is a new run of paragraphs: anywhere else it would part another one.
+    if (inCells) for (const operation of found.keys()) if (insertsAt(operation, path) && operation.before === null) found.delete(operation);
+    return found;
   };
   // The writer typed after moves that it does not know the server took back.
   if (undone && ownCopies(operations, path).length === 0 && startsParagraph(commits.map(({ commit }) => commit.operations), path, before, operations)) {
@@ -1740,11 +1803,14 @@ function followMoves(
   // A move of a paragraph that a concurrent commit moved or merged first, or to or from the top
   // while a concurrent commit changed the first paragraph, loses as a whole.
   const lost = () => inOrderMarks(before, path, operations, placedOnly(followConcurrentMoves(typedAtHome(before, path, withoutMoves(operations, path, ownMoved, own.swap !== undefined), own.swap?.taker, starts()), path, follow, before, ownMoved, typing, placed, unplaced, stayed)), pending);
-  if ([...own.lineBreaks, ...own.swap === undefined ? [] : [own.swap.taker]].some((id) => !before.has(id)) || (own.swap !== undefined && follow.swaps.length > 0)) {
+  if ([...inCells ? [] : own.lineBreaks, ...own.swap === undefined ? [] : [own.swap.taker]].some((id) => !before.has(id)) || (own.swap !== undefined && follow.swaps.length > 0)) {
     return lost();
   }
   // What the batch deletes with its copy goes with the move: it stays behind nowhere.
-  const inside = movedParagraphs(source, path, before, operations, own, ownMoved, new Set(own.dropped.map(elementKey)), edits!, typing, placed);
+  // In a cell, text that another writer's join moved first stays where that put it.
+  if (inCells && own.moved.some(({ source: id }) => follow.edges.has(elementKey(id)))) return lost();
+  // A join there moves what its writer saw in a run of paragraphs, without the line break before it.
+  const inside = inCells ? ownMoved : movedParagraphs(source, path, before, operations, own, ownMoved, new Set(own.dropped.map(elementKey)), edits!, typing, placed);
   if (inside === undefined) return lost();
   // A move to or from the top relies on which paragraph comes next to what it moves: it loses to
   // a concurrent move that placed paragraphs there.
@@ -1768,10 +1834,13 @@ function followMoves(
     }
   }
   const strays = own.moved.filter((pair) => before.has(pair.source) && !inside.has(elementKey(pair.source)));
-  const kept = withoutStrays(followed, path, strays);
+  const stayedOut = withoutStrays(followed, path, strays), kept = inCells ? afterTyping(stayedOut, path, before, typing) : stayedOut;
   const taken: CommitMoves = strays.length === 0 ? own : { ...own, moved: own.moved.filter((pair) => !strays.includes(pair)) };
   // The writer's own typing does not count: what it saw in the text it moves, this batch copies.
-  return [...kept, ...followIntoCopies(kept, path, taken, before, unseen, typing, copied, newBunch)];
+  const gone = new Set<string>(typing);
+  for (const operation of operations) if (operation.path === path) eachElement(operation, () => {}, (id) => gone.add(elementKey(id)));
+  const heads = inCells ? joinHeads(kept, ownCopies(kept, path), path, before, (id) => gone.has(elementKey(id))) : new Map<string, ElementId>();
+  return [...kept, ...followIntoCopies(kept, path, taken, before, unseen, typing, copied, newBunch, heads)];
 }
 
 /** The changes concurrent with a batch, each path's indexed when it is first asked about. */

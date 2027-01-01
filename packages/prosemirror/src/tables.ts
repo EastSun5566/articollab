@@ -5,10 +5,10 @@ import type { Attrs, Node, NodeSpec, NodeType, Schema } from "prosemirror-model"
 import type { Selection, Transaction } from "prosemirror-state";
 
 import type { Cursor, TextChangeEvent } from "@articollab/core";
-import { CELL, isTableId, shownInCell, startCellRun, textVersion } from "@articollab/core/adapter";
+import { CELL, isTableId, shownInCell, startCellRun, textMover, textVersion } from "@articollab/core/adapter";
 import type { TableCollections, TableReader, Tables, TableState } from "@articollab/core/tables";
 import { lineLength, sameJson, textLines, TextShape, type Line, type TableNodes, type TextMapping } from "./mapping.ts";
-import { LineWriter, type SyncedText } from "./writer.ts";
+import { codePoints, LineWriter, textLength, type SyncedText } from "./writer.ts";
 
 /** What `defineTables()` returns, whatever its cells hold. */
 export type AnyTables = Pick<Tables, "open" | "read"> & { readonly collections: Readonly<Record<keyof TableCollections, object>> };
@@ -606,18 +606,37 @@ export class TableStore implements TableNodes {
     while (suffix < before.length - prefix && suffix < after.length - prefix && sameLine(before.at(-1 - suffix)!, after.at(-1 - suffix)!)) suffix++;
     // Keep a line on both sides, which is where lines are added to or taken from.
     if (before.length === prefix + suffix || after.length === prefix + suffix) { if (prefix > 0) prefix--; else suffix--; }
-    const changed = shown.slice(prefix, shown.length - suffix), first = changed[0]!, lines = after.slice(prefix, after.length - suffix);
-    const count = changed.filter(({ run }) => run === first.run).length;
+    const first = shown[prefix]!;
+    // The other lines of a run whose first ones join another run go with them.
+    if (suffix > 0 && shown.at(-1 - suffix)!.run !== first.run) {
+      while (suffix > 0 && shown.at(-suffix)!.run === shown.at(-1 - suffix)!.run) suffix--;
+    }
+    const changed = shown.slice(prefix, shown.length - suffix), lines = after.slice(prefix, after.length - suffix);
+    const last = changed.at(-1)!, count = changed.filter(({ run }) => run === first.run).length;
+    const have = before.slice(prefix, prefix + count);
+    // Text that stays of the last run moves to the end of the first one, as a copy that the server can tell from typing.
+    let moved = 0;
+    const move = last.run === first.run ? undefined : textMover(this.text);
+    if (move !== undefined) {
+      const wanted = codePoints(lines, this.shape), kept = codePoints(have, this.shape);
+      const tail = codePoints(before.slice(0, shown.length - suffix).filter((_, index) => shown[index]!.run === last.run), this.shape);
+      let same = 0;
+      while (same < kept.length && same < wanted.length && kept[same] === wanted[same]) same++;
+      while (moved < tail.length && moved < wanted.length - same && tail.at(-1 - moved) === wanted.at(-1 - moved)) moved++;
+    }
     // The lines of another run: the line break that starts it stays, as its text would join another cell.
     for (const [index, { at, run, entry: { length } }] of changed.entries()) {
       if (index < count) continue;
-      const joined = shown[prefix + index - 1]!.run === run;
+      const joined = changed[index - 1]!.run === run;
       if (joined) edits.push({ at, run: () => { this.text.delete(at - 1, length + 1); } });
       else if (length > 0) edits.push({ at, run: () => { this.text.delete(at, length); } });
     }
     const skipped = after.slice(0, prefix).reduce((sum, line) => sum + lineLength(line) + 1, 0);
     edits.push({ at: first.at, run: () => {
-      this.writer.writeLines(first.at, before.slice(prefix, prefix + count), lines, caret === undefined ? undefined : first.at + caret - skipped, false);
+      const length = textLength(have);
+      if (moved > 0) move!(first.at + length, last.at + last.entry.length - moved, moved);
+      this.writer.writeLines(first.at, moved === 0 ? have : textLines(this.text, first.at, length + moved), lines,
+        caret === undefined ? undefined : first.at + caret - skipped, false);
       this.mark(key, first.at, lines);
     } });
   }

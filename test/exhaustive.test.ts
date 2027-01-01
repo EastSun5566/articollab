@@ -22,7 +22,7 @@ interface Edit<S extends SchemaShape, V> {
   readonly result: (view: V) => Partial<V>;
   /** Whether it can change nothing. */
   readonly optional?: true;
-  /** Whether it can move text by copying it, so that two at the same time can leave two copies. */
+  /** Whether it can move text, which the server follows: its commits can differ from what writers sent. */
   readonly copies?: boolean;
 }
 
@@ -70,7 +70,7 @@ function check<S extends SchemaShape, V extends object>(scope: Scope<S, V>, edit
       const server = createServer(schema, { checkpoint, resolve });
       const commits: Commit[] = [];
       const typed = new Set<string>(), removed = new Set<string>();
-      let copying = 0;
+      let moves = false;
       const parsed = !every || choices.choose(2) === 1;
       const writers = checkpoint.clients.slice(1).map(({ clientId }, index) => {
         const pending: Batch[] = [];
@@ -138,10 +138,10 @@ function check<S extends SchemaShape, V extends object>(scope: Scope<S, V>, edit
           assert.equal(JSON.stringify(server.checkpoint()), saved, "a conflict changes nothing on the server");
         }
         const { commit } = outcome === "conflict" ? server.reject(input) : server.receive(input);
-        assert.equal(commit.operations.length, outcome === "applied" ? batch.operations.length : 0);
+        if (copies) moves = true;
+        if (outcome !== "applied" || !moves) assert.equal(commit.operations.length, outcome === "applied" ? batch.operations.length : 0);
         commits.push(commit);
         if (scope.typed !== undefined && commit.operations.length > 0) {
-          if (copies) copying++;
           const old = scope.typed(before), now = scope.typed(view);
           for (const character of now) if (!old.includes(character)) typed.add(character);
           for (const character of old) if (!now.includes(character)) removed.add(character);
@@ -155,7 +155,7 @@ function check<S extends SchemaShape, V extends object>(scope: Scope<S, V>, edit
       }
       const left = scope.typed?.(read(writers[0]!.doc)) ?? [];
       for (const character of typed) assert.ok(left.includes(character) || removed.has(character), `nobody deleted ${character}, but it is gone`);
-      if (copying < 2) assert.equal(new Set(left).size, left.length, "nothing is there twice");
+      assert.equal(new Set(left).size, left.length, "nothing is there twice");
     } catch (cause) {
       throw new Error(`After: ${steps.join("; ")}`, { cause });
     }

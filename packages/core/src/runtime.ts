@@ -1,5 +1,5 @@
 import { equalsId, type ElementId } from "articulated";
-import { concurrentChanges, type ConcurrentChanges, type MapValueBefore } from "./concurrent.ts";
+import { concurrentChanges, type ConcurrentChanges, type MapValueBefore, type TextPath } from "./concurrent.ts";
 
 import {
   freezeListOperation,
@@ -65,7 +65,7 @@ import type {
   TextSchema,
   ValueSchema,
 } from "./schema.ts";
-import { checkUser, SchemaVersionError } from "./schema.ts";
+import { cellTexts, checkUser, SchemaVersionError } from "./schema.ts";
 import { decodeClientCheckpoint, decodeServerCheckpoint, decodeServerLogEntry, SAVED_DATA_FORMAT } from "./wire.ts";
 import { clientNumber } from "./client-id.ts";
 import { assertClientBatchNamespace } from "./namespace.ts";
@@ -2174,6 +2174,7 @@ export class ServerDocument<S extends SchemaShape> {
       clientId: batch.clientId, baseSeq: batch.baseSeq, states,
       retained: (from) => this.retainedAfter(from, watermark),
       serverSeq: watermark + 1,
+      holdsCells: (path) => Object.hasOwn(this.definition, path) && cellTexts.has(this.definition[path]!),
       validMapValue: (path, key, value) => {
         const descriptor = Object.hasOwn(this.definition, path) ? this.definition[path] : undefined;
         const payload = descriptor === undefined || !("payload" in descriptor) ? undefined : descriptor.payload;
@@ -2187,6 +2188,26 @@ export class ServerDocument<S extends SchemaShape> {
         }
       },
     });
+  }
+
+  /**
+   * The operations with joins in table cells followed. Joining paragraphs that two writers started
+   * moves text, which people do not see as a move: no rule has to ask for this.
+   */
+  private followJoins(batch: ClientBatch<DocumentOperation<S>>): readonly DocumentOperation<S>[] {
+    const { operations } = batch, watermark = this.nextServerSeq - 1;
+    if (batch.baseSeq === watermark) return operations;
+    let followed = operations;
+    for (const path of new Set(operations.map((operation) => operation.path))) {
+      const collection = Object.hasOwn(this.definition, path) ? this.definition[path] : undefined;
+      if (collection === undefined || !cellTexts.has(collection)) continue;
+      if (!operations.some((operation) => operation.path === path && "copyOf" in operation) &&
+        !this.retainedAfter(batch.baseSeq, watermark).commits.some(({ copies }) => copies?.some((copy) => copy.path === path))) continue;
+      checkOperationPayloads(this.definition, operations);
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Only Texts hold cells.
+      followed = this.concurrentWith(batch, watermark, this.authoritativeStates)?.followMoves(path as unknown as TextPath<S>, followed) ?? followed;
+    }
+    return followed === operations ? operations : freezeOperations<DocumentOperation<S>>(followed);
   }
 
   /** Retained commits after `from`, or after the oldest retained one, up to `watermark`. */
@@ -2383,12 +2404,12 @@ export class ServerDocument<S extends SchemaShape> {
       if (!reject && !trusted) checkUser(this.schema, user);
       // A cancelled batch is never applied, so it may come from any version.
       if (!reject && batch.version !== this.version) throw new SchemaVersionError(this.version, batch.version);
-      const incomingOperations = freezeOperations(batch.operations);
+      const sentOperations = freezeOperations(batch.operations);
       const ownedBatch: ClientBatch<DocumentOperation<S>> = Object.freeze({
         clientId: batch.clientId,
         seq: batch.seq,
         baseSeq,
-        operations: incomingOperations,
+        operations: sentOperations,
         ...(batch.version === undefined ? {} : { version: batch.version }),
       });
       if (!reject && !this.allowCustomClientNamespaces) {
@@ -2400,6 +2421,7 @@ export class ServerDocument<S extends SchemaShape> {
       const known = reject ? undefined : this.knownAction(batch);
       const rerun = known === undefined ? undefined : this.rerun(seenBatch, known, user);
       let reason: CommitReason | undefined;
+      const incomingOperations = reject || trusted || rerun !== undefined ? sentOperations : this.followJoins(ownedBatch);
       let resolvedOperations = incomingOperations;
       if (reject) {
         resolvedOperations = [];
@@ -2416,7 +2438,7 @@ export class ServerDocument<S extends SchemaShape> {
         const findConcurrent = () => this.concurrentWith(ownedBatch, watermark, states);
         const schema = this.schema;
         resolvedOperations = this.resolve(Object.freeze({
-          batch: seenBatch,
+          batch: incomingOperations === sentOperations ? seenBatch : Object.freeze({ ...seenBatch, operations: incomingOperations }),
           user,
           // Both capture pre-batch state even if the context is read after later commits.
           get snapshot(): DocumentSnapshot<S> {
@@ -2484,8 +2506,8 @@ export class ServerDocument<S extends SchemaShape> {
       this.authoritativeStates = nextAuthoritativeStates;
       if (!trusted) this.clients.set(ownedBatch.clientId, Object.freeze({ batch: ownedBatch, commit }));
       // Committed as sent: the resolver returned the batch's own operations, and they applied.
-      const asSent = resolvedOperations === incomingOperations && operations.length === incomingOperations.length;
-      this.retain(commit, ownedBatch.baseSeq, copies, before, asSent ? operations : incomingOperations);
+      const asSent = resolvedOperations === sentOperations && operations.length === sentOperations.length;
+      this.retain(commit, ownedBatch.baseSeq, copies, before, asSent ? operations : sentOperations);
       this.nextServerSeq++;
       return { receipt: Object.freeze({ commit, replayed: false }), copies };
     } finally {

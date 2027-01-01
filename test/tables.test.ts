@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 
 import {
   createClient, createServer, createUndoManager, defineActions, defineDocument, restoreSnapshot, text,
-  type ClientBatch, type DocumentOperation, type JsonValue, type PayloadSchema, type ServerDocument,
+  type ClientBatch, type DocumentOperation, type JsonValue, type PayloadSchema, type ServerDocument, type ServerResolver,
 } from "@articollab/core";
 import { defineTables } from "@articollab/core/tables";
 import { fuzzSeeds, seededRandom } from "./random.ts";
@@ -28,8 +28,8 @@ const actions = defineActions(Note, {
   },
 });
 
-function createNote(rows: readonly string[], columns: readonly string[]) {
-  const server = createServer(Note, { actions, onActionError(error) { throw error; } });
+function createNote(rows: readonly string[], columns: readonly string[], resolve?: ServerResolver<Shape>) {
+  const server = createServer(Note, { actions, ...(resolve === undefined ? {} : { resolve }), onActionError(error) { throw error; } });
   server.write((state) => {
     const table = tables.open(state, "t");
     for (const column of columns) table.addColumn(column);
@@ -317,6 +317,71 @@ describe("a table with several writers", () => {
     }
   });
 
+  const joined = (value: string) => value.replace("\n", "");
+  /** What Bob does while Ann joins "one" and "two", the paragraphs each of them started. */
+  const meanwhile: readonly [name: string, change: (value: string) => string, result: string][] = [
+    ["joins them too", joined, "onetwo"],
+    ["joins them and types in the second", (value) => joined(value).replace("two", "t!wo"), "onet!wo"],
+    ["types at the start of the second", (value) => value.replace("two", "!two"), "one!two"],
+    ["types in the second", (value) => value.replace("two", "t!wo"), "onet!wo"],
+    ["types at the end of the second", (value) => value.replace("two", "two!"), "onetwo!"],
+    ["types at the end of the first", (value) => value.replace("one", "one!"), "one!two"],
+    ["breaks the second", (value) => value.replace("two", "t\nwo"), "onet\nwo"],
+    ["deletes from the second", (value) => value.replace("two", "to"), "oneto"],
+  ];
+  for (const [name, change, result] of meanwhile) {
+    for (const first of ["Ann", "Bob"]) it(`moves the text that Ann joins while Bob ${name}, when ${first} sends first`, () => {
+      const server = createNote(["1"], ["a", "b"]), ann = connect(server), bob = connect(server);
+      ann.table.setText("1", "a", "two\nmore");
+      bob.table.setText("1", "a", "one");
+      sync(ann, bob);
+      assert.equal(ann.table.text("1", "a"), "one\ntwo\nmore");
+      ann.table.setText("1", "a", joined(ann.table.text("1", "a")));
+      bob.table.setText("1", "a", change(bob.table.text("1", "a")));
+      if (first === "Ann") sync(ann, bob);
+      else sync(bob, ann);
+      for (const writer of [ann, bob, connect(server)]) assert.deepEqual(writer.table.toArray(), [[`${result}\nmore`, ""]]);
+    });
+  }
+
+  it("shows the server's rules a join as it applies, and following moves there again changes nothing", () => {
+    for (const again of [false, true]) {
+      let seen: readonly DocumentOperation<Shape>[] = [];
+      const server = createNote(["1"], ["a"], ({ batch, concurrent }) => {
+        seen = batch.operations;
+        return again ? concurrent!.followMoves("tableCells", batch.operations) : batch.operations;
+      });
+      const ann = connect(server), bob = connect(server);
+      ann.table.setText("1", "a", "two");
+      bob.table.setText("1", "a", "one");
+      sync(ann, bob);
+      let changed = 0;
+      bob.doc.on("transform", () => { changed++; });
+      ann.table.setText("1", "a", "onetwo");
+      bob.table.setText("1", "a", "onetwo");
+      sync(ann, bob);
+      const { operations } = server.commitsSince(0)!.at(-1)!;
+      assert.deepEqual(operations.map(({ type }) => type), ["text/insert", "text/delete"], "Bob's copy goes, and what it copies stays");
+      assert.deepEqual(seen.map(({ type }) => type), ["text/insert", "text/delete"]);
+      assert.equal(changed, 1);
+      assert.equal(connect(server).table.text("1", "a"), "onetwo");
+    }
+  });
+
+  it("keeps a new cell whole that is sent after a join whose line break another writer deleted", () => {
+    const server = createNote(["1"], ["a", "b"]), ann = connect(server), bob = connect(server);
+    bob.table.setText("1", "a", "A");
+    ann.table.setText("1", "a", "\n");
+    ann.send();
+    bob.receive();
+    bob.table.setText("1", "a", "A\nB\n");
+    ann.table.setText("1", "a", "");
+    bob.table.setText("1", "a", "AB\n");
+    bob.table.setText("1", "b", "C");
+    sync(ann, bob);
+    for (const writer of [ann, bob, connect(server)]) assert.deepEqual(writer.table.toArray(), [["AB", "C"]]);
+  });
+
   it("keeps blank paragraphs when changing independently started runs", () => {
     for (const value of ["A\n", "\n😀", "A\n\n😀", "\n", "", "A😀"]) {
       const server = createNote(["1"], ["a"]), ann = connect(server), bob = connect(server);
@@ -406,6 +471,43 @@ describe("a table with several writers", () => {
 });
 
 describe("random edits of a table", () => {
+  for (const seed of fuzzSeeds(100)) {
+    it(`keeps each character once in cells whose paragraphs several writers start and join seed=${seed}`, () => {
+      const random = seededRandom(seed), server = createNote(["1"], ["a", "b"]);
+      const writers = [connect(server), connect(server), connect(server)];
+      const typedIn = new Map<string, string>(), steps: string[] = [];
+      for (let step = 0; step < 35; step++) {
+        const at = random(writers.length), writer = writers[at]!, column = random(6) === 0 ? "b" : "a", old = writer.table.text("1", column);
+        const set = (from: number, count: number, insert: string) => {
+          const value = old.slice(0, from) + insert + old.slice(from + count);
+          steps.push(`${at} ${column}: ${JSON.stringify(old)} -> ${JSON.stringify(value)}`);
+          writer.table.setText("1", column, value);
+        };
+        const breaks = Array.from(old).flatMap((character, index) => (character === "\n" ? [index] : []));
+        if (breaks.length > 0 && random(3) === 0) { set(breaks[random(breaks.length)]!, 1, ""); continue; }
+        switch (random(7)) {
+          case 0: case 1: case 2: {
+            const character = String.fromCodePoint(0x4e00 + step);
+            typedIn.set(character, column);
+            set(random(old.length + 1), 0, character);
+            break;
+          }
+          case 3: set(random(old.length + 1), 0, "\n"); break;
+          case 4: case 5: steps.push(`${at} receives`); writer.receive(); break;
+          default: steps.push(`${at} sends`); writer.send();
+        }
+      }
+      sync(...writers);
+      for (const { table } of [...writers, connect(server)]) {
+        for (const column of ["a", "b"]) {
+          assert.deepEqual(Array.from(table.text("1", column).replaceAll("\n", "")).toSorted(),
+            [...typedIn].flatMap(([character, where]) => (where === column ? [character] : [])).toSorted(), steps.join("\n"));
+        }
+        assert.deepEqual(table.toArray(), writers[0]!.table.toArray());
+      }
+    });
+  }
+
   for (const seed of fuzzSeeds(40)) {
     it(`agrees and keeps each text in its cell seed=${seed}`, () => {
       const random = seededRandom(seed), pick = <T>(from: readonly T[]): T => from[random(from.length)]!;

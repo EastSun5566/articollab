@@ -33,7 +33,7 @@ The design follows the paper [Text Editing with Character IDs: Collaboration Mad
 | One moves a paragraph, another types in it | The moved copy has new IDs, so the typing stays at the old place, at the end of the paragraph before it, and comments on the paragraph become empty | [Keep typing in a moved paragraph](#keep-typing-in-a-moved-paragraph): move with `moveBlocks()`, as the editor bindings do when a writer drags paragraphs, and the typing lands in the copy, in either order |
 | Both move the same paragraph | Without the policy, the paragraph appears twice | With [the policy](#keep-typing-in-a-moved-paragraph), the first move to arrive wins |
 
-Text has no paragraph move: [`moveBlocks()`](collections.md#move-paragraphs) deletes the paragraphs and inserts a copy, and marks each copied character with the one it copies, so a server policy can tell a move from a deletion.
+Text has no paragraph move: [`moveBlocks()`](collections.md#move-paragraphs) deletes the paragraphs and inserts a copy, and marks each copied character with the one it copies, so a server policy can tell a move from a deletion. In [table cells](tables.md#when-edits-meet) the server follows joined paragraphs by itself.
 
 ## Conflict-aware edits
 
