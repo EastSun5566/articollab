@@ -10,7 +10,7 @@ import { isRank, rankInto } from "./rank.ts";
 import {
   CELL, cellTexts, map, text, type BlockConfig, type BlockShape, type EmbedShape, type JsonValue, type MapSchema, type MarkShape, type TextSchema,
 } from "./schema.ts";
-import { isTableId, shownInCell, startCellRun } from "./table-helpers.ts";
+import { isTableId, shownInCell, startCellRun, textMover } from "./table-helpers.ts";
 import { RuntimeText, type TextBlock, type TextState } from "./text.ts";
 
 /** What is stored for one row or column, under `<table>/r/<row>` or `<table>/c/<column>`. */
@@ -313,35 +313,6 @@ function changedRuns(shown: readonly ShownLine[], value: string) {
   return { runs: runs.slice(first, last + 1), value };
 }
 
-/** A join across runs cannot remove the second run's opening break. Copy its surviving tail as rich text. */
-function copyTail(cells: RuntimeText, at: number, source: TextState, from: number, count: number): void {
-  for (const { insert, attributes = {} } of source.toDeltaRange(from, count)) {
-    let length = 1;
-    if (typeof insert === "string") {
-      cells.insert(at, insert);
-      const chars = elements(insert);
-      length = chars.length;
-      // The delta carries marks. Each surviving break also starts a paragraph
-      // with its own attributes. writeCell assigns the cell to the whole edit.
-      for (const [offset, char] of chars.entries()) {
-        if (char !== "\n") continue;
-        const block = source.blockAttributesOf(source.idAt(from + offset));
-        for (const [key, value] of Object.entries(block)) {
-          if (key !== CELL) cells.formatBlocks(at + offset + 1, 0, key, value);
-        }
-      }
-    } else {
-      const [key, value] = Object.entries(insert)[0]!;
-      cells.insertEmbed(at, key, value);
-    }
-    for (const key of new Set([...Object.keys(cells.attributesAt(at)), ...Object.keys(attributes)])) {
-      cells.format(at, length, key, attributeValue(attributes, key) ?? null);
-    }
-    from += length;
-    at += length;
-  }
-}
-
 /** Gives a cell other text. Inside one transaction, so that undo sees which line breaks start a cell. */
 function writeCell(cells: RuntimeText, cell: string, replacement: string): void {
   let shown = shownLines(cells.state, cell);
@@ -366,7 +337,7 @@ function writeCell(cells: RuntimeText, cell: string, replacement: string): void 
 
   // Keep the prefix in place, or the suffix when there is no prefix. Empty the
   // other runs from right to left without deleting their opening breaks.
-  const source = cells.state, target = prefix === 0 ? last : first;
+  const move = textMover(cells), target = prefix === 0 ? last : first;
   for (let i = runs.length - 1; i >= 0; i--) {
     const run = runs[i]!;
     if (run !== target) cells.delete(run.start, elements(run.text).length);
@@ -376,7 +347,7 @@ function writeCell(cells: RuntimeText, cell: string, replacement: string): void 
   if (removed > 0) cells.delete(start + prefix, removed);
   const inserted = next.slice(prefix, next.length - suffix);
   if (inserted.length > 0) cells.insert(start + prefix, inserted.join(""));
-  if (target !== last && suffix > 0) copyTail(cells, start + next.length - suffix, source, last.start + end.length - suffix, suffix);
+  if (target !== last && suffix > 0) move(start + next.length - suffix, last.start + end.length - suffix, suffix);
   if (target === last ? inserted.includes("\n") : next.includes("\n", prefix)) {
     cells.formatBlocks(start, next.length, CELL, cell);
     cells.formatBlocks(start + next.length, 0, CELL, cell);

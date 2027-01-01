@@ -125,6 +125,8 @@ Give the `table` embed a [payload schema](collections.md#embed-objects-in-text) 
 | One moves a row, another types in it | The text moves with the row |
 | Two type in the same cell | Both texts, as anywhere in a Text |
 | Two start the same empty cell | Both texts, each a paragraph of its own |
+| Two join those paragraphs | They are joined once |
+| One joins them, another types in the second | The typing stays in that text, where it was typed |
 | Two move the same row | The later move wins |
 | One deletes a row, another types in it | The row is gone. Undoing the deletion brings it back with that text |
 | Two actions `setText()` the same cell | The later one wins |
@@ -133,7 +135,7 @@ Give the `table` embed a [payload schema](collections.md#embed-objects-in-text) 
 
 The rules of the server cover tables like the rest of the document:
 
-- **Check links and images in cells too.** A [`resolve`](server-wire.md#accept-transform-or-reject) that looks at every `text/mark` and `text/embed` operation covers cells. One that looks only at the path `"body"` does not: their path is `"tableCells"`.
+- **Check links and images in cells too.** A [`resolve`](server-wire.md#accept-transform-or-reject) that looks at every `text/mark` and `text/embed` operation covers cells. One that looks only at the path `"body"` does not: their path is `"tableCells"`. Where others joined paragraphs meanwhile, or the batch joins some, it sees the operations as they apply to the text now, not as the writer sent them.
 - **Limit the size** in a [check](server-wire.md#check-the-result), so that a pasted spreadsheet cannot slow down everyone's page:
 
 ```ts

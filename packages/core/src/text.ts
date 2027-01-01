@@ -1343,7 +1343,7 @@ function valueOfToken(token: string): string {
   return token.startsWith(EMBED_CHARACTER) ? EMBED_CHARACTER : token;
 }
 
-function compressIds(ids: readonly ElementId[]): TextIdRange[] {
+export function compressIds(ids: readonly ElementId[]): TextIdRange[] {
   const ranges: Array<{ start: Readonly<ElementId>; count: number }> = [];
   for (const id of ids) {
     const previous = ranges.at(-1);
