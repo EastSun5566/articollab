@@ -76,7 +76,10 @@ jobs:
         include:
           - name: edits
             file: exhaustive
-            tests: .
+            tests: 'List:|Text with|Map, '
+          - name: edits of tables
+            file: exhaustive
+            tests: 'Table:|[Cc]ells?:'
           - name: sync over HTTP
             file: sync-exhaustive
             tests: 'HTTP:'

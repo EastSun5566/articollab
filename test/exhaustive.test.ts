@@ -1,13 +1,14 @@
-// Every way two writers can make three edits of a small document, compared at each step with a
+// Every way two writers can make three or four edits of a small document, compared at each step with a
 // simple model of the rules. Random tests reach further, but can miss a rare order; this cannot.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  CollectionConflictError, counter, counterMap, createClient, createServer, decodeClientBatch, decodeClientCheckpoint, decodeServerCommit,
+  CollectionConflictError, counter, counterMap, createClient, createServer, createUndoManager, decodeClientBatch, decodeClientCheckpoint, decodeServerCommit,
   defineDocument, list, map, text, value,
-  type ClientBatch, type ClientDocument, type DocumentOperation, type DocumentSchema, type SchemaShape, type ServerCommit,
+  type ClientBatch, type ClientDocument, type DocumentOperation, type DocumentSchema, type SchemaShape, type ServerCommit, type UndoManager,
 } from "@articollab/core";
+import { defineTables, type Table } from "@articollab/core/tables";
 
 import { everyRun } from "./every-run.ts";
 import { Model, type Operation } from "./fixtures/model.ts";
@@ -19,17 +20,23 @@ interface Edit<S extends SchemaShape, V> {
   readonly name: string;
   readonly run: (doc: ClientDocument<S>) => void;
   readonly result: (view: V) => Partial<V>;
+  /** Whether it can change nothing. */
+  readonly optional?: true;
+  /** Whether it can move text by copying it, so that two at the same time can leave two copies. */
+  readonly copies?: boolean;
 }
 
 interface Scope<S extends SchemaShape, V extends object> {
   readonly schema: DocumentSchema<S>;
   readonly start: (doc: ClientDocument<S>) => void;
   /** The edits a writer who sees `view` can make; `label` differs for each edit of a run. */
-  readonly edits: (view: V, label: string) => readonly Edit<S, V>[];
+  readonly edits: (view: V, label: string, doc: ClientDocument<S>) => readonly Edit<S, V>[];
   readonly read: (doc: ClientDocument<S>) => V;
   readonly expected: (model: Model) => { readonly [K in keyof V]: unknown };
   /** Keeps a copy up to date from `observe()` events alone, and returns what it reads as. */
   readonly mirror: (doc: ClientDocument<S>) => () => V;
+  /** For edits that type characters which no other edit does: all of those there. */
+  readonly typed?: (view: V) => readonly string[];
 }
 
 /**
@@ -62,13 +69,15 @@ function check<S extends SchemaShape, V extends object>(scope: Scope<S, V>, edit
     try {
       const server = createServer(schema, { checkpoint, resolve });
       const commits: Commit[] = [];
+      const typed = new Set<string>(), removed = new Set<string>();
+      let copying = 0;
       const parsed = !every || choices.choose(2) === 1;
       const writers = checkpoint.clients.slice(1).map(({ clientId }, index) => {
         const pending: Batch[] = [];
         let changes = 0;
         const doc = createClient(schema, { clientId, snapshot: checkpoint.snapshot, onBatch: (batch) => { pending.push(batch); } });
         doc.on("change", () => { changes++; });
-        return { name: "AB"[index]!, doc, pending, seen: 0, mirror: scope.mirror(doc), get changes() { return changes; } };
+        return { name: "AB"[index]!, clientId, doc, pending, seen: 0, mirror: scope.mirror(doc), get changes() { return changes; } };
       });
       type Writer = typeof writers[number];
 
@@ -92,9 +101,10 @@ function check<S extends SchemaShape, V extends object>(scope: Scope<S, V>, edit
       function receive(writer: Writer): void {
         const commit = commits[writer.seen++]!;
         steps.push(`${writer.name} receives ${writer.seen}`);
-        const before = read(writer.doc), { changes } = writer;
-        if (commit.source.clientId === writer.doc.checkpoint().clientId) writer.pending.shift();
+        const { changes } = writer, before = choices.repeated ? undefined : read(writer.doc);
+        if (commit.source.clientId === writer.clientId) writer.pending.shift();
         writer.doc.receive(parsed ? decodeServerCommit(schema, json(commit)) : commit);
+        if (before === undefined) return;
         const view = compare(writer);
         if (JSON.stringify(view) !== JSON.stringify(before)) assert.ok(writer.changes > changes, `${writer.name} gets a change event`);
       }
@@ -106,13 +116,14 @@ function check<S extends SchemaShape, V extends object>(scope: Scope<S, V>, edit
         if (writer.doc.replayConflict !== null) break; // It cannot edit.
 
         const before = read(writer.doc);
-        const possible = scope.edits(before, String(edit));
-        const { name, run, result } = possible[choices.choose(possible.length)]!;
+        const possible = scope.edits(before, String(edit), writer.doc);
+        const { name, run, result, optional, copies } = possible[choices.choose(possible.length)]!;
         steps.push(`${writer.name} ${name}`);
         const sent = writer.pending.length;
         run(writer.doc);
         const view = compare(writer);
         assert.deepEqual(view, { ...view, ...result(before) }, `${writer.name}'s edit does what it says`);
+        if (optional && writer.pending.length === sent) continue;
         assert.equal(writer.pending.length, sent + 1);
 
         const batch = writer.pending.at(-1)!;
@@ -129,6 +140,12 @@ function check<S extends SchemaShape, V extends object>(scope: Scope<S, V>, edit
         const { commit } = outcome === "conflict" ? server.reject(input) : server.receive(input);
         assert.equal(commit.operations.length, outcome === "applied" ? batch.operations.length : 0);
         commits.push(commit);
+        if (scope.typed !== undefined && commit.operations.length > 0) {
+          if (copies) copying++;
+          const old = scope.typed(before), now = scope.typed(view);
+          for (const character of now) if (!old.includes(character)) typed.add(character);
+          for (const character of old) if (!now.includes(character)) removed.add(character);
+        }
       }
 
       for (const writer of writers) {
@@ -136,6 +153,9 @@ function check<S extends SchemaShape, V extends object>(scope: Scope<S, V>, edit
         assert.equal(writer.doc.replayConflict, null);
         assert.deepEqual(writer.doc.checkpoint().snapshot, server.snapshot(), `${writer.name} ends with the server's document`);
       }
+      const left = scope.typed?.(read(writers[0]!.doc)) ?? [];
+      for (const character of typed) assert.ok(left.includes(character) || removed.has(character), `nobody deleted ${character}, but it is gone`);
+      if (copying < 2) assert.equal(new Set(left).size, left.length, "nothing is there twice");
     } catch (cause) {
       throw new Error(`After: ${steps.join("; ")}`, { cause });
     }
@@ -145,12 +165,12 @@ function check<S extends SchemaShape, V extends object>(scope: Scope<S, V>, edit
 
 const all = process.env.EXHAUSTIVE === "all";
 
-/** Runs one edit, then two and three: the first to fail is the shortest way to it. */
-function explore<S extends SchemaShape, V extends object>(name: string, scope: Scope<S, V>): void {
-  for (const edits of [1, 2, 3]) {
+/** Runs one edit, then two and so on up to `most`, with every check up to `every`: the first to fail is the shortest way to it. */
+function explore<S extends SchemaShape, V extends object>(name: string, scope: Scope<S, V>, { most, every } = { most: 3, every: all ? 3 : 2 }): void {
+  for (let edits = 1; edits <= most; edits++) {
     it(`${name}: ${edits} edit${edits === 1 ? "" : "s"}`, (t) => {
       const began = performance.now();
-      const runs = check(scope, edits, all || edits < 3);
+      const runs = check(scope, edits, edits <= every);
       t.diagnostic(`${runs} runs in ${Math.round(performance.now() - began)} ms`);
     });
   }
@@ -173,10 +193,20 @@ const Marked = defineDocument({ body: text({ marks: { bold: { expand: "after" } 
 const Paragraphs = defineDocument({ body: text({ blocks: { heading: {} } }) });
 type MarkEdit = Edit<typeof Marked.definition, TextView>;
 type ParagraphEdit = Edit<typeof Paragraphs.definition, TextView>;
-type TextDocument = ClientDocument<typeof Marked.definition> | ClientDocument<typeof Paragraphs.definition>;
+
+/** What the tests use of a Text, whatever its marks and paragraph attributes. */
+interface AnyText {
+  toDelta(): readonly { readonly insert: string; readonly attributes?: Attributes }[];
+  blocks(): readonly { readonly attributes: Attributes }[];
+  observe(listener: (event: {
+    readonly changes: readonly { readonly index: number; readonly deleteCount: number; readonly insert: readonly string[] }[];
+    readonly formats?: readonly { readonly index: number; readonly count: number; readonly attributes: Attributes }[];
+    readonly blocks?: readonly { readonly index: number; readonly attributes: Attributes }[];
+  }) => void): unknown;
+}
 
 const wholeText = {
-  read({ state: { body } }: TextDocument): TextView {
+  read(body: AnyText): TextView {
     const runs = body.toDelta();
     return {
       characters: runs.flatMap(({ insert }) => Array.from(insert)),
@@ -188,11 +218,11 @@ const wholeText = {
     const characters = model.text.characters();
     return { characters: characters.map(([character]) => character), marks: characters.map(([, marks]) => marks), paragraphs: model.text.paragraphs() };
   },
-  mirror(doc: TextDocument): () => TextView {
-    const { characters, marks, paragraphs: [first] } = wholeText.read(doc);
-    const elements = characters.map((character, index) => ({ character, marks: marks[index]!, paragraph: {} as Attributes }));
-    let start = first!;
-    doc.state.body.observe(({ changes, formats, blocks }) => {
+  mirror(body: AnyText): () => TextView {
+    const { characters, marks, paragraphs } = wholeText.read(body);
+    let start = paragraphs[0]!, breaks = 0;
+    const elements = characters.map((character, index) => ({ character, marks: marks[index]!, paragraph: character === "\n" ? paragraphs[++breaks]! : {} }));
+    body.observe(({ changes, formats, blocks }) => {
       for (const { index, deleteCount, insert } of changes) {
         elements.splice(index, deleteCount, ...insert.map((character) => ({ character, marks: {}, paragraph: {} })));
       }
@@ -206,6 +236,11 @@ const wholeText = {
       paragraphs: [start, ...elements.filter(({ character }) => character === "\n").map(({ paragraph }) => paragraph)] });
   },
 };
+const wholeBody = {
+  read: ({ state }: { readonly state: { readonly body: AnyText } }) => wholeText.read(state.body),
+  expected: (model: Model) => wholeText.expected(model),
+  mirror: ({ state }: { readonly state: { readonly body: AnyText } }) => wholeText.mirror(state.body),
+};
 
 const Keyed = defineDocument({ entries: map<Record<string, string>>(), counts: counterMap(), count: counter(), single: value("") });
 interface KeyedView {
@@ -215,6 +250,98 @@ interface KeyedView {
   readonly single: unknown;
 }
 type KeyedEdit = Edit<typeof Keyed.definition, KeyedView>;
+
+const tables = defineTables({ marks: { bold: { expand: "none" } }, blocks: { heading: {} } });
+const Tabled = defineDocument({ ...tables.collections });
+type Lines = readonly (readonly [string, { readonly rank: string; readonly header?: true }])[];
+interface TableView {
+  readonly rows: readonly string[];
+  readonly columns: readonly string[];
+  readonly headers: readonly string[];
+  /** The text of each cell, by row and column. */
+  readonly cells: Readonly<Record<string, string>>;
+  /** The same with "*" before what is bold, "\n" before every paragraph, the first one too, and "#" before a heading. */
+  readonly rich: Readonly<Record<string, string>>;
+  /** What is stored. */
+  readonly lines: Lines;
+  readonly content: TextView;
+}
+type TableEdit = Edit<typeof Tabled.definition, TableView>;
+
+/** Reads the table "t" as docs/tables.md tells, without code from the core. */
+function layOut(lines: Lines, content: TextView): TableView {
+  const inOrder = (kind: string) => lines.filter(([key]) => key.startsWith(`t/${kind}/`))
+    .map(([key, line]) => ({ ...line, id: key.slice(4) }))
+    .sort((a, b) => (a.rank === b.rank ? a.id < b.id : a.rank < b.rank) ? -1 : 1);
+  const rows = inOrder("r"), columns = inOrder("c");
+  // Paragraphs of one cell next to each other are a run. One that is only an empty paragraph shows if the cell has nothing else.
+  const runs: { readonly cell: unknown; readonly paragraphs: { text: string; rich: string }[] }[] = [];
+  let paragraph = 0;
+  const start = () => {
+    const { cell, heading } = content.paragraphs[paragraph++]!, added = { text: "", rich: heading === undefined ? "\n" : "\n#" };
+    if (runs.length > 0 && runs.at(-1)!.cell === cell) runs.at(-1)!.paragraphs.push(added);
+    else runs.push({ cell, paragraphs: [added] });
+  };
+  start();
+  for (const [index, character] of content.characters.entries()) {
+    if (character === "\n") { start(); continue; }
+    const last = runs.at(-1)!.paragraphs.at(-1)!;
+    last.text += character;
+    last.rich += content.marks[index]!.bold === undefined ? character : `*${character}`;
+  }
+  const cells: Record<string, string> = {}, rich: Record<string, string> = {};
+  for (const row of rows) for (const column of columns) {
+    const own = runs.filter(({ cell }) => cell === `t/${row.id}/${column.id}`).map(({ paragraphs }) => paragraphs);
+    const shown = own.filter((run) => run.length > 1 || run[0]!.text !== "");
+    const paragraphs = (shown.length > 0 ? shown : own.slice(0, 1)).flat();
+    cells[`${row.id}/${column.id}`] = paragraphs.map((each) => each.text).join("\n");
+    rich[`${row.id}/${column.id}`] = paragraphs.map((each) => each.rich).join("") || "\n";
+  }
+  // Capitals are typed only in column a, small letters only in column b.
+  for (const { cell, paragraphs } of runs) {
+    const own = cell === "t/1/a" ? /^[A-Z]*$/ : cell === "t/1/b" ? /^[a-z]*$/ : /^$/;
+    for (const each of paragraphs) assert.match(each.text, own, `the text of ${String(cell)} was typed there`);
+  }
+  return { rows: rows.map(({ id }) => id), columns: columns.map(({ id }) => id),
+    headers: [...rows, ...columns].filter(({ header }) => header).map(({ id }) => id), cells, rich, lines, content };
+}
+
+const wholeTable = {
+  read({ state }: ClientDocument<typeof Tabled.definition>): TableView {
+    const { rows, columns, headerRows, headerColumns, ...table } = tables.read(state, "t");
+    const cells = Object.fromEntries(rows.flatMap((row) => columns.map((column) => [`${row}/${column}`, table.text(row, column)])));
+    return { ...layOut([...state.tables.entries()], wholeText.read(state.tableCells)), rows, columns, headers: [...headerRows, ...headerColumns], cells };
+  },
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The Map holds nothing else.
+  expected: (model: Model) => layOut(model.maps().entries as unknown as Lines, wholeText.expected(model)),
+  mirror({ state }: ClientDocument<typeof Tabled.definition>): () => TableView {
+    const lines = new Map(state.tables.entries()), content = wholeText.mirror(state.tableCells);
+    state.tables.observe(({ changes }) => {
+      for (const change of changes) if (change.type === "set") lines.set(change.key, change.value); else lines.delete(change.key);
+    });
+    return () => layOut([...lines].toSorted(([a], [b]) => (a < b ? -1 : 1)), content());
+  },
+  typed: ({ content }: TableView) => content.characters.filter((character) => character !== "\n"),
+};
+const inTable = (run: (table: Table) => void) => (doc: ClientDocument<typeof Tabled.definition>) => {
+  doc.transact(() => { run(tables.open(doc.state, "t")); });
+};
+const histories = new WeakMap<object, UndoManager>();
+/** The letter that an edit types in a column. */
+const letter = (column: string, label: string) => String.fromCharCode((column === "a" ? 64 : 96) + Number(label));
+
+/** Gives a cell the text it had, with `count` characters at `at` replaced by `insert`. The rest keeps its formatting. */
+function changeCell({ cells, rich }: TableView, column: string, name: string, at: number, count: number, insert: string): TableEdit {
+  const key = `1/${column}`, old = cells[key]!, changed = old.slice(0, at) + insert + old.slice(at + count);
+  const formatted = rich[key]!.match(/\n#?|\*?[^\n]/g)!.toSpliced(at + 1, count, insert).join("");
+  const isBreak = insert === "\n" || old.slice(at, at + count) === "\n";
+  const startsLine = at === 0 || old[at - 1] === "\n", endsLine = old[at + count] === "\n";
+  // Of two line breaks next to each other, the new text does not tell which one came or went. A
+  // paragraph that is left empty may take the formatting of the next one.
+  const unclear = isBreak ? startsLine || endsLine : insert === "" && startsLine && (endsLine || at + count === old.length);
+  return { name: `${name} in ${column}`, copies: isBreak && insert === "", run: inTable((table) => { table.setText("1", column, changed); }),
+    result: () => ({ cells: { ...cells, [key]: changed }, ...(unclear ? {} : { rich: { ...rich, [key]: formatted } }) }) };
+}
 
 describe("every small run of two writers", () => {
   explore<typeof Items.definition, ListView>("List", {
@@ -247,7 +374,7 @@ describe("every small run of two writers", () => {
 
   explore<typeof Marked.definition, TextView>("Text with marks", {
     schema: Marked,
-    ...wholeText,
+    ...wholeBody,
     start: ({ state }) => { state.body.insert(0, "ab"); },
     edits: ({ characters, marks }, label) => [
       // What is typed next to a mark has it or not, which only the model tells.
@@ -266,7 +393,7 @@ describe("every small run of two writers", () => {
 
   explore<typeof Paragraphs.definition, TextView>("Text with paragraphs", {
     schema: Paragraphs,
-    ...wholeText,
+    ...wholeBody,
     start: ({ state }) => { state.body.insert(0, "a\nb"); },
     edits: ({ characters, paragraphs }, label) => {
       const lines = characters.join("").split("\n");
@@ -337,4 +464,91 @@ describe("every small run of two writers", () => {
       return () => ({ entries: byKey(entries), counts: byKey(counts), count: state.count.value, single: state.single.value });
     },
   });
+
+  explore<typeof Tabled.definition, TableView>("Table", {
+    schema: Tabled,
+    ...wholeTable,
+    start: inTable((table) => { table.addRow("1"); table.addColumn("a"); table.addColumn("b"); table.setText("1", "a", "X"); }),
+    edits: (view, label) => {
+      const { rows, columns, headers } = view;
+      return [
+        // Both writers may add the same one.
+        ...(rows.includes("2") ? [] : [{ name: "adds row 2", run: inTable((table) => { table.addRow("2"); }), result: () => ({ rows: [...rows, "2"] }) }]),
+        { name: "adds a column first", run: inTable((table) => { table.addColumn(label, { before: columns[0] ?? null }); }),
+          result: () => ({ columns: [label, ...columns] }) },
+        ...columns.flatMap((column, at): TableEdit[] => [
+          { name: `deletes column ${column}`, run: inTable((table) => { table.deleteColumn(column); }), result: () => ({ columns: columns.toSpliced(at, 1) }) },
+          ...(at === columns.length - 1 ? [] : [{ name: `moves column ${column} to the end`,
+            run: inTable((table) => { table.moveColumn(column, null); }), result: () => ({ columns: [...columns.toSpliced(at, 1), column] }) }]),
+        ]),
+        ...rows.map((row, at): TableEdit => ({ name: `deletes row ${row}`,
+          run: inTable((table) => { table.deleteRow(row); }), result: () => ({ rows: rows.toSpliced(at, 1) }) })),
+        ...(rows.includes("1") ? [
+          { name: "changes whether row 1 is a header", run: inTable((table) => { table.setRowHeader("1", !headers.includes("1")); }),
+            result: () => ({ headers: headers.includes("1") ? headers.filter((id) => id !== "1") : ["1", ...headers] }) },
+          ...columns.filter((column) => column === "a" || column === "b").map((column) =>
+            changeCell(view, column, "types", view.cells[`1/${column}`]!.length, 0, letter(column, label))),
+        ] satisfies TableEdit[] : []),
+      ];
+    },
+  }, { most: all ? 3 : 2, every: all ? 3 : 2 });
+
+  explore<typeof Tabled.definition, TableView>("Cell", {
+    schema: Tabled,
+    ...wholeTable,
+    // As when two writers started cell a, and one of them cell b in between.
+    start: (doc) => {
+      inTable((table) => { table.addRow("1"); table.addColumn("a"); table.addColumn("b"); table.setText("1", "a", "Y\nZ"); })(doc);
+      doc.state.tableCells.format(3, 1, "bold", true);
+      doc.state.tableCells.formatBlocks(3, 0, "heading", 1);
+      inTable((table) => { table.setText("1", "b", "z"); })(doc);
+      doc.state.tableCells.insert(0, "\nX\n");
+      doc.state.tableCells.formatBlocks(1, 0, "cell", "t/1/a");
+    },
+    edits: (view, label) => {
+      const characters = Array.from(view.cells["1/a"]!);
+      return [
+        ...upTo(characters.length + 1).flatMap((at) => [
+          changeCell(view, "a", `types at ${at}`, at, 0, letter("a", label)), changeCell(view, "a", `breaks the line at ${at}`, at, 0, "\n"),
+        ]),
+        ...characters.map((character, at) => changeCell(view, "a", character === "\n" ? `joins the lines at ${at}` : `deletes ${at}`, at, 1, "")),
+        changeCell(view, "b", "types", 0, 0, letter("b", label)),
+      ];
+    },
+  }, all ? { most: 3, every: 2 } : { most: 2, every: 1 });
+
+  explore<typeof Tabled.definition, TableView>("Empty cells", {
+    schema: Tabled,
+    ...wholeTable,
+    start: inTable((table) => { table.addRow("1"); table.addColumn("a"); table.addColumn("b"); }),
+    edits: (view, label) => {
+      const old = view.cells["1/a"]!;
+      return [
+        changeCell(view, "a", "types", 0, 0, letter("a", label)), changeCell(view, "b", "types", 0, 0, letter("b", label)),
+        ...(old === "" ? [] : [changeCell(view, "a", "deletes the text", 0, old.length, "")]),
+        ...(old.includes("\n") ? [changeCell(view, "a", "joins the first two lines", old.indexOf("\n"), 1, "")] : []),
+      ];
+    },
+  }, all ? { most: 5, every: 3 } : { most: 4, every: 2 });
+
+  explore<typeof Tabled.definition, TableView>("Undo in cells", {
+    schema: Tabled,
+    ...wholeTable,
+    start: inTable((table) => { table.addRow("1"); table.addColumn("a"); table.addColumn("b"); }),
+    edits: (view, label, doc) => {
+      const old = view.cells["1/a"]!;
+      let history = histories.get(doc);
+      if (history === undefined) histories.set(doc, history = createUndoManager(doc, { captureTimeout: 0 }));
+      const { canUndo, canRedo } = history, others = view.cells["1/b"]!;
+      return [
+        changeCell(view, "a", "types", old.length, 0, letter("a", label)),
+        ...(others === "" ? [changeCell(view, "b", "types", 0, 0, letter("b", label))] : []),
+        ...(old === "" ? [] : [changeCell(view, "a", "breaks the line at 1", 1, 0, "\n")]),
+        ...(old.includes("\n") ? [changeCell(view, "a", "joins the first two lines", old.indexOf("\n"), 1, "")] : []),
+        // What it restores, as a copy, depends on what the others did, but it must stay in its cell.
+        ...(canUndo ? [{ name: "undoes", run: () => { history.undo(); }, result: () => ({}), optional: true, copies: true } satisfies TableEdit] : []),
+        ...(canRedo ? [{ name: "redoes", run: () => { history.redo(); }, result: () => ({}), optional: true, copies: true } satisfies TableEdit] : []),
+      ];
+    },
+  }, all ? { most: 5, every: 2 } : { most: 3, every: 1 });
 });
