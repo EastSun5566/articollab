@@ -1,7 +1,6 @@
-import { restoreFrom } from "@articollab/core/adapter";
+import { loadVersion, restoreFrom } from "@articollab/core/adapter";
 import {
   createClient,
-  decodeSnapshot,
   type DocumentOperation,
   type DocumentSchema,
   type SchemaShape,
@@ -19,7 +18,7 @@ export function restoreServer<S extends SchemaShape>(
   schema: DocumentSchema<S>, server: ServerDocument<S>, snapshot: unknown, user: unknown
 ): { readonly commit: ServerCommit<DocumentOperation<S>> } | undefined {
   // A snapshot of another schema throws here, before the server is touched.
-  const version = createClient(schema, { clientId: "restore", snapshot: decodeSnapshot(schema, snapshot), onBatch() {} });
+  const version = loadVersion(schema, snapshot);
   const clientId = server.openClient();
   try {
     const writer = createClient(schema, { clientId, snapshot: server.snapshot(), onBatch() {} });

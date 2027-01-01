@@ -107,15 +107,30 @@ export class DocumentSchema<S extends SchemaShape, U = unknown> {
   readonly version: number | undefined;
   /** Validates who writes, for the server's rules and for actions. Undefined when the document declares no user. */
   readonly user: StandardSchemaV1<U, unknown> | undefined;
+  /** The collections that saved data may lack, as `defineDocument()` was given them. */
+  readonly added: readonly string[];
 
-  constructor(definition: S, version?: number, user?: StandardSchemaV1<U, unknown>) {
+  constructor(definition: S, version?: number, user?: StandardSchemaV1<U, unknown>, added: readonly string[] = []) {
     if (version !== undefined && (!Number.isSafeInteger(version) || version < 1)) {
       throw new TypeError(`A schema version must be a positive safe integer: ${String(version)}`);
     }
     this.definition = Object.freeze({ ...definition });
     this.version = version;
     this.user = user;
+    this.added = Object.freeze([...added]);
   }
+}
+
+/**
+ * The schema that `snapshot` was saved under: without the collections that `added` names and its data
+ * lacks. Decoding with it refuses any edit saved beside the snapshot that names one of them.
+ */
+export function savedSchema<S extends SchemaShape, U>(schema: DocumentSchema<S, U>, snapshot: unknown): DocumentSchema<S, U> {
+  const data = typeof snapshot === "object" && snapshot !== null && "data" in snapshot ? snapshot.data : undefined;
+  if (typeof data !== "object" || data === null || schema.added.every((path) => Object.hasOwn(data, path))) return schema;
+  const kept = Object.entries(schema.definition).filter(([path]) => !schema.added.includes(path) || Object.hasOwn(data, path));
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- What is decoded with it gets the missing collections before it is returned as S.
+  return new DocumentSchema(Object.fromEntries(kept) as S, schema.version, schema.user);
 }
 
 /** Options for `defineDocument()`. */
@@ -131,6 +146,11 @@ export interface DocumentOptions<U = undefined> {
    * payload schema, it only checks. The user is never sent or saved.
    */
   readonly user?: StandardSchemaV1<U, unknown>;
+  /**
+   * The collections added after documents were stored. A saved checkpoint may lack them: they then
+   * start as in a new document. Restoring a snapshot that lacks one leaves it as it is.
+   */
+  readonly added?: readonly string[];
 }
 
 /** Throws unless `user` is what the document declares: nothing, when it declares no user. */
@@ -299,11 +319,13 @@ export function defineDocument<const S extends SchemaShape, U = undefined>(
     }
   }
 
-  const { version, user } = options;
+  const { version, user, added = [] } = options;
   if (user !== undefined && ((typeof user !== "object" && typeof user !== "function") || user === null || !("~standard" in user))) {
     throw new TypeError("user must be a Standard Schema");
   }
-  return new DocumentSchema(definition, version, user);
+  const unknown = added.find((path) => !Object.hasOwn(definition, path));
+  if (unknown !== undefined) throw new TypeError(`added names a collection the document does not have: ${JSON.stringify(unknown)}`);
+  return new DocumentSchema(definition, version, user, added);
 }
 
 export type ValueType<D> = D extends ValueSchema<infer T> ? T : never;

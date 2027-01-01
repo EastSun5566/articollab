@@ -139,7 +139,7 @@ Other clients still need these commits through normal ordered delivery or catch-
 
 ## Deploying a new schema
 
-Snapshots and checkpoints must contain every collection in the schema. A missing collection could mean the data is incomplete, even if no recent edit mentions it. For example, adding a `title` to a document that only had a `body` makes the old snapshot fail with `WireDecodeError`. Keep the original data and open it with the schema that wrote it. Raising the schema version does not change saved data.
+Snapshots and checkpoints must contain every collection in the schema. A missing one could mean the data is incomplete, so decoding fails with `WireDecodeError`. If your app has added a collection, [say so](#add-a-collection). Raising the schema version does not change saved data.
 
 Raise the schema's [version](reference.md#schema-versions) when edits made by older code are no longer safe, for example when old code would write Map values without a field the new code needs:
 
@@ -173,6 +173,29 @@ On a mismatch the example releases the lock and leaves the draft in the store. L
 A `WireDecodeError` with `code: "newer_format"` means a newer Articollab release saved the checkpoint, perhaps in another tab. With `code: "older_format"`, an older release saved it. Keep the draft in both cases: ask the user to reload for a newer one, and [recover an older one](upgrading.md#upgrading-from-026-to-027) with the release that saved it.
 
 If the checkpoint is readable and the user chooses to cancel the old batches, a server with `allowRejections` supports [`rejectPending()`](#cancel-a-range-of-pending-work) from a client that has not sent them yet.
+
+### Add a collection
+
+Say your documents hold a `body`, and the app gains a title and [tables](tables.md). Name the new collections in `added`:
+
+```ts
+const Note = defineDocument(
+  { body: text({ embeds: { table: {} } }), title: value("Untitled"), ...tables.collections },
+  { added: ["title", "tables", "tableCells"] },
+);
+```
+
+A document stored before opens with the title `"Untitled"` and no tables. So does a page that kept an unsent draft: it sends the draft as usual. The schema version can stay the same, because edits made by the old code are still safe.
+
+- **Deploy the server first.** A new page that connects to an older server stops with an error that names the missing collection. Open pages that run the old code keep working until someone changes the new collection. They then stop in `"failed"` with their unsent edits kept, and need a reload.
+- **Keep the first value.** Do not change the initial value of an added `value()` or `counter()`. A page that was away since before the deploy would start from another value than the server.
+- **Older versions still restore.** [Restoring a version](sync.md#versions-and-restore) saved before leaves the added collection as it is. To only show such a version, decode it with the schema it was saved with: `decodeSnapshot()` does not fill in what is missing.
+- **The old code cannot open the document any more** once the server has saved it. Keep a [backup](upgrading.md#restore-the-previous-deployment) to be able to go back.
+- **Data without a collection you did not name is refused**, and so is data that lacks a named one but holds an edit to it.
+
+A named collection that is lost from the data without such an edit is not noticed. Once every document has been opened and saved with the new schema, you can remove the names. Older drafts and versions are then refused again.
+
+Removing or renaming a collection, or changing its kind, is not supported. To replace one, add a collection under a new name and copy the content with [`server.write()`](server-wire.md#write-from-the-server).
 
 ## Permanently retiring a writer
 
