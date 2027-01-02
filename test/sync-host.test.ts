@@ -197,6 +197,21 @@ describe("createSyncHost", () => {
     assert.deepEqual(await host.use("doc", (server) => server.snapshot().data.items.values), ["first", "second"]);
   });
 
+  it("opens a document again after its store failed to load once", async (t) => {
+    const stores = storage();
+    let fail = true;
+    const host = createSyncHost(Board, {
+      open(id) {
+        const store = stores.store(id);
+        return openServer(Board, fail ? { ...store, load: () => Promise.reject(new Error("database unavailable")) } : store);
+      },
+    });
+    t.after(() => host.close());
+    await assert.rejects(host.use("doc", () => {}));
+    fail = false;
+    assert.equal(await host.use("doc", (server) => server.snapshot().serverSeq), 0);
+  });
+
   it("saves an action the server runs and sends it to pages, and nothing for one that is refused", async (t) => {
     const { host, stores } = setup(t);
     const item: PayloadSchema<string> = {
