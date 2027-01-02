@@ -216,14 +216,18 @@ describe("Server persistence", () => {
     await assert.rejects(openServer(Board, memoryStore().store, { compactBytes: "1" as unknown as number }), TypeError);
   });
 
-  it("refuses a store whose entries do not follow its checkpoint, leaving the store open", async () => {
+  it("closes a store that it cannot open, and keeps the error that tells why", async () => {
     const memory = memoryStore();
     const opened = await openServer(Board, memory.store);
     opened.server.openClient();
     await opened.close();
     const broken = memoryStore({ checkpoint: memory.saved.checkpoint, entries: [{ format: SAVED_DATA_FORMAT, type: "open", clientId: "client-3" }] });
     await assert.rejects(openServer(Board, broken.store), /out of order/);
-    assert.equal(broken.state.closed, false);
+    assert.equal(broken.state.closed, true);
+    const failing = memoryStore();
+    failing.store.load = () => Promise.reject(new Error("disk unavailable"));
+    failing.store.close = () => Promise.reject(new Error("cannot close"));
+    await assert.rejects(openServer(Board, failing.store), /disk unavailable/);
   });
 });
 

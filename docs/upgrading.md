@@ -58,6 +58,8 @@ The document keeps its content and element IDs, so saved cursors and comments st
 
 If you handle checkpoints yourself, `historyBaseSeqs`, `historyCopies` and `historyMapBefore` are gone. Each `history` entry is now [`{ commit, baseSeq, copies?, mapBefore? }`](reference.md#server-checkpoints).
 
+`openServer()` closes its store when it rejects, as `connectSync()` does. To try again, open the store again.
+
 ### Sync protocol 5 after 0.26
 
 HTTP requests and WebSocket upgrades must name protocol 5. A 0.26 client and a 0.27 server refuse each other with `409 protocol_version`, and the client stops with its pending edits intact. The built-in transports set `articollab-protocol=5`.

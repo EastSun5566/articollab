@@ -157,11 +157,22 @@ function persist<S extends SchemaShape>(
 
 /**
  * Restores a server from `store`, the latest checkpoint and the entries after it, and keeps the
- * store up to date. An empty store gets the new server's checkpoint first. If restoring fails, the
- * caller still owns the store.
+ * store up to date. An empty store gets the new server's checkpoint first. If restoring fails, it
+ * closes the store.
  */
 export async function openServer<S extends SchemaShape, U = unknown>(
   schema: DocumentSchema<S, U>, store: ServerStore, options: OpenServerOptions<S, U> = {}
+): Promise<PersistedServer<S>> {
+  try {
+    return await open(schema, store, options);
+  } catch (error) {
+    try { await store.close(); } catch { /* Keep the error that tells why it did not open. */ }
+    throw error;
+  }
+}
+
+async function open<S extends SchemaShape, U>(
+  schema: DocumentSchema<S, U>, store: ServerStore, options: OpenServerOptions<S, U>
 ): Promise<PersistedServer<S>> {
   const { compactEvery, compactBytes, ...serverOptions } = options;
   // Check the options before anything is written.

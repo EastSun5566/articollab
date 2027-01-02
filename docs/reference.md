@@ -1088,7 +1088,7 @@ A `ServerStore` holds one server's latest checkpoint and the log entries after i
   - the store holds, after its checkpoint, `compactEvery` entries or `compactBytes` bytes of them as UTF-8 JSON, or the flush appended a [cleaning](#cleaning).
 - After a failed append or compaction, every flush rejects with that error: the server has changes the store lacks, so open it again from the store.
 - `close()` stops recording, finishes the last flush and waits for the store to close. It closes the store even if the flush fails. If both fail, it rejects with the flush error. Later flushes reject, and repeated closes share the same result.
-- `openServer(schema, store, options)` loads the store and passes its checkpoint and entries to `createServer` with `options`. An empty store gets a new server's checkpoint first. Entries already past `compactEvery`, or `compactBytes`, are compacted at the first flush. If it rejects, the caller still owns the store.
+- `openServer(schema, store, options)` loads the store and passes its checkpoint and entries to `createServer` with `options`. An empty store gets a new server's checkpoint first. Entries already past `compactEvery`, or `compactBytes`, are compacted at the first flush. If it rejects, it closes the store, so open the store again to retry.
 - With `persist`, the sync handler calls `flush()` where it would call `saveCheckpoint`, and at the start of `notify()`. A rejected flush fails the handler as a failed save does.
 
 #### `openFileServerStore`
