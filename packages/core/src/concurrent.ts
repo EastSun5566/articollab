@@ -1760,12 +1760,12 @@ function followMoves(
       eachElement(operation, (id) => typing.add(elementKey(id)), () => {});
     }
   }
-  const starts = () => {
+  const starts = (): ReadonlyMap<DocumentOperation<SchemaShape>, Anchor> => {
+    // In cells, nothing moves to or from the top: a line break, or what it was copied to, tells the
+    // paragraph. The text that followed can stand in another run since, and tell another cell.
+    if (inCells) return new Map();
     const edits = new TextEdits(before, path, [], source);
-    const found = startsAtHome(before, path, operations, edits, writerText(source, path, before, edits, undone));
-    // In cells, what goes to the text start is a new run of paragraphs: anywhere else it would part another one.
-    if (inCells) for (const operation of found.keys()) if (insertsAt(operation, path) && operation.before === null) found.delete(operation);
-    return found;
+    return startsAtHome(before, path, operations, edits, writerText(source, path, before, edits, undone));
   };
   // The writer typed after moves that it does not know the server took back.
   if (undone && ownCopies(operations, path).length === 0 && startsParagraph(commits.map(({ commit }) => commit.operations), path, before, operations)) {

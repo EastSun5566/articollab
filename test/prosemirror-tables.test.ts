@@ -149,6 +149,22 @@ describe("tables in the editor", () => {
     net = network();
   });
 
+  it("drops what a writer types in a cell pasted into a column that another writer deleted", () => {
+    const [a, b] = two([["", "right"]]);
+    a.at(0, 0).run(PT.toggleHeader("column"));
+    shows("top [#· right]", a, b);
+    b.at(0, 0).run(PT.deleteColumn);
+    b.send();
+    // The cell comes without being a header, which changes the column.
+    const before = cellBefore(a.state.doc, 0, 0);
+    a.view.dispatch(a.state.tr.replaceWith(before, before + a.state.doc.nodeAt(before)!.nodeSize, makeCell("pasted")));
+    a.at(0, 0).type("!");
+    assert.equal(a.outbox.length, 2);
+    shows("top [right]", a, b);
+    a.at(0, 0).type("!");
+    shows("top [right!]", a, b);
+  });
+
   it("keeps a later heading when setText joins paragraphs started by two writers", () => {
     const [a, b] = two([[""]]);
     a.at(0, 0).run(toggleMark(tableSchema.marks.strong!));
