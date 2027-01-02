@@ -1,7 +1,7 @@
 import { Schema, type Node } from "prosemirror-model";
 import { TextSelection, EditorState, type Command } from "prosemirror-state";
 
-import { createClient, createServer, createUndoManager, defineDocument, text, type ClientBatch, type DocumentOperation } from "@articollab/core";
+import { CollectionConflictError, createClient, createServer, createUndoManager, defineDocument, text, type ClientBatch, type DocumentOperation } from "@articollab/core";
 import { defineTables } from "@articollab/core/tables";
 import { basicMapping, remoteSelections, highlights, textSync, withTableIds, type TextMapping } from "@articollab/prosemirror";
 import { editorSchema } from "./prosemirror-helpers.ts";
@@ -122,7 +122,19 @@ function writerOf(server: Server, schema: Schema, mapping: TextMapping) {
       binding.finishComposition(view);
       composed = undefined;
     },
-    send() { for (const batch of outbox.splice(0)) server.receive(batch); },
+    /** Sends what is waiting. Once the server refused a batch, those that build on it are cancelled, as `rejectConflicting()` does. */
+    send() {
+      let refused = false;
+      for (const batch of outbox.splice(0)) {
+        try {
+          const { commit } = server.receive(batch);
+          refused ||= batch.operations.length > 0 && commit.operations.length === 0;
+        } catch (error) {
+          if (!refused || !(error instanceof CollectionConflictError)) throw error;
+          server.reject(batch);
+        }
+      }
+    },
     receive(each?: () => void) {
       for (const commit of server.commitsSince(seen) ?? []) { doc.receive(commit); seen = commit.serverSeq; each?.(); }
     },
