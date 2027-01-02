@@ -1,7 +1,8 @@
+import assert from "node:assert/strict";
 import { Schema, type Node } from "prosemirror-model";
 import { TextSelection, EditorState, type Command } from "prosemirror-state";
 
-import { createClient, createServer, createUndoManager, defineDocument, text, type ClientBatch, type DocumentOperation } from "@articollab/core";
+import { CollectionConflictError, createClient, createServer, createUndoManager, defineDocument, text, type ClientBatch, type DocumentOperation } from "@articollab/core";
 import { defineTables } from "@articollab/core/tables";
 import { basicMapping, remoteSelections, highlights, textSync, withTableIds, type TextMapping } from "@articollab/prosemirror";
 import { editorSchema } from "./prosemirror-helpers.ts";
@@ -122,7 +123,17 @@ function writerOf(server: Server, schema: Schema, mapping: TextMapping) {
       binding.finishComposition(view);
       composed = undefined;
     },
-    send() { for (const batch of outbox.splice(0)) server.receive(batch); },
+    /** Sends what is waiting. What builds on an edit the server refused is cancelled, as `rejectConflicting()` does. */
+    send() {
+      for (const batch of outbox.splice(0)) {
+        try { server.receive(batch); } catch (error) {
+          if (!(error instanceof CollectionConflictError)) throw error;
+          entry.receive();
+          assert.equal(doc.replayConflict?.batch.seq, batch.seq, "the writer sees the conflict too");
+          server.reject(batch);
+        }
+      }
+    },
     receive(each?: () => void) {
       for (const commit of server.commitsSince(seen) ?? []) { doc.receive(commit); seen = commit.serverSeq; each?.(); }
     },
