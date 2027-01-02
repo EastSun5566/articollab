@@ -1760,9 +1760,10 @@ function followMoves(
       eachElement(operation, (id) => typing.add(elementKey(id)), () => {});
     }
   }
-  const starts = () => {
-    // Nothing moves to or from the top of a cell: the line break before the text tells its paragraph.
-    if (inCells) return new Map<DocumentOperation<SchemaShape>, Anchor>();
+  const starts = (): ReadonlyMap<DocumentOperation<SchemaShape>, Anchor> => {
+    // In cells, nothing moves to or from the top: a line break, or what it was copied to, tells the
+    // paragraph. The text that followed can stand in another run since, and tell another cell.
+    if (inCells) return new Map();
     const edits = new TextEdits(before, path, [], source);
     return startsAtHome(before, path, operations, edits, writerText(source, path, before, edits, undone));
   };

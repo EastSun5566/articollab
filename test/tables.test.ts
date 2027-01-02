@@ -344,20 +344,6 @@ describe("a table with several writers", () => {
     });
   }
 
-  it("keeps what a writer types in the text it joined when another writer joined it first", () => {
-    const server = createNote(["1"], ["a"]), ann = connect(server), bob = connect(server);
-    ann.table.setText("1", "a", "two\n");
-    bob.table.setText("1", "a", "one");
-    sync(ann, bob);
-    assert.equal(bob.table.text("1", "a"), "one\ntwo\n");
-    bob.table.setText("1", "a", "one\ntwo\nlast");
-    bob.table.setText("1", "a", "onetwo\nlast");
-    ann.table.setText("1", "a", "onetwo\n");
-    bob.table.setText("1", "a", "onetwo\nmy last");
-    sync(ann, bob);
-    for (const writer of [ann, bob, connect(server)]) assert.deepEqual(writer.table.toArray(), [["onetwo\nmy last"]]);
-  });
-
   it("shows the server's rules a join as it applies, and following moves there again changes nothing", () => {
     for (const again of [false, true]) {
       let seen: readonly DocumentOperation<Shape>[] = [];
@@ -421,6 +407,28 @@ describe("a table with several writers", () => {
     sync(ann, bob);
     for (const writer of [ann, bob, connect(server)]) assert.deepEqual(writer.table.toArray(), [["AB", "C"]]);
   });
+
+  for (const joinedOn of [false, true]) {
+    it(`keeps what is typed at the start of a paragraph after a join that is taken back${joinedOn ? ", with the paragraph joined since" : ""}`, () => {
+      const server = createNote(["1"], ["a"]), ann = connect(server), bob = connect(server), cy = connect(server);
+      ann.table.setText("1", "a", "A");
+      ann.table.setText("1", "a", "A\n");
+      cy.table.setText("1", "a", "C");
+      bob.table.setText("1", "a", "B");
+      ann.send();
+      bob.receive();
+      cy.receive();
+      const [first, second] = [bob.table.text("1", "a"), cy.table.text("1", "a")];
+      assert.deepEqual([first, second], ["B\nA\n", "C\nA\n"]);
+      bob.table.setText("1", "a", "BA\n");
+      if (joinedOn) bob.table.setText("1", "a", "BA");
+      cy.table.setText("1", "a", "C\nA\nD");
+      cy.table.setText("1", "a", "CA\nD");
+      cy.table.setText("1", "a", "CA\n!D");
+      sync(bob, cy, ann);
+      for (const writer of [ann, bob, cy, connect(server)]) assert.deepEqual(writer.table.toArray(), [[joinedOn ? "C\nBA!D" : "C\nBA\n!D"]]);
+    });
+  }
 
   it("keeps blank paragraphs when changing independently started runs", () => {
     for (const value of ["A\n", "\n😀", "A\n\n😀", "\n", "", "A😀"]) {

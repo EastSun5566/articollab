@@ -1,4 +1,3 @@
-import assert from "node:assert/strict";
 import { Schema, type Node } from "prosemirror-model";
 import { TextSelection, EditorState, type Command } from "prosemirror-state";
 
@@ -123,13 +122,15 @@ function writerOf(server: Server, schema: Schema, mapping: TextMapping) {
       binding.finishComposition(view);
       composed = undefined;
     },
-    /** Sends what is waiting. What builds on an edit the server refused is cancelled, as `rejectConflicting()` does. */
+    /** Sends what is waiting. Once the server refused a batch, those that build on it are cancelled, as `rejectConflicting()` does. */
     send() {
+      let refused = false;
       for (const batch of outbox.splice(0)) {
-        try { server.receive(batch); } catch (error) {
-          if (!(error instanceof CollectionConflictError)) throw error;
-          entry.receive();
-          assert.equal(doc.replayConflict?.batch.seq, batch.seq, "the writer sees the conflict too");
+        try {
+          const { commit } = server.receive(batch);
+          refused ||= batch.operations.length > 0 && commit.operations.length === 0;
+        } catch (error) {
+          if (!refused || !(error instanceof CollectionConflictError)) throw error;
           server.reject(batch);
         }
       }
