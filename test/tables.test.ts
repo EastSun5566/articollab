@@ -344,6 +344,20 @@ describe("a table with several writers", () => {
     });
   }
 
+  it("keeps what a writer types in the text it joined when another writer joined it first", () => {
+    const server = createNote(["1"], ["a"]), ann = connect(server), bob = connect(server);
+    ann.table.setText("1", "a", "two\n");
+    bob.table.setText("1", "a", "one");
+    sync(ann, bob);
+    assert.equal(bob.table.text("1", "a"), "one\ntwo\n");
+    bob.table.setText("1", "a", "one\ntwo\nlast");
+    bob.table.setText("1", "a", "onetwo\nlast");
+    ann.table.setText("1", "a", "onetwo\n");
+    bob.table.setText("1", "a", "onetwo\nmy last");
+    sync(ann, bob);
+    for (const writer of [ann, bob, connect(server)]) assert.deepEqual(writer.table.toArray(), [["onetwo\nmy last"]]);
+  });
+
   it("shows the server's rules a join as it applies, and following moves there again changes nothing", () => {
     for (const again of [false, true]) {
       let seen: readonly DocumentOperation<Shape>[] = [];

@@ -1761,11 +1761,10 @@ function followMoves(
     }
   }
   const starts = () => {
+    // Nothing moves to or from the top of a cell: the line break before the text tells its paragraph.
+    if (inCells) return new Map<DocumentOperation<SchemaShape>, Anchor>();
     const edits = new TextEdits(before, path, [], source);
-    const found = startsAtHome(before, path, operations, edits, writerText(source, path, before, edits, undone));
-    // In cells, what goes to the text start is a new run of paragraphs: anywhere else it would part another one.
-    if (inCells) for (const operation of found.keys()) if (insertsAt(operation, path) && operation.before === null) found.delete(operation);
-    return found;
+    return startsAtHome(before, path, operations, edits, writerText(source, path, before, edits, undone));
   };
   // The writer typed after moves that it does not know the server took back.
   if (undone && ownCopies(operations, path).length === 0 && startsParagraph(commits.map(({ commit }) => commit.operations), path, before, operations)) {
